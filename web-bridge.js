@@ -55,7 +55,7 @@
 
   function standaloneApi() {
     if (!global.SpineWebStandalone) {
-      throw new Error("Không tìm thấy Web standalone runtime.");
+      throw new Error("Web standalone runtime not found.");
     }
     return global.SpineWebStandalone;
   }
@@ -151,7 +151,10 @@
         const folderKey = await global.SpineWebStandalone.ingestDataTransfer(e.dataTransfer);
         if (folderKey && folderInput) {
           folderInput.value = folderKey;
-          importBtn?.click();
+          folderInput.dispatchEvent(new CustomEvent("spine:folder-dropped", {
+            bubbles: true,
+            detail: { folder: folderKey },
+          }));
         }
       });
     }

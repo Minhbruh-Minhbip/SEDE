@@ -13,121 +13,179 @@
     return ((aByte & 255) << 24) | ((b & 255) << 16) | ((g & 255) << 8) | (r & 255);
   }
 
-  function buildRenderCommands(batches, viewportTransform, showImages, showAxes) {
-    const groups = [];
-    let totalVerts = 0;
-    let totalIndices = 0;
-
-    // 1) World-origin axes rendered as 1px quads before batches
-    if (showAxes && viewportTransform && viewportTransform.scale > 0) {
-      const halfW = viewportTransform.width / (2 * viewportTransform.scale);
-      const halfH = viewportTransform.height / (2 * viewportTransform.scale);
-      const minX = viewportTransform.centerX - halfW;
-      const maxX = viewportTransform.centerX + halfW;
-      const minY = viewportTransform.centerY - halfH;
-      const maxY = viewportTransform.centerY + halfH;
-      const px = 0.5 / viewportTransform.scale;
-      const axisColor = packRgbaBytes(18, 19, 20, 158) >>> 0;
-      const axisVerts = [];
-      const axisIndices = [];
-
-      const pushQuad = (x0, y0, x1, y1) => {
-        const base = axisVerts.length;
-        axisVerts.push(
-          { x: x0, y: y0, u: 0.5, v: 0.5, color: axisColor },
-          { x: x1, y: y0, u: 0.5, v: 0.5, color: axisColor },
-          { x: x1, y: y1, u: 0.5, v: 0.5, color: axisColor },
-          { x: x0, y: y1, u: 0.5, v: 0.5, color: axisColor },
-        );
-        axisIndices.push(base, base + 1, base + 2, base + 2, base + 3, base);
-      };
-
-      if (minX <= 0 && maxX >= 0) pushQuad(-px, minY, px, maxY);
-      if (minY <= 0 && maxY >= 0) pushQuad(minX, -px, maxX, px);
-
-      if (axisIndices.length > 0) {
-        groups.push({
-          pageIndex: -1,
-          blendMode: 0,
-          vertices: axisVerts,
-          indices: axisIndices,
-        });
-        totalVerts += axisVerts.length;
-        totalIndices += axisIndices.length;
-      }
-    }
-
-    // 2) Spine batches (merge adjacent compatible runs up to 60k vertices)
-    if (showImages && Array.isArray(batches)) {
-      let cur = null;
-      for (const batch of batches) {
-        const verts = batch?.vertices;
-        const idxs = batch?.indices;
-        if (!verts?.length || !idxs?.length) continue;
-        const pageIndex = typeof batch.page_index === "number" ? batch.page_index : -1;
-        const blendMode = Number.isInteger(batch.blend_mode) ? (batch.blend_mode & 3) : 0;
-        const canMerge =
-          cur &&
-          cur.pageIndex === pageIndex &&
-          cur.blendMode === blendMode &&
-          cur.vertices.length + verts.length <= 60000;
-
-        if (!canMerge) {
-          cur = {
-            pageIndex,
-            blendMode,
-            vertices: [],
-            indices: [],
-          };
-          groups.push(cur);
-        }
-
-        const base = cur.vertices.length;
-        for (let i = 0; i < verts.length; i += 1) {
-          const v = verts[i];
-          cur.vertices.push({
-            x: v.x,
-            y: v.y,
-            u: v.u,
-            v: v.v,
-            color: (v.color ?? 0xffffffff) >>> 0,
-          });
-        }
-        for (let i = 0; i + 2 < idxs.length; i += 3) {
-          const i0 = idxs[i];
-          const i1 = idxs[i + 1];
-          const i2 = idxs[i + 2];
-          if (i0 < verts.length && i1 < verts.length && i2 < verts.length) {
-            cur.indices.push(base + i0, base + i1, base + i2);
-          }
-        }
-      }
-      for (const g of groups) {
-        totalVerts += g.vertices.length;
-        totalIndices += g.indices.length;
-      }
-    } else if (groups.length > 0) {
-      for (const g of groups) {
-        totalVerts += g.vertices.length;
-        totalIndices += g.indices.length;
-      }
-    }
-
-    return { groups, totalVerts, totalIndices };
-  }
-
   function ensureStaging(staging, vertexCount, indexCount) {
     if (!staging.vBuf || staging.vCap < vertexCount) {
       staging.vCap = Math.max(4096, vertexCount * 2);
       staging.vBuf = new ArrayBuffer(staging.vCap * BYTES_PER_VERTEX);
       staging.vF32 = new Float32Array(staging.vBuf);
       staging.vU32 = new Uint32Array(staging.vBuf);
+      staging.vU8 = new Uint8Array(staging.vBuf);
     }
     const alignedIndices = (Math.max(4096, indexCount * 2) + 1) & ~1;
     if (!staging.iU16 || staging.iCap < indexCount) {
       staging.iCap = alignedIndices;
       staging.iU16 = new Uint16Array(alignedIndices);
     }
+  }
+
+  /**
+   * Zero-allocation-per-vertex command packer: writes directly into reusable typed
+   * arrays (`staging.vF32`/`vU32`/`iU16`) and merges adjacent compatible runs.
+   */
+  function packRenderCommands(staging, batches, viewportTransform, showImages, showAxes) {
+    let maxVerts = 0;
+    let maxIndices = 0;
+
+    let drawXAxis = false;
+    let drawYAxis = false;
+    let axisMinX = 0;
+    let axisMaxX = 0;
+    let axisMinY = 0;
+    let axisMaxY = 0;
+    let axisPx = 0;
+    if (showAxes && viewportTransform && viewportTransform.scale > 0) {
+      const halfW = viewportTransform.width / (2 * viewportTransform.scale);
+      const halfH = viewportTransform.height / (2 * viewportTransform.scale);
+      axisMinX = viewportTransform.centerX - halfW;
+      axisMaxX = viewportTransform.centerX + halfW;
+      axisMinY = viewportTransform.centerY - halfH;
+      axisMaxY = viewportTransform.centerY + halfH;
+      axisPx = 0.5 / viewportTransform.scale;
+      drawYAxis = axisMinX <= 0 && axisMaxX >= 0;
+      drawXAxis = axisMinY <= 0 && axisMaxY >= 0;
+      if (drawYAxis) {
+        maxVerts += 4;
+        maxIndices += 6;
+      }
+      if (drawXAxis) {
+        maxVerts += 4;
+        maxIndices += 6;
+      }
+    }
+
+    if (showImages && Array.isArray(batches)) {
+      for (let b = 0; b < batches.length; b += 1) {
+        const batch = batches[b];
+        const verts = batch?.vertices;
+        const idxs = batch?.indices;
+        if (!verts?.length || !idxs?.length) continue;
+        maxVerts += verts.length;
+        maxIndices += idxs.length;
+      }
+    }
+
+    const drawList = [];
+    if (maxIndices === 0 || maxVerts === 0) {
+      return { drawList, vCursor: 0, iCursor: 0 };
+    }
+
+    ensureStaging(staging, maxVerts, maxIndices);
+    const { vF32, vU32, iU16 } = staging;
+    let vCursor = 0;
+    let iCursor = 0;
+
+    // 1) World-origin axes rendered as 1px quads before batches
+    if (drawYAxis || drawXAxis) {
+      const axisColor = packRgbaBytes(18, 19, 20, 158) >>> 0;
+      const firstVert = vCursor;
+      const firstIndex = iCursor;
+      const pushQuad = (x0, y0, x1, y1) => {
+        const localBase = vCursor - firstVert;
+        let base5 = vCursor * 5;
+        vF32[base5] = x0; vF32[base5 + 1] = y0; vF32[base5 + 2] = 0.5; vF32[base5 + 3] = 0.5; vU32[base5 + 4] = axisColor;
+        base5 += 5;
+        vF32[base5] = x1; vF32[base5 + 1] = y0; vF32[base5 + 2] = 0.5; vF32[base5 + 3] = 0.5; vU32[base5 + 4] = axisColor;
+        base5 += 5;
+        vF32[base5] = x1; vF32[base5 + 1] = y1; vF32[base5 + 2] = 0.5; vF32[base5 + 3] = 0.5; vU32[base5 + 4] = axisColor;
+        base5 += 5;
+        vF32[base5] = x0; vF32[base5 + 1] = y1; vF32[base5 + 2] = 0.5; vF32[base5 + 3] = 0.5; vU32[base5 + 4] = axisColor;
+        vCursor += 4;
+        iU16[iCursor++] = localBase;
+        iU16[iCursor++] = localBase + 1;
+        iU16[iCursor++] = localBase + 2;
+        iU16[iCursor++] = localBase + 2;
+        iU16[iCursor++] = localBase + 3;
+        iU16[iCursor++] = localBase;
+      };
+      if (drawYAxis) pushQuad(-axisPx, axisMinY, axisPx, axisMaxY);
+      if (drawXAxis) pushQuad(axisMinX, -axisPx, axisMaxX, axisPx);
+      if (iCursor > firstIndex) {
+        drawList.push({
+          pageIndex: -1,
+          blendMode: 0,
+          firstVertByte: firstVert * BYTES_PER_VERTEX,
+          vertByteLen: (vCursor - firstVert) * BYTES_PER_VERTEX,
+          firstIndex,
+          indexCount: iCursor - firstIndex,
+        });
+      }
+    }
+
+    // 2) Spine batches (pack directly & merge adjacent compatible runs up to 60k vertices)
+    if (showImages && Array.isArray(batches)) {
+      let curCmd = null;
+      let curGroupVerts = 0;
+
+      for (let b = 0; b < batches.length; b += 1) {
+        const batch = batches[b];
+        const verts = batch?.vertices;
+        const idxs = batch?.indices;
+        if (!verts?.length || !idxs?.length) continue;
+
+        const pageIndex = typeof batch.page_index === "number" ? batch.page_index : -1;
+        const blendMode = Number.isInteger(batch.blend_mode) ? (batch.blend_mode & 3) : 0;
+        const vLen = verts.length;
+        const iLen = idxs.length;
+
+        const canMerge =
+          curCmd !== null &&
+          curCmd.pageIndex === pageIndex &&
+          curCmd.blendMode === blendMode &&
+          curGroupVerts + vLen <= 60000;
+
+        if (!canMerge) {
+          curGroupVerts = 0;
+          curCmd = {
+            pageIndex,
+            blendMode,
+            firstVertByte: vCursor * BYTES_PER_VERTEX,
+            vertByteLen: 0,
+            firstIndex: iCursor,
+            indexCount: 0,
+          };
+          drawList.push(curCmd);
+        }
+
+        const localBase = curGroupVerts;
+        for (let i = 0; i < vLen; i += 1) {
+          const v = verts[i];
+          const base5 = (vCursor + i) * 5;
+          vF32[base5] = v.x;
+          vF32[base5 + 1] = v.y;
+          vF32[base5 + 2] = v.u;
+          vF32[base5 + 3] = v.v;
+          vU32[base5 + 4] = (v.color ?? 0xffffffff) >>> 0;
+        }
+        vCursor += vLen;
+        curGroupVerts += vLen;
+        curCmd.vertByteLen = curGroupVerts * BYTES_PER_VERTEX;
+
+        const iStart = iCursor;
+        for (let i = 0; i + 2 < iLen; i += 3) {
+          const i0 = idxs[i];
+          const i1 = idxs[i + 1];
+          const i2 = idxs[i + 2];
+          if (i0 < vLen && i1 < vLen && i2 < vLen) {
+            iU16[iCursor++] = localBase + i0;
+            iU16[iCursor++] = localBase + i1;
+            iU16[iCursor++] = localBase + i2;
+          }
+        }
+        curCmd.indexCount += iCursor - iStart;
+      }
+    }
+
+    return { drawList, vCursor, iCursor };
   }
 
   // ── WebGPU Backend ──────────────────────────────────────────────────────────
@@ -139,7 +197,8 @@
       this.device = device;
       this.context = context;
       this.format = format;
-      this.staging = { vCap: 0, iCap: 0, vBuf: null, vF32: null, vU32: null, iU16: null };
+      this.staging = { vCap: 0, iCap: 0, vBuf: null, vF32: null, vU32: null, vU8: null, iU16: null };
+      this.uniformF32 = new Float32Array(4);
       this.pageEntries = new Map();
       this.nextTexId = 1;
       this.imageIds = new WeakMap();
@@ -152,16 +211,18 @@
 
     static async create(canvas) {
       if (!global.navigator?.gpu) {
-        throw new Error("Trình duyệt/WebView hiện tại chưa hỗ trợ WebGPU.");
+        throw new Error("Current browser/WebView does not support WebGPU.");
       }
-      const adapter = await global.navigator.gpu.requestAdapter();
+      const adapter =
+        (await global.navigator.gpu.requestAdapter({ powerPreference: "low-power" })) ||
+        (await global.navigator.gpu.requestAdapter());
       if (!adapter) {
-        throw new Error("Không tìm thấy GPU adapter hỗ trợ WebGPU.");
+        throw new Error("No WebGPU-capable GPU adapter found.");
       }
       const device = await adapter.requestDevice();
       const context = canvas.getContext("webgpu");
       if (!context) {
-        throw new Error("Không khởi tạo được WebGPU canvas context.");
+        throw new Error("Failed to initialize WebGPU canvas context.");
       }
       const format = global.navigator.gpu.getPreferredCanvasFormat();
       context.configure({
@@ -431,58 +492,26 @@
         this.clear();
         return;
       }
-      const { groups, totalVerts, totalIndices } = buildRenderCommands(
+      const { drawList, vCursor, iCursor } = packRenderCommands(
+        this.staging,
         batches,
         viewportTransform,
         showImages,
         showAxes,
       );
-      if (totalIndices === 0) {
+      if (iCursor === 0 || drawList.length === 0) {
         this.clear();
         return;
       }
 
-      const uniform = new Float32Array([
-        viewportTransform.centerX,
-        viewportTransform.centerY,
-        (2 * viewportTransform.scale) / Math.max(1, viewportTransform.width),
-        (2 * viewportTransform.scale) / Math.max(1, viewportTransform.height),
-      ]);
+      const uniform = this.uniformF32;
+      uniform[0] = viewportTransform.centerX;
+      uniform[1] = viewportTransform.centerY;
+      uniform[2] = (2 * viewportTransform.scale) / Math.max(1, viewportTransform.width);
+      uniform[3] = (2 * viewportTransform.scale) / Math.max(1, viewportTransform.height);
       this.device.queue.writeBuffer(this.uniformBuf, 0, uniform);
 
-      ensureStaging(this.staging, totalVerts, totalIndices);
-      const { vF32, vU32, iU16 } = this.staging;
-
-      const drawList = [];
-      let vCursor = 0;
-      let iCursor = 0;
-      for (const g of groups) {
-        if (!g.indices.length) continue;
-        const firstVertByte = vCursor * BYTES_PER_VERTEX;
-        for (let k = 0; k < g.vertices.length; k += 1) {
-          const v = g.vertices[k];
-          const base5 = (vCursor + k) * 5;
-          vF32[base5] = v.x;
-          vF32[base5 + 1] = v.y;
-          vF32[base5 + 2] = v.u;
-          vF32[base5 + 3] = v.v;
-          vU32[base5 + 4] = v.color >>> 0;
-        }
-        const firstIndex = iCursor;
-        for (let k = 0; k < g.indices.length; k += 1) {
-          iU16[iCursor++] = g.indices[k];
-        }
-        vCursor += g.vertices.length;
-        drawList.push({
-          pageIndex: g.pageIndex,
-          blendMode: g.blendMode,
-          firstVertByte,
-          vertByteLen: g.vertices.length * BYTES_PER_VERTEX,
-          firstIndex,
-          indexCount: g.indices.length,
-        });
-      }
-
+      const { iU16 } = this.staging;
       const vBytesUsed = vCursor * BYTES_PER_VERTEX;
       const iBytesUsed = ((iCursor * 2) + 3) & ~3;
       if ((iCursor & 1) !== 0) iU16[iCursor] = 0;
@@ -502,13 +531,19 @@
       pass.setIndexBuffer(this.iGpuBuf, "uint16");
 
       let lastPipe = -1;
-      for (const cmd of drawList) {
+      let lastPage = -999;
+      for (let i = 0; i < drawList.length; i += 1) {
+        const cmd = drawList[i];
+        if (!cmd.indexCount) continue;
         if (cmd.blendMode !== lastPipe) {
           pass.setPipeline(this.pipelines[cmd.blendMode] ?? this.pipelines[0]);
           pass.setBindGroup(0, this.viewBindGroup);
           lastPipe = cmd.blendMode;
         }
-        pass.setBindGroup(1, this.getTextureBindGroup(cmd.pageIndex, textures));
+        if (cmd.pageIndex !== lastPage) {
+          pass.setBindGroup(1, this.getTextureBindGroup(cmd.pageIndex, textures));
+          lastPage = cmd.pageIndex;
+        }
         pass.setVertexBuffer(0, this.vGpuBuf, cmd.firstVertByte, cmd.vertByteLen);
         pass.drawIndexed(cmd.indexCount, 1, cmd.firstIndex, 0, 0);
       }
@@ -538,11 +573,13 @@
       this.pageTextures = new Map();
       this.imageIds = new WeakMap();
       this.nextTexId = 1;
+      this.vboBytes = 0;
+      this.iboBytes = 0;
       this.initResources();
     }
 
     static create(canvas) {
-      const opts = { alpha: true, premultipliedAlpha: true, antialias: true };
+      const opts = { alpha: true, premultipliedAlpha: true, antialias: true, powerPreference: "low-power" };
       let gl = canvas.getContext("webgl2", opts);
       let isWebGl2 = true;
       if (!gl) {
@@ -550,7 +587,7 @@
         gl = canvas.getContext("webgl", opts) || canvas.getContext("experimental-webgl", opts);
       }
       if (!gl) {
-        throw new Error("Trình duyệt/WebView hiện tại không hỗ trợ WebGL.");
+        throw new Error("Current browser/WebView does not support WebGL.");
       }
       return new WebGlBackend(canvas, gl, isWebGl2);
     }
@@ -701,7 +738,8 @@
         this.clear();
         return;
       }
-      const { groups, totalVerts, totalIndices } = buildRenderCommands(
+      const { drawList, vCursor, iCursor } = packRenderCommands(
+        this.staging,
         batches,
         viewportTransform,
         showImages,
@@ -710,10 +748,11 @@
       gl.viewport(0, 0, this.canvas.width, this.canvas.height);
       gl.clearColor(0, 0, 0, 0);
       gl.clear(gl.COLOR_BUFFER_BIT);
-      if (totalIndices === 0) return;
+      if (iCursor === 0 || drawList.length === 0) return;
 
-      ensureStaging(this.staging, totalVerts, totalIndices);
-      const { vF32, vU32, iU16 } = this.staging;
+      const { vU8, iU16 } = this.staging;
+      const vBytesUsed = vCursor * BYTES_PER_VERTEX;
+      const iBytesUsed = iCursor * 2;
 
       gl.useProgram(this.program);
       gl.uniform4f(
@@ -728,50 +767,36 @@
       gl.uniform1i(this.locTex, 0);
 
       gl.bindBuffer(gl.ARRAY_BUFFER, this.vbo);
+      if (vBytesUsed > this.vboBytes) {
+        this.vboBytes = Math.max(16384, vBytesUsed * 2);
+        gl.bufferData(gl.ARRAY_BUFFER, this.vboBytes, gl.DYNAMIC_DRAW);
+      }
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, vU8.subarray(0, vBytesUsed));
+
       gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.ibo);
+      if (iBytesUsed > this.iboBytes) {
+        this.iboBytes = Math.max(8192, iBytesUsed * 2);
+        gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, this.iboBytes, gl.DYNAMIC_DRAW);
+      }
+      gl.bufferSubData(gl.ELEMENT_ARRAY_BUFFER, 0, iU16.subarray(0, iCursor));
+
       gl.enableVertexAttribArray(this.locPos);
       gl.enableVertexAttribArray(this.locUv);
       gl.enableVertexAttribArray(this.locCol);
 
-      let vCursor = 0;
-      let iCursor = 0;
-      const drawList = [];
-      for (const g of groups) {
-        if (!g.indices.length) continue;
-        const firstVertByte = vCursor * BYTES_PER_VERTEX;
-        for (let k = 0; k < g.vertices.length; k += 1) {
-          const v = g.vertices[k];
-          const base5 = (vCursor + k) * 5;
-          vF32[base5] = v.x;
-          vF32[base5 + 1] = v.y;
-          vF32[base5 + 2] = v.u;
-          vF32[base5 + 3] = v.v;
-          vU32[base5 + 4] = v.color >>> 0;
-        }
-        const firstIndex = iCursor;
-        for (let k = 0; k < g.indices.length; k += 1) {
-          iU16[iCursor++] = g.indices[k];
-        }
-        vCursor += g.vertices.length;
-        drawList.push({
-          pageIndex: g.pageIndex,
-          blendMode: g.blendMode,
-          firstVertByte,
-          firstIndex,
-          indexCount: g.indices.length,
-        });
-      }
-
-      gl.bufferData(gl.ARRAY_BUFFER, new Uint8Array(this.staging.vBuf, 0, vCursor * BYTES_PER_VERTEX), gl.DYNAMIC_DRAW);
-      gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, iU16.subarray(0, iCursor), gl.DYNAMIC_DRAW);
-
       let lastBlend = -1;
-      for (const cmd of drawList) {
+      let lastPage = -999;
+      for (let i = 0; i < drawList.length; i += 1) {
+        const cmd = drawList[i];
+        if (!cmd.indexCount) continue;
         if (cmd.blendMode !== lastBlend) {
           this.applyBlendMode(cmd.blendMode);
           lastBlend = cmd.blendMode;
         }
-        gl.bindTexture(gl.TEXTURE_2D, this.getTexture(cmd.pageIndex, textures));
+        if (cmd.pageIndex !== lastPage) {
+          gl.bindTexture(gl.TEXTURE_2D, this.getTexture(cmd.pageIndex, textures));
+          lastPage = cmd.pageIndex;
+        }
         gl.vertexAttribPointer(this.locPos, 2, gl.FLOAT, false, BYTES_PER_VERTEX, cmd.firstVertByte);
         gl.vertexAttribPointer(this.locUv, 2, gl.FLOAT, false, BYTES_PER_VERTEX, cmd.firstVertByte + 8);
         gl.vertexAttribPointer(this.locCol, 4, gl.UNSIGNED_BYTE, true, BYTES_PER_VERTEX, cmd.firstVertByte + 16);
@@ -873,7 +898,7 @@
           }
           canvas.classList.remove("hidden");
           if (errors.length && pref === "webgpu") {
-            this.lastError = `${errors[0]} -> chuyển sang ${nextBackend.kind.toUpperCase()}.`;
+            this.lastError = `${errors[0]} -> switched to ${nextBackend.kind.toUpperCase()}.`;
           }
           return { activeBackend: this.activeBackendName, warning: this.lastError };
         } catch (err) {

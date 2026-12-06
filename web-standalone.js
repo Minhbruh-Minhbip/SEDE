@@ -58,7 +58,7 @@
     entry.dataUrl = await new Promise((resolve, reject) => {
       const reader = new FileReader();
       reader.onload = () => resolve(String(reader.result));
-      reader.onerror = () => reject(new Error(`Không đọc được PNG ${entry.relPath}`));
+      reader.onerror = () => reject(new Error(`Could not read PNG ${entry.relPath}`));
       reader.readAsDataURL(blob);
     });
     return entry.dataUrl;
@@ -268,8 +268,13 @@
       const colon = trimmed.indexOf(":");
       if (colon > 0) {
         const k = trimmed.slice(0, colon).trim();
-        if (k === "bounds" || k === "offsets" || k === "pma") return "4.3";
+        const v = trimmed.slice(colon + 1).trim().toLowerCase();
+        if (k === "bounds" || k === "offsets" || k === "pma" || k === "scale") return "4.3";
         if (k === "xy" || k === "orig" || k === "offset") return "3.8";
+        if (k === "rotate") {
+          if (v === "90" || v === "180" || v === "270") return "4.3";
+          if (v === "true" || v === "false") return "3.8";
+        }
       }
     }
     return "3.8";
@@ -389,6 +394,10 @@
           curRegion.y = y;
           curRegion.width = w;
           curRegion.height = h;
+          if (!curRegion.origWidth && !curRegion.origHeight) {
+            curRegion.origWidth = w;
+            curRegion.origHeight = h;
+          }
         } else if (k === "offsets") {
           const [ox, oy, ow, oh] = numList(v);
           curRegion.offsetX = ox;
@@ -403,6 +412,10 @@
           const [w, h] = numList(v);
           curRegion.width = w;
           curRegion.height = h;
+          if (!curRegion.origWidth && !curRegion.origHeight) {
+            curRegion.origWidth = w;
+            curRegion.origHeight = h;
+          }
         } else if (k === "orig") {
           const [ow, oh] = numList(v);
           curRegion.origWidth = ow;
@@ -612,6 +625,7 @@
       }
       if (len >= 4 && len <= 20 && p + len - 1 <= bytes.length) {
         const ver = new TextDecoder("utf-8").decode(bytes.subarray(p, p + len - 1));
+        if (ver === "4.1" || ver.startsWith("4.1.")) return { version: "4.1", raw: ver };
         if (ver.startsWith("4.")) return { version: "4.3", raw: ver };
       }
     }
@@ -974,7 +988,7 @@
       const skObj = { name: sname };
       if (noness) {
         const col = r.rgbaHex();
-        if (col !== "9b9b9bff") skObj.color = col;
+        if (col !== "9b9b9bff" && col !== "fe9e4fff") skObj.color = col;
       }
       const nb = r.varint(true);
       if (nb > 0) skObj.bones = Array.from({ length: nb }, () => boneNames[r.varint(true)]);
@@ -1823,21 +1837,231 @@
   function detectJsonVersion(doc) {
     const sp = doc?.skeleton?.spine;
     if (typeof sp === "string") {
-      if (sp.trim().startsWith("4.")) return { version: "4.3", raw: sp.trim() };
-      return { version: "3.8", raw: sp.trim() };
+      const trimmed = sp.trim();
+      if (trimmed === "4.1" || trimmed.startsWith("4.1.")) return { version: "4.1", raw: trimmed };
+      if (trimmed.startsWith("4.")) return { version: "4.3", raw: trimmed };
+      return { version: "3.8", raw: trimmed };
     }
     if (Array.isArray(doc?.constraints)) return { version: "4.3", raw: "4.3.26" };
     return { version: "3.8", raw: "3.8.75" };
   }
 
-  function convertCurve43To38(fr) {
+  function extract38CurveArrJs(fr) {
+    if (!fr || fr.curve === undefined) return null;
+    if (fr.curve === "stepped") return "stepped";
+    if (Array.isArray(fr.curve) && fr.curve.length >= 4) return fr.curve;
+    if (typeof fr.curve === "number" && Number.isFinite(fr.curve)) {
+      return [
+        fr.curve,
+        Number.isFinite(fr.c2) ? fr.c2 : 0,
+        Number.isFinite(fr.c3) ? fr.c3 : 1,
+        Number.isFinite(fr.c4) ? fr.c4 : 1,
+      ];
+    }
+    return null;
+  }
+
+  function convertCurve43To38(fr, t0 = 0, t1 = 1, v0 = null, v1 = null) {
     if (!fr || fr.curve === undefined) return {};
     if (fr.curve === "stepped") return { curve: "stepped" };
     if (Array.isArray(fr.curve) && fr.curve.length >= 4) {
-      // Approximate single cubic bezier (normalize in 0..1 when needed or pass cx1/cy1/cx2/cy2)
-      return { curve: fr.curve.slice(0, 4) };
+      const dt = t1 - t0;
+      if (Array.isArray(v0) && Array.isArray(v1) && Math.abs(dt) > 1e-6) {
+        const dims = Math.min(Math.floor(fr.curve.length / 4), v0.length, v1.length);
+        let nx1 = 0, ny1 = 0, nx2 = 0, ny2 = 0, active = 0;
+        for (let d = 0; d < dims; d++) {
+          const base = d * 4;
+          const dv = v1[d] - v0[d];
+          if (Math.abs(dv) > 1e-6) {
+            nx1 += (Number(fr.curve[base]) - t0) / dt;
+            ny1 += (Number(fr.curve[base + 1]) - v0[d]) / dv;
+            nx2 += (Number(fr.curve[base + 2]) - t0) / dt;
+            ny2 += (Number(fr.curve[base + 3]) - v0[d]) / dv;
+            active += 1;
+          }
+        }
+        if (active > 0) {
+          return {
+            curve: roundF(Math.max(0, Math.min(1, nx1 / active))),
+            c2: roundF(ny1 / active),
+            c3: roundF(Math.max(0, Math.min(1, nx2 / active))),
+            c4: roundF(ny2 / active),
+          };
+        }
+        return {
+          curve: roundF(Math.max(0, Math.min(1, (Number(fr.curve[0]) - t0) / dt))),
+          c2: 0,
+          c3: roundF(Math.max(0, Math.min(1, (Number(fr.curve[2]) - t0) / dt))),
+          c4: 1,
+        };
+      }
+      return {
+        curve: roundF(Number(fr.curve[0]) || 0),
+        c2: roundF(Number(fr.curve[1]) || 0),
+        c3: roundF(fr.curve[2] !== undefined ? Number(fr.curve[2]) : 1),
+        c4: roundF(fr.curve[3] !== undefined ? Number(fr.curve[3]) : 1),
+      };
     }
     return {};
+  }
+
+  function convertCurve38ToWorldJs(fr, t0, t1, v0, v1) {
+    const c = extract38CurveArrJs(fr);
+    if (!c) return undefined;
+    if (c === "stepped") return "stepped";
+    const dt = t1 - t0;
+    const cx1 = t0 + dt * (Number(c[0]) || 0);
+    const cy1Norm = Number(c[1]) || 0;
+    const cx2 = t0 + dt * (c[2] !== undefined ? Number(c[2]) : 1);
+    const cy2Norm = c[3] !== undefined ? Number(c[3]) : 1;
+    const out = [];
+    for (let d = 0; d < v0.length; d++) {
+      const dv = v1[d] - v0[d];
+      out.push(roundF(cx1), roundF(v0[d] + dv * cy1Norm), roundF(cx2), roundF(v0[d] + dv * cy2Norm));
+    }
+    return out;
+  }
+
+  const TR_PROP_NAMES_43 = ["rotate", "x", "y", "scaleX", "scaleY", "shearY"];
+  const TR_MIX_NAMES_43 = ["mixRotate", "mixX", "mixY", "mixScaleX", "mixScaleY", "mixShearY"];
+
+  function transformActiveMaskJs(con) {
+    const props = con?.properties || {};
+    return TR_PROP_NAMES_43.map(k => Object.prototype.hasOwnProperty.call(props, k));
+  }
+
+  function bezierCubicJs(p0, p1, p2, p3, s) {
+    const u = 1 - s;
+    return u * u * u * p0 + 3 * u * u * s * p1 + 3 * u * s * s * p2 + s * s * s * p3;
+  }
+
+  function bezierCubicDerivJs(p0, p1, p2, p3, s) {
+    const u = 1 - s;
+    return 3 * u * u * (p1 - p0) + 6 * u * s * (p2 - p1) + 3 * s * s * (p3 - p2);
+  }
+
+  function solveBezierSJs(t, t0, cx1, cx2, t1) {
+    if (t <= t0) return 0;
+    if (t >= t1) return 1;
+    let lo = 0, hi = 1;
+    for (let i = 0; i < 32; i++) {
+      const mid = 0.5 * (lo + hi);
+      if (bezierCubicJs(t0, cx1, cx2, t1, mid) < t) lo = mid;
+      else hi = mid;
+    }
+    return 0.5 * (lo + hi);
+  }
+
+  function evalWorldBezier1DJs(time, t0, t1, v0, v1, cx1, cy1, cx2, cy2) {
+    if (Math.abs(t1 - t0) < 1e-9) return v0;
+    const s = solveBezierSJs(time, t0, cx1, cx2, t1);
+    return bezierCubicJs(v0, cy1, cy2, v1, s);
+  }
+
+  function subdivideWorldBezier1DJs(t0, t1, v0, v1, cx1, cy1, cx2, cy2, ta, tb) {
+    const sa = solveBezierSJs(ta, t0, cx1, cx2, t1);
+    const sb = solveBezierSJs(tb, t0, cx1, cx2, t1);
+    if (sb - sa < 1e-9) {
+      const dt = tb - ta;
+      const va = bezierCubicJs(v0, cy1, cy2, v1, sa);
+      const vb = bezierCubicJs(v0, cy1, cy2, v1, sb);
+      return [ta + dt / 3, va + (vb - va) / 3, tb - dt / 3, va + (2 * (vb - va)) / 3];
+    }
+    const ds = (sb - sa) / 3;
+    const xa = bezierCubicJs(t0, cx1, cx2, t1, sa);
+    const ya = bezierCubicJs(v0, cy1, cy2, v1, sa);
+    const xb = bezierCubicJs(t0, cx1, cx2, t1, sb);
+    const yb = bezierCubicJs(v0, cy1, cy2, v1, sb);
+    const dtxA = bezierCubicDerivJs(t0, cx1, cx2, t1, sa);
+    const dvyA = bezierCubicDerivJs(v0, cy1, cy2, v1, sa);
+    const dtxB = bezierCubicDerivJs(t0, cx1, cx2, t1, sb);
+    const dvyB = bezierCubicDerivJs(v0, cy1, cy2, v1, sb);
+    return [xa + dtxA * ds, ya + dvyA * ds, xb - dtxB * ds, yb - dvyB * ds];
+  }
+
+  function mergeSplitAxisTrack43Js(xf, yf, defVal) {
+    if (!Array.isArray(xf) && !Array.isArray(yf)) return null;
+    const xArr = Array.isArray(xf) ? xf : [];
+    const yArr = Array.isArray(yf) ? yf : [];
+    const sample1D = (arr, t) => {
+      if (!arr.length) return defVal;
+      if (t <= (Number(arr[0].time) || 0) + 1e-6) return arr[0].value ?? defVal;
+      for (let i = 0; i < arr.length - 1; i++) {
+        const t0 = Number(arr[i].time) || 0;
+        const t1 = Number(arr[i + 1].time) || 0;
+        if (t <= t1 + 1e-6) {
+          const v0 = arr[i].value ?? defVal;
+          const v1 = arr[i + 1].value ?? defVal;
+          const c = arr[i].curve;
+          if (c === "stepped" || Math.abs(t1 - t0) < 1e-6) return v0;
+          if (Array.isArray(c) && c.length >= 4) {
+            return evalWorldBezier1DJs(t, t0, t1, v0, v1, c[0] ?? t0, c[1] ?? v0, c[2] ?? t1, c[3] ?? v1);
+          }
+          const u = Math.max(0, Math.min(1, (t - t0) / (t1 - t0)));
+          return v0 + (v1 - v0) * u;
+        }
+      }
+      return arr[arr.length - 1].value ?? defVal;
+    };
+    const segCurve = (arr, ta, tb) => {
+      const dt = tb - ta;
+      const va = sample1D(arr, ta);
+      const vb = sample1D(arr, tb);
+      const lin = [ta + dt / 3, va + (vb - va) / 3, tb - dt / 3, va + (2 * (vb - va)) / 3];
+      if (arr.length < 2) return { kind: "inactive", pts: lin };
+      const firstT = Number(arr[0].time) || 0;
+      const lastT = Number(arr[arr.length - 1].time) || 0;
+      if (tb <= firstT + 1e-6 || ta >= lastT - 1e-6) return { kind: "inactive", pts: lin };
+      for (let i = 0; i < arr.length - 1; i++) {
+        const t0 = Number(arr[i].time) || 0;
+        const t1 = Number(arr[i + 1].time) || 0;
+        if (ta >= t0 - 1e-5 && tb <= t1 + 1e-5) {
+          const v0 = arr[i].value ?? defVal;
+          const v1 = arr[i + 1].value ?? defVal;
+          const c = arr[i].curve;
+          if (c === "stepped") {
+            if (tb >= t1 - 1e-5 && Math.abs(v1 - v0) > 1e-6) {
+              return { kind: "stepped", pts: [tb - dt * 0.01, va, tb, va] };
+            }
+            return { kind: "inactive", pts: lin };
+          }
+          if (Array.isArray(c) && c.length >= 4) {
+            const cx1 = c[0] ?? t0, cy1 = c[1] ?? v0, cx2 = c[2] ?? t1, cy2 = c[3] ?? v1;
+            const pts = (Math.abs(ta - t0) < 1e-5 && Math.abs(tb - t1) < 1e-5)
+              ? [cx1, cy1, cx2, cy2]
+              : subdivideWorldBezier1DJs(t0, t1, v0, v1, cx1, cy1, cx2, cy2, ta, tb);
+            return { kind: "bezier", pts };
+          }
+          return { kind: "linear", pts: lin };
+        }
+      }
+      return { kind: "inactive", pts: lin };
+    };
+    const rawTimes = [...xArr, ...yArr].map(f => Number(f.time) || 0).sort((a, b) => a - b);
+    const times = [];
+    for (const t of rawTimes) {
+      if (!times.length || Math.abs(t - times[times.length - 1]) > 1e-5) times.push(t);
+    }
+    return times.map((t, idx) => {
+      const f = {};
+      if (Math.abs(t) > 1e-6) f.time = roundF(t);
+      const vx = sample1D(xArr, t);
+      const vy = sample1D(yArr, t);
+      if (Math.abs(vx - defVal) > 1e-6) f.x = roundF(vx);
+      if (Math.abs(vy - defVal) > 1e-6) f.y = roundF(vy);
+      if (idx + 1 < times.length) {
+        const tb = times[idx + 1];
+        const sx = segCurve(xArr, t, tb);
+        const sy = segCurve(yArr, t, tb);
+        if ((sx.kind === "stepped" && (sy.kind === "stepped" || sy.kind === "inactive"))
+            || (sy.kind === "stepped" && (sx.kind === "stepped" || sx.kind === "inactive"))) {
+          f.curve = "stepped";
+        } else if (sx.kind === "bezier" || sy.kind === "bezier" || sx.kind === "stepped" || sy.kind === "stepped") {
+          f.curve = [...sx.pts, ...sy.pts];
+        }
+      }
+      return f;
+    });
   }
 
   function convert43To38(v43) {
@@ -1845,6 +2069,8 @@
     if (!out.skeleton) out.skeleton = {};
     out.skeleton.spine = "3.8.75";
     delete out.skeleton.referenceScale;
+    if (out.skeleton.images === null) delete out.skeleton.images;
+    if (out.skeleton.audio === null) delete out.skeleton.audio;
 
     if (Array.isArray(out.bones)) {
       for (const b of out.bones) {
@@ -1859,35 +2085,64 @@
     if (Array.isArray(out.slots)) {
       for (const s of out.slots) delete s.visible;
     }
+    const trActiveMasks = new Map();
+    const ikDefaults = new Map();
+    let nextOrder = 0;
     if (Array.isArray(out.constraints)) {
       const ik = [], tf = [], path = [];
       for (const c of out.constraints) {
         if (c.type === "ik") {
+          ikDefaults.set(c.name, {
+            mix: c.mix ?? 1,
+            softness: c.softness ?? 0,
+            bendPositive: c.bendPositive !== false,
+            compress: Boolean(c.compress),
+            stretch: Boolean(c.stretch),
+          });
           const m = { ...c };
           delete m.type; delete m.scaleY;
+          m.order = nextOrder++;
           ik.push(m);
         } else if (c.type === "transform") {
-          const m = { name: c.name, bones: c.bones, target: c.source || c.target };
+          const active = transformActiveMaskJs(c);
+          trActiveMasks.set(c.name, active);
+          const m = { name: c.name, order: nextOrder++, bones: c.bones, target: c.source || c.target };
           if (c.skin) m.skin = true;
-          if (c.local) m.local = true;
-          if (c.relative) m.relative = true;
-          if (c.rotation !== undefined) m.rotation = c.rotation;
-          if (c.x !== undefined) m.x = c.x;
-          if (c.y !== undefined) m.y = c.y;
-          if (c.scaleX !== undefined) m.scaleX = c.scaleX;
-          if (c.scaleY !== undefined) m.scaleY = c.scaleY;
-          if (c.shearY !== undefined) m.shearY = c.shearY;
-          if (c.mixRotate !== undefined) m.rotateMix = c.mixRotate;
-          if (c.mixX !== undefined) m.translateMix = c.mixX;
-          if (c.mixScaleX !== undefined) m.scaleMix = c.mixScaleX;
-          if (c.mixShearY !== undefined) m.shearMix = c.mixShearY;
+          if (c.localSource || c.localTarget || c.local) m.local = true;
+          if (c.additive || c.relative) m.relative = true;
+          if (c.rotation !== undefined) m.offsetRotation = c.rotation;
+          if (c.x !== undefined) m.offsetX = c.x;
+          if (c.y !== undefined) m.offsetY = c.y;
+          if (c.scaleX !== undefined) m.offsetScaleX = c.scaleX;
+          if (c.scaleY !== undefined) m.offsetScaleY = c.scaleY;
+          if (c.shearY !== undefined) m.offsetShearY = c.shearY;
+          const mRot = c.mixRotate ?? (active[0] ? 1 : 0);
+          const mX = c.mixX ?? (active[1] ? 1 : 0);
+          const mY = c.mixY ?? mX;
+          const mSx = c.mixScaleX ?? (active[3] ? 1 : 0);
+          const mSy = c.mixScaleY ?? mSx;
+          const mSh = c.mixShearY ?? (active[5] ? 1 : 0);
+          const trMix = (active[1] || active[2]) ? (mX + mY) * 0.5 : 0;
+          const scMix = (active[3] || active[4]) ? (mSx + mSy) * 0.5 : 0;
+          if (Math.abs(mRot - 1) > 1e-6) m.rotateMix = mRot;
+          if (Math.abs(trMix - 1) > 1e-6) m.translateMix = trMix;
+          if (Math.abs(scMix - 1) > 1e-6) m.scaleMix = scMix;
+          if (Math.abs(mSh - 1) > 1e-6) m.shearMix = mSh;
           tf.push(m);
         } else if (c.type === "path") {
           const m = { ...c };
           delete m.type;
+          if (m.slot && !m.target) { m.target = m.slot; delete m.slot; }
+          if (m.spacingMode === "proportional") m.spacingMode = "percent";
+          if (m.rotation !== undefined) { m.offsetRotation = m.rotation; delete m.rotation; }
           if (m.mixRotate !== undefined) { m.rotateMix = m.mixRotate; delete m.mixRotate; }
-          if (m.mixX !== undefined) { m.translateMix = m.mixX; delete m.mixX; }
+          if (m.mixX !== undefined) {
+            const my = m.mixY ?? m.mixX;
+            m.translateMix = (m.mixX + my) * 0.5;
+            delete m.mixX;
+          }
           delete m.mixY;
+          m.order = nextOrder++;
           path.push(m);
         }
       }
@@ -1897,38 +2152,218 @@
       delete out.constraints;
     }
     if (Array.isArray(out.skins)) {
+      const conKind = new Map();
+      for (const c of out.ik || []) conKind.set(c.name, "ik");
+      for (const c of out.transform || []) conKind.set(c.name, "transform");
+      for (const c of out.path || []) conKind.set(c.name, "path");
       for (const sk of out.skins) {
         delete sk.color;
+        if (Array.isArray(sk.constraints)) {
+          const sik = [], stf = [], spa = [];
+          for (const cn of sk.constraints) {
+            const kind = conKind.get(cn);
+            if (kind === "ik") sik.push(cn);
+            else if (kind === "transform") stf.push(cn);
+            else if (kind === "path") spa.push(cn);
+          }
+          delete sk.constraints;
+          if (sik.length) sk.ik = sik;
+          if (stf.length) sk.transform = stf;
+          if (spa.length) sk.path = spa;
+        }
+        if (sk.attachments) {
+          for (const slMap of Object.values(sk.attachments)) {
+            for (const [ak, att] of Object.entries(slMap || {})) {
+              if (!att || typeof att !== "object") continue;
+              if (att.type === "linkedmesh") {
+                if (att.source !== undefined) { att.parent = att.source; delete att.source; }
+                if (att.timelines !== undefined) { att.deform = att.timelines; delete att.timelines; }
+              }
+              delete att.sequence;
+              if (att.type === "point") delete slMap[ak];
+            }
+          }
+        }
       }
     }
     if (out.animations && typeof out.animations === "object") {
       for (const anim of Object.values(out.animations)) {
+        delete anim.physics;
         if (anim.bones) {
           for (const bmap of Object.values(anim.bones)) {
             if (Array.isArray(bmap.rotate)) {
-              bmap.rotate = bmap.rotate.map(f => {
-                const nf = { time: f.time || 0, angle: f.value ?? f.angle ?? 0 };
-                Object.assign(nf, convertCurve43To38(f));
+              const arr = bmap.rotate;
+              bmap.rotate = arr.map((f, idx) => {
+                const v0 = f.value ?? f.angle ?? 0;
+                const nf = {};
+                if (f.time) nf.time = f.time;
+                if (Math.abs(v0) > 1e-6) nf.angle = v0;
+                if (idx + 1 < arr.length) {
+                  const n = arr[idx + 1];
+                  Object.assign(nf, convertCurve43To38(f, f.time || 0, n.time || 0, [v0], [n.value ?? n.angle ?? 0]));
+                }
                 return nf;
               });
             }
-            for (const p of ["translate", "scale", "shear"]) {
+            for (const [p, xk, yk, defV] of [
+              ["translate", "translatex", "translatey", 0],
+              ["scale", "scalex", "scaley", 1],
+              ["shear", "shearx", "sheary", 0],
+            ]) {
+              if (!Array.isArray(bmap[p]) && (Array.isArray(bmap[xk]) || Array.isArray(bmap[yk]))) {
+                const merged = mergeSplitAxisTrack43Js(bmap[xk], bmap[yk], defV);
+                if (merged) bmap[p] = merged;
+              }
+              delete bmap[xk];
+              delete bmap[yk];
               if (Array.isArray(bmap[p])) {
-                bmap[p] = bmap[p].map(f => ({ ...f, ...convertCurve43To38(f) }));
+                const arr = bmap[p];
+                bmap[p] = arr.map((f, idx) => {
+                  const nf = { ...f };
+                  delete nf.curve; delete nf.c2; delete nf.c3; delete nf.c4;
+                  if (idx + 1 < arr.length) {
+                    const n = arr[idx + 1];
+                    Object.assign(
+                      nf,
+                      convertCurve43To38(
+                        f,
+                        f.time || 0,
+                        n.time || 0,
+                        [f.x ?? defV, f.y ?? defV],
+                        [n.x ?? defV, n.y ?? defV],
+                      ),
+                    );
+                  }
+                  return nf;
+                });
               }
             }
+            delete bmap.inherit;
           }
         }
         if (anim.slots) {
           for (const smap of Object.values(anim.slots)) {
-            if (Array.isArray(smap.rgba)) {
-              smap.color = smap.rgba.map(f => ({ time: f.time || 0, color: f.color, ...convertCurve43To38(f) }));
-              delete smap.rgba;
+            if (Array.isArray(smap.rgba) || Array.isArray(smap.rgb)) {
+              const src = smap.rgba || smap.rgb;
+              smap.color = src.map((f, idx) => {
+                const nf = {};
+                if (f.time) nf.time = f.time;
+                nf.color = (f.color || "ffffffff").length === 6 ? `${f.color}ff` : (f.color || "ffffffff");
+                if (idx + 1 < src.length) {
+                  const n = src[idx + 1];
+                  const c0 = parseRgbaFloats(nf.color), c1 = parseRgbaFloats(n.color);
+                  Object.assign(nf, convertCurve43To38(f, f.time || 0, n.time || 0, c0, c1));
+                }
+                return nf;
+              });
+              delete smap.rgba; delete smap.rgb;
+            }
+            if (Array.isArray(smap.rgba2) || Array.isArray(smap.rgb2)) {
+              const src = smap.rgba2 || smap.rgb2;
+              smap.twoColor = src.map((f, idx) => {
+                const nf = {};
+                if (f.time) nf.time = f.time;
+                nf.light = (f.light || "ffffffff").length === 6 ? `${f.light}ff` : (f.light || "ffffffff");
+                nf.dark = (f.dark || "000000").slice(0, 6);
+                if (idx + 1 < src.length) {
+                  const n = src[idx + 1];
+                  Object.assign(nf, convertCurve43To38(f, f.time || 0, n.time || 0, [0], [1]));
+                }
+                return nf;
+              });
+              delete smap.rgba2; delete smap.rgb2;
             }
           }
         }
+        if (anim.ik) {
+          for (const [cn, arr] of Object.entries(anim.ik)) {
+            if (!Array.isArray(arr)) continue;
+            const def = ikDefaults.get(cn) || {
+              mix: 1,
+              softness: 0,
+              bendPositive: true,
+              compress: false,
+              stretch: false,
+            };
+            anim.ik[cn] = arr.map((f, idx) => {
+              const nf = { ...f };
+              if (nf.mix === undefined && Math.abs(def.mix - 1) > 1e-6) nf.mix = def.mix;
+              if (nf.softness === undefined && Math.abs(def.softness) > 1e-6) nf.softness = def.softness;
+              if (nf.bendPositive === undefined && !def.bendPositive) nf.bendPositive = false;
+              if (nf.compress === undefined && def.compress) nf.compress = true;
+              if (nf.stretch === undefined && def.stretch) nf.stretch = true;
+              delete nf.curve;
+              if (idx + 1 < arr.length) {
+                const n = arr[idx + 1];
+                const m0 = nf.mix ?? 1, s0 = nf.softness ?? 0;
+                const m1 = n.mix ?? def.mix, s1 = n.softness ?? def.softness;
+                Object.assign(
+                  nf,
+                  convertCurve43To38(f, f.time || 0, n.time || 0, [m0, s0], [m1, s1]),
+                );
+              }
+              return nf;
+            });
+          }
+        }
+        if (anim.transform) {
+          for (const [cn, arr] of Object.entries(anim.transform)) {
+            if (!Array.isArray(arr)) continue;
+            const active = trActiveMasks.get(cn) || [true, true, true, true, true, true];
+            const readM = v => {
+              const mx = v.mixX ?? (active[1] ? 1 : 0);
+              const msx = v.mixScaleX ?? (active[3] ? 1 : 0);
+              return [
+                v.mixRotate ?? (active[0] ? 1 : 0),
+                mx,
+                v.mixY ?? (active[2] ? (active[1] ? mx : 1) : 0),
+                msx,
+                v.mixScaleY ?? (active[4] ? (active[3] ? msx : 1) : 0),
+                v.mixShearY ?? (active[5] ? 1 : 0),
+              ];
+            };
+            anim.transform[cn] = arr.map((f, idx) => {
+              const m0 = readM(f);
+              const nf = {};
+              if (f.time) nf.time = f.time;
+              const trM0 = (active[1] || active[2]) ? (m0[1] + m0[2]) * 0.5 : 0;
+              const scM0 = (active[3] || active[4]) ? (m0[3] + m0[4]) * 0.5 : 0;
+              if (Math.abs(m0[0] - 1) > 1e-6) nf.rotateMix = m0[0];
+              if (Math.abs(trM0 - 1) > 1e-6) nf.translateMix = trM0;
+              if (Math.abs(scM0 - 1) > 1e-6) nf.scaleMix = scM0;
+              if (Math.abs(m0[5] - 1) > 1e-6) nf.shearMix = m0[5];
+              if (idx + 1 < arr.length) {
+                const n = arr[idx + 1];
+                Object.assign(nf, convertCurve43To38(f, f.time || 0, n.time || 0, m0, readM(n)));
+              }
+              return nf;
+            });
+          }
+        }
         if (anim.attachments) {
-          anim.deform = anim.attachments;
+          const def38 = {};
+          for (const [skName, slObj] of Object.entries(anim.attachments)) {
+            const slOut = {};
+            for (const [slName, atObj] of Object.entries(slObj || {})) {
+              const atOut = {};
+              for (const [attName, tlObj] of Object.entries(atObj || {})) {
+                const arr = tlObj?.deform;
+                if (!Array.isArray(arr)) continue;
+                atOut[attName] = arr.map((f, idx) => {
+                  const nf = { ...f };
+                  delete nf.curve;
+                  if (idx + 1 < arr.length) {
+                    const n = arr[idx + 1];
+                    Object.assign(nf, convertCurve43To38(f, f.time || 0, n.time || 0, [0], [1]));
+                  }
+                  return nf;
+                });
+              }
+              if (Object.keys(atOut).length) slOut[slName] = atOut;
+            }
+            if (Object.keys(slOut).length) def38[skName] = slOut;
+          }
+          if (Object.keys(def38).length) anim.deform = def38;
           delete anim.attachments;
         }
       }
@@ -1940,74 +2375,285 @@
     const out = structuredClone(v38);
     if (!out.skeleton) out.skeleton = {};
     out.skeleton.spine = targetVer;
+    if (baseV43?.skeleton) {
+      if (baseV43.skeleton.hash) out.skeleton.hash = baseV43.skeleton.hash;
+      if (baseV43.skeleton.referenceScale !== undefined) out.skeleton.referenceScale = baseV43.skeleton.referenceScale;
+      if (out.skeleton.images === undefined && baseV43.skeleton.images !== undefined) out.skeleton.images = baseV43.skeleton.images;
+      if (out.skeleton.audio === undefined && baseV43.skeleton.audio !== undefined) out.skeleton.audio = baseV43.skeleton.audio;
+    }
+    if (out.skeleton.audio === undefined) out.skeleton.audio = null;
+
+    const baseBones = new Map((baseV43?.bones || []).map(b => [b.name, b]));
+    const baseSlots = new Map((baseV43?.slots || []).map(s => [s.name, s]));
+    const baseCons = new Map((baseV43?.constraints || []).map(c => [c.name, c]));
+    const defaultTrProps = () => ({
+      rotate: { to: { rotate: { max: 100 } } },
+      x: { to: { x: { max: 100 } } },
+      y: { to: { y: { max: 100 } } },
+      scaleX: { to: { scaleX: {} } },
+      scaleY: { to: { scaleY: {} } },
+      shearY: { to: { shearY: { max: 100 } } },
+    });
+
     if (Array.isArray(out.bones)) {
       for (const b of out.bones) {
         if (b.transform) {
           b.inherit = b.transform;
           delete b.transform;
         }
+        const bb = baseBones.get(b.name);
+        if (bb) {
+          if (b.icon === undefined && bb.icon !== undefined) b.icon = bb.icon;
+          if (b.visible === undefined && bb.visible !== undefined) b.visible = bb.visible;
+        }
       }
     }
-    const cons = [];
-    for (const c of out.ik || []) cons.push({ ...c, type: "ik" });
-    for (const c of out.path || []) {
-      const m = { ...c, type: "path" };
-      if (m.rotateMix !== undefined) { m.mixRotate = m.rotateMix; delete m.rotateMix; }
-      if (m.translateMix !== undefined) { m.mixX = m.translateMix; m.mixY = m.translateMix; delete m.translateMix; }
-      cons.push(m);
+    if (Array.isArray(out.slots)) {
+      for (const s of out.slots) {
+        const bs = baseSlots.get(s.name);
+        if (bs && s.visible === undefined && bs.visible !== undefined) s.visible = bs.visible;
+      }
+    }
+
+    let consOrd = [];
+    const INF_ORD = Number.MAX_SAFE_INTEGER;
+    for (const c of out.ik || []) {
+      const ord = Number.isFinite(c.order) ? c.order : INF_ORD;
+      const m = { ...c, type: "ik" };
+      delete m.order;
+      consOrd.push({ ord, val: m });
     }
     for (const c of out.transform || []) {
+      const ord = Number.isFinite(c.order) ? c.order : INF_ORD;
+      const bc = baseCons.get(c.name);
+      const props = bc?.properties ? structuredClone(bc.properties) : defaultTrProps();
+      const active = transformActiveMaskJs({ properties: props });
       const m = {
         name: c.name,
         type: "transform",
         bones: c.bones,
         source: c.target,
+        properties: props,
       };
       if (c.skin) m.skin = true;
-      if (c.local) m.local = true;
-      if (c.relative) m.relative = true;
-      if (c.rotation !== undefined) m.rotation = c.rotation;
-      if (c.x !== undefined) m.x = c.x;
-      if (c.y !== undefined) m.y = c.y;
-      if (c.scaleX !== undefined) m.scaleX = c.scaleX;
-      if (c.scaleY !== undefined) m.scaleY = c.scaleY;
-      if (c.shearY !== undefined) m.shearY = c.shearY;
-      if (c.rotateMix !== undefined) m.mixRotate = c.rotateMix;
-      if (c.translateMix !== undefined) { m.mixX = c.translateMix; m.mixY = c.translateMix; }
-      if (c.scaleMix !== undefined) { m.mixScaleX = c.scaleMix; m.mixScaleY = c.scaleMix; }
-      if (c.shearMix !== undefined) m.mixShearY = c.shearMix;
-      cons.push(m);
+      for (const [k38, k43] of [
+        ["offsetRotation", "rotation"], ["offsetX", "x"], ["offsetY", "y"],
+        ["offsetScaleX", "scaleX"], ["offsetScaleY", "scaleY"], ["offsetShearY", "shearY"],
+      ]) {
+        if (c[k38] !== undefined) m[k43] = c[k38];
+      }
+      const rMix = c.rotateMix ?? 1, tMix = c.translateMix ?? 1, scMix = c.scaleMix ?? 1, shMix = c.shearMix ?? 1;
+      if (active[0] && Math.abs(rMix - 1) > 1e-6) m.mixRotate = rMix;
+      if (active[1] && Math.abs(tMix - 1) > 1e-6) m.mixX = tMix;
+      if (active[2] && Math.abs(tMix - 1) > 1e-6 && !active[1]) m.mixY = tMix;
+      if (active[3] && Math.abs(scMix - 1) > 1e-6) m.mixScaleX = scMix;
+      if (active[4] && Math.abs(scMix - 1) > 1e-6 && !active[3]) m.mixScaleY = scMix;
+      if (active[5] && Math.abs(shMix - 1) > 1e-6) m.mixShearY = shMix;
+      if (c.relative || bc?.additive) m.additive = true;
+      if (c.local) {
+        if (bc?.localSource || bc?.localTarget) {
+          if (bc.localSource) m.localSource = true;
+          if (bc.localTarget) m.localTarget = true;
+        } else {
+          m.localSource = true; m.localTarget = true;
+        }
+      }
+      if (bc?.clamp) m.clamp = true;
+      consOrd.push({ ord, val: m });
     }
+    for (const c of out.path || []) {
+      const ord = Number.isFinite(c.order) ? c.order : INF_ORD;
+      const m = { ...c, type: "path" };
+      delete m.order;
+      if (m.target !== undefined) { m.slot = m.target; delete m.target; }
+      if (m.offsetRotation !== undefined) { m.rotation = m.offsetRotation; delete m.offsetRotation; }
+      if (m.rotateMix !== undefined) { m.mixRotate = m.rotateMix; delete m.rotateMix; }
+      if (m.translateMix !== undefined) { m.mixX = m.translateMix; m.mixY = m.translateMix; delete m.translateMix; }
+      consOrd.push({ ord, val: m });
+    }
+    consOrd.sort((a, b) => a.ord - b.ord);
+    let cons = consOrd.map(e => e.val);
     if (baseV43?.constraints) {
       for (const c of baseV43.constraints) {
         if (c.type === "physics") cons.push(structuredClone(c));
       }
+      const ordered = [];
+      const used = new Array(cons.length).fill(false);
+      for (const bc of baseV43.constraints) {
+        const idx = cons.findIndex((c, i) => !used[i] && c.type === bc.type && c.name === bc.name);
+        if (idx >= 0) {
+          used[idx] = true;
+          ordered.push(cons[idx]);
+        }
+      }
+      for (let i = 0; i < cons.length; i++) {
+        if (!used[i]) ordered.push(cons[i]);
+      }
+      cons = ordered;
     }
     delete out.ik; delete out.transform; delete out.path;
     if (cons.length) out.constraints = cons;
+
+    if (Array.isArray(out.skins)) {
+      const baseSkins = new Map((baseV43?.skins || []).map(s => [s.name, s]));
+      for (const sk of out.skins) {
+        const bsk = baseSkins.get(sk.name);
+        if (bsk?.color && sk.color === undefined) sk.color = bsk.color;
+        const scons = [...(sk.ik || []), ...(sk.transform || []), ...(sk.path || [])];
+        delete sk.ik; delete sk.transform; delete sk.path;
+        if (scons.length) sk.constraints = scons;
+        if (sk.attachments) {
+          for (const slMap of Object.values(sk.attachments)) {
+            for (const att of Object.values(slMap || {})) {
+              if (att?.type === "linkedmesh") {
+                if (att.parent !== undefined) { att.source = att.parent; delete att.parent; }
+                if (att.deform !== undefined) { att.timelines = att.deform; delete att.deform; }
+              }
+            }
+          }
+        }
+      }
+    }
+
     if (out.animations) {
-      for (const anim of Object.values(out.animations)) {
+      for (const [aname, anim] of Object.entries(out.animations)) {
+        const baseAnim = baseV43?.animations?.[aname];
+        if (baseAnim?.physics && !anim.physics) anim.physics = structuredClone(baseAnim.physics);
         if (anim.bones) {
           for (const bmap of Object.values(anim.bones)) {
             if (Array.isArray(bmap.rotate)) {
-              bmap.rotate = bmap.rotate.map(f => {
-                const nf = { time: f.time || 0, value: f.angle ?? f.value ?? 0 };
-                if (f.curve !== undefined) nf.curve = f.curve;
+              const arr = bmap.rotate;
+              bmap.rotate = arr.map((f, idx) => {
+                const v0 = f.angle ?? f.value ?? 0;
+                const nf = {};
+                if (f.time) nf.time = f.time;
+                if (Math.abs(v0) > 1e-6) nf.value = v0;
+                if (idx + 1 < arr.length) {
+                  const n = arr[idx + 1];
+                  const wc = convertCurve38ToWorldJs(f, f.time || 0, n.time || 0, [v0], [n.angle ?? n.value ?? 0]);
+                  if (wc !== undefined) nf.curve = wc;
+                }
                 return nf;
               });
+            }
+            for (const p of ["translate", "scale", "shear"]) {
+              if (Array.isArray(bmap[p])) {
+                const defV = p === "scale" ? 1 : 0;
+                const arr = bmap[p];
+                bmap[p] = arr.map((f, idx) => {
+                  const nf = { ...f };
+                  delete nf.curve; delete nf.c2; delete nf.c3; delete nf.c4;
+                  if (idx + 1 < arr.length) {
+                    const n = arr[idx + 1];
+                    const wc = convertCurve38ToWorldJs(
+                      f,
+                      f.time || 0,
+                      n.time || 0,
+                      [f.x ?? defV, f.y ?? defV],
+                      [n.x ?? defV, n.y ?? defV],
+                    );
+                    if (wc !== undefined) nf.curve = wc;
+                  }
+                  return nf;
+                });
+              }
             }
           }
         }
         if (anim.slots) {
           for (const smap of Object.values(anim.slots)) {
             if (Array.isArray(smap.color)) {
-              smap.rgba = smap.color;
+              const arr = smap.color;
+              smap.rgba = arr.map((f, idx) => {
+                const nf = {};
+                if (f.time) nf.time = f.time;
+                nf.color = f.color;
+                if (idx + 1 < arr.length) {
+                  const n = arr[idx + 1];
+                  const wc = convertCurve38ToWorldJs(f, f.time || 0, n.time || 0, parseRgbaFloats(f.color), parseRgbaFloats(n.color));
+                  if (wc !== undefined) nf.curve = wc;
+                }
+                return nf;
+              });
               delete smap.color;
+            }
+            if (Array.isArray(smap.twoColor)) {
+              smap.rgba2 = smap.twoColor;
+              delete smap.twoColor;
             }
           }
         }
+        if (anim.ik) {
+          for (const [cn, arr] of Object.entries(anim.ik)) {
+            if (!Array.isArray(arr)) continue;
+            anim.ik[cn] = arr.map((f, idx) => {
+              const nf = { ...f };
+              delete nf.curve; delete nf.c2; delete nf.c3; delete nf.c4;
+              if (idx + 1 < arr.length) {
+                const n = arr[idx + 1];
+                const wc = convertCurve38ToWorldJs(f, f.time || 0, n.time || 0, [f.mix ?? 1, f.softness ?? 0], [n.mix ?? 1, n.softness ?? 0]);
+                if (wc !== undefined) nf.curve = wc;
+              }
+              return nf;
+            });
+          }
+        }
+        if (anim.transform) {
+          for (const [cn, arr] of Object.entries(anim.transform)) {
+            if (!Array.isArray(arr)) continue;
+            const bc = baseCons.get(cn);
+            const active = bc ? transformActiveMaskJs(bc) : [true, true, true, true, true, true];
+            const read38 = val => {
+              const rm = val.rotateMix ?? 1, tm = val.translateMix ?? 1, sm = val.scaleMix ?? 1, shm = val.shearMix ?? 1;
+              return [
+                active[0] ? rm : 0,
+                active[1] ? tm : 0,
+                active[2] ? tm : 0,
+                active[3] ? sm : 0,
+                active[4] ? sm : 0,
+                active[5] ? shm : 0,
+              ];
+            };
+            anim.transform[cn] = arr.map((f, idx) => {
+              const m0 = read38(f);
+              const nf = {};
+              if (f.time) nf.time = f.time;
+              TR_MIX_NAMES_43.forEach((mk, mi) => {
+                if (active[mi] && Math.abs(m0[mi] - 1) > 1e-6) nf[mk] = m0[mi];
+              });
+              if (idx + 1 < arr.length) {
+                const wc = convertCurve38ToWorldJs(f, f.time || 0, arr[idx + 1].time || 0, m0, read38(arr[idx + 1]));
+                if (wc !== undefined) nf.curve = wc;
+              }
+              return nf;
+            });
+          }
+        }
         if (anim.deform) {
-          anim.attachments = anim.deform;
+          const att43 = {};
+          for (const [skName, slObj] of Object.entries(anim.deform)) {
+            const slOut = {};
+            for (const [slName, atObj] of Object.entries(slObj || {})) {
+              const atOut = {};
+              for (const [attName, arr] of Object.entries(atObj || {})) {
+                if (!Array.isArray(arr)) continue;
+                atOut[attName] = {
+                  deform: arr.map((f, idx) => {
+                    const nf = { ...f };
+                    delete nf.curve; delete nf.c2; delete nf.c3; delete nf.c4;
+                    if (idx + 1 < arr.length) {
+                      const wc = convertCurve38ToWorldJs(f, f.time || 0, arr[idx + 1].time || 0, [0], [1]);
+                      if (wc !== undefined) nf.curve = wc;
+                    }
+                    return nf;
+                  }),
+                };
+              }
+              if (Object.keys(atOut).length) slOut[slName] = atOut;
+            }
+            if (Object.keys(slOut).length) att43[skName] = slOut;
+          }
+          if (Object.keys(att43).length) anim.attachments = att43;
           delete anim.deform;
         }
       }
@@ -2221,7 +2867,7 @@
     const skinIdx = new Map(skinOrder.map((s, i) => [s.name, i]));
 
     const writeSkinAttachments = sk => {
-      const entries = Object.entries(sk?.attachments || {});
+      const entries = Object.entries(sk?.attachments || {}).filter(([, m]) => m && Object.keys(m).length > 0);
       body.varint(entries.length, true);
       for (const [slName, slMap] of entries) {
         body.varint(slotIdx.get(slName) ?? 0, true);
@@ -2346,7 +2992,7 @@
     body.varint(extraSkins.length, true);
     for (const sk of extraSkins) {
       body.str(sk.name);
-      if (noness) body.rgba(sk.color, "9b9b9bff");
+      if (noness) body.rgba(sk.color, "fe9e4fff");
       const bs = sk.bones || [];
       body.varint(bs.length, true);
       for (const b of bs) body.varint(boneIdx.get(b) ?? 0, true);
@@ -2531,7 +3177,17 @@
         for (let fi = 0; fi < fc; fi++) {
           const fr = frames[fi];
           body.f32(fr.time || 0);
-          for (let mi = 0; mi < 6; mi++) body.f32(fr[TR_MIX_NAMES[mi]] ?? (active[mi] ? 1 : 0));
+          for (let mi = 0; mi < 6; mi++) {
+            const rawV = fr[TR_MIX_NAMES[mi]];
+            const v = rawV !== undefined
+              ? rawV
+              : (mi === 2 && active[2])
+                ? (fr.mixX ?? 1)
+                : (mi === 4 && active[4])
+                  ? (fr.mixScaleX ?? 1)
+                  : (active[mi] ? 1 : 0);
+            body.f32(v);
+          }
           if (fi > 0) writeCurve(frames[fi - 1], 6);
         }
       }
@@ -2683,6 +3339,13 @@
         return u;
       }
       return evalBezierT(f0.curve[0], f0.curve[1], f0.curve[2], f0.curve[3], percent);
+    }
+    if (typeof f0.curve === "number" && Number.isFinite(f0.curve)) {
+      const c1 = f0.curve;
+      const c2 = Number.isFinite(f0.c2) ? f0.c2 : 0;
+      const c3 = Number.isFinite(f0.c3) ? f0.c3 : 1;
+      const c4 = Number.isFinite(f0.c4) ? f0.c4 : 1;
+      return evalBezierT(c1, c2, c3, c4, percent);
     }
     return percent;
   }
@@ -2857,14 +3520,29 @@
         if (tracks.translate) {
           const [nx, ny] = sampleTrack2D(tracks.translate, time, Number(sb.x || 0), Number(sb.y || 0), false);
           b.x = nx; b.y = ny;
+        } else {
+          if (tracks.translatex) b.x = Number(sb.x || 0) + sampleTrack1D(tracks.translatex, time, "value", 0);
+          if (tracks.translatey) b.y = Number(sb.y || 0) + sampleTrack1D(tracks.translatey, time, "value", 0);
         }
         if (tracks.scale) {
           const [sx, sy] = sampleTrack2D(tracks.scale, time, Number(sb.scaleX ?? 1), Number(sb.scaleY ?? 1), true);
           b.scaleX = sx; b.scaleY = sy; b.scale_x = sx; b.scale_y = sy;
+        } else {
+          if (tracks.scalex) {
+            const sx = Number(sb.scaleX ?? 1) * sampleTrack1D(tracks.scalex, time, "value", 1);
+            b.scaleX = sx; b.scale_x = sx;
+          }
+          if (tracks.scaley) {
+            const sy = Number(sb.scaleY ?? 1) * sampleTrack1D(tracks.scaley, time, "value", 1);
+            b.scaleY = sy; b.scale_y = sy;
+          }
         }
         if (tracks.shear) {
           const [hx, hy] = sampleTrack2D(tracks.shear, time, Number(sb.shearX || 0), Number(sb.shearY || 0), false);
           b.shearX = hx; b.shearY = hy;
+        } else {
+          if (tracks.shearx) b.shearX = Number(sb.shearX || 0) + sampleTrack1D(tracks.shearx, time, "value", 0);
+          if (tracks.sheary) b.shearY = Number(sb.shearY || 0) + sampleTrack1D(tracks.sheary, time, "value", 0);
         }
       }
     }
@@ -2885,19 +3563,90 @@
       updateBoneWorld(bones[i], p);
     }
 
-    for (const c of doc?.ik || []) {
-      const target = bones[boneIdx.get(c.target)];
-      const cb = (c.bones || []).map(n => bones[boneIdx.get(n)]).filter(Boolean);
-      if (!target || !cb.length) continue;
-      for (const b of cb) b.ik = true;
-      const mix = anim?.ik?.[c.name] ? sampleTrack1D(anim.ik[c.name], time, "mix", c.mix ?? 1) : (c.mix ?? 1);
-      if (cb.length === 1) applyIk1(cb[0], target, mix, bones);
-      else if (cb.length >= 2) applyIk2(cb[0], cb[1], target, mix, c.bendPositive === false ? -1 : 1, bones);
-      // Update downstream descendants
+    const updateDescendantsWorld = () => {
       for (let i = 0; i < bones.length; i++) {
         const p = bones[i].parent_index !== null ? bones[bones[i].parent_index] : null;
         updateBoneWorld(bones[i], p);
       }
+    };
+    const sampleStepBool = (frames, fallback) => {
+      if (!Array.isArray(frames) || !frames.length) return fallback;
+      if (time <= (frames[0].time || 0) + 1e-6) return frames[0].bendPositive ?? fallback;
+      let val = frames[0].bendPositive ?? fallback;
+      for (let i = 1; i < frames.length; i++) {
+        if (time + 1e-6 >= (frames[i].time || 0)) val = frames[i].bendPositive ?? val;
+        else break;
+      }
+      return val;
+    };
+    const sampleTfMix = (frames, key, defVal) => {
+      if (!Array.isArray(frames) || !frames.length) return defVal;
+      if (time <= (frames[0].time || 0) + 1e-6) return frames[0][key] ?? 1;
+      for (let i = 0; i < frames.length - 1; i++) {
+        const f0 = frames[i], f1 = frames[i + 1];
+        if (time <= (f1.time || 0) + 1e-6) {
+          const p = evalCurveProgress(f0, f1, time);
+          const v0 = f0[key] ?? 1, v1 = f1[key] ?? 1;
+          return v0 + (v1 - v0) * p;
+        }
+      }
+      return frames[frames.length - 1][key] ?? 1;
+    };
+    const orderedConstraints = [];
+    (doc?.ik || []).forEach((c, idx) => {
+      orderedConstraints.push({ kind: "ik", ord: Number.isFinite(c.order) ? c.order : idx, c });
+    });
+    const ikCount = (doc?.ik || []).length;
+    (doc?.transform || []).forEach((c, idx) => {
+      orderedConstraints.push({ kind: "transform", ord: Number.isFinite(c.order) ? c.order : (ikCount + idx), c });
+    });
+    orderedConstraints.sort((a, b) => a.ord - b.ord);
+    for (const entry of orderedConstraints) {
+      const c = entry.c;
+      if (entry.kind === "ik") {
+        const target = bones[boneIdx.get(c.target)];
+        const cb = (c.bones || []).map(n => bones[boneIdx.get(n)]).filter(Boolean);
+        if (!target || !cb.length) continue;
+        for (const b of cb) b.ik = true;
+        const ikFrames = anim?.ik?.[c.name];
+        const mix = ikFrames ? sampleTrack1D(ikFrames, time, "mix", c.mix ?? 1) : (c.mix ?? 1);
+        const bendPos = ikFrames ? sampleStepBool(ikFrames, c.bendPositive !== false) : (c.bendPositive !== false);
+        if (cb.length === 1) applyIk1(cb[0], target, mix, bones);
+        else if (cb.length >= 2) applyIk2(cb[0], cb[1], target, mix, bendPos ? 1 : -1, bones);
+        updateDescendantsWorld();
+        continue;
+      }
+      const target = bones[boneIdx.get(c.target)];
+      const cb = (c.bones || []).map(n => bones[boneIdx.get(n)]).filter(Boolean);
+      if (!target || !cb.length) continue;
+      const tfFrames = anim?.transform?.[c.name];
+      const rMix = tfFrames ? sampleTfMix(tfFrames, "rotateMix", c.rotateMix ?? 1) : (c.rotateMix ?? 1);
+      const tMix = tfFrames ? sampleTfMix(tfFrames, "translateMix", c.translateMix ?? 1) : (c.translateMix ?? 1);
+      const sMix = tfFrames ? sampleTfMix(tfFrames, "scaleMix", c.scaleMix ?? 1) : (c.scaleMix ?? 1);
+      if (Math.abs(rMix) < 1e-6 && Math.abs(tMix) < 1e-6 && Math.abs(sMix) < 1e-6) continue;
+      const ta = target.a, tb = target.b, tc = target.c, td = target.d;
+      const offRot = ((c.offsetRotation || 0) * Math.PI) / 180;
+      const offX = c.offsetX || 0, offY = c.offsetY || 0;
+      for (const bone of cb) {
+        if (rMix > 1e-6) {
+          const rr = Math.atan2(tc, ta) + offRot;
+          const rCur = Math.atan2(bone.c, bone.a);
+          const diff = Math.atan2(Math.sin(rr - rCur), Math.cos(rr - rCur)) * rMix;
+          const cos = Math.cos(diff), sin = Math.sin(diff);
+          const a = bone.a, b = bone.b, c0 = bone.c, d = bone.d;
+          bone.a = a * cos - c0 * sin;
+          bone.b = b * cos - d * sin;
+          bone.c = a * sin + c0 * cos;
+          bone.d = b * sin + d * cos;
+        }
+        if (tMix > 1e-6) {
+          const tx = target.worldX + ta * offX + tb * offY;
+          const ty = target.worldY + tc * offX + td * offY;
+          bone.worldX += (tx - bone.worldX) * tMix;
+          bone.worldY += (ty - bone.worldY) * tMix;
+        }
+      }
+      updateDescendantsWorld();
     }
 
     // Build active skin attachment resolver
@@ -2917,32 +3666,16 @@
 
     const slots = doc?.slots || [];
     let drawSlots = slots.map((s, i) => ({ ...s, _idx: i }));
-    if (anim?.drawOrder?.length) {
+    const rawDrawOrderTl = anim?.drawOrder || anim?.draworder;
+    if (rawDrawOrderTl?.length) {
       let activeFrame = null;
-      for (const fr of anim.drawOrder) {
+      for (const fr of rawDrawOrderTl) {
         if ((fr.time || 0) <= time + 1e-5) activeFrame = fr;
       }
       if (activeFrame?.offsets?.length) {
-        const slotIdxByName = new Map(slots.map((s, i) => [s.name, i]));
-        const nextOrder = new Array(slots.length).fill(null);
-        const unchanged = [];
-        for (let i = 0; i < slots.length; i++) unchanged.push(i);
-        const offMap = new Map(activeFrame.offsets.map(o => [o.slot, o.offset | 0]));
-        const placed = new Set();
-        for (const o of activeFrame.offsets) {
-          const si = slotIdxByName.get(o.slot);
-          if (si === undefined) continue;
-          const targetIdx = Math.max(0, Math.min(slots.length - 1, si + (o.offset | 0)));
-          nextOrder[targetIdx] = slots[si];
-          placed.add(si);
-        }
-        let cursor = 0;
-        for (let i = 0; i < slots.length; i++) {
-          if (placed.has(i)) continue;
-          while (nextOrder[cursor]) cursor++;
-          nextOrder[cursor] = slots[i];
-        }
-        drawSlots = nextOrder.filter(Boolean);
+        const setupNames = slots.map(s => s.name);
+        const orderIdx = applyDrawOrderOffsetsJs(setupNames, activeFrame.offsets);
+        drawSlots = orderIdx.map(i => slots[i]).filter(Boolean);
       }
     }
 
@@ -3061,6 +3794,43 @@
         const vc = Math.floor(att.uvs.length / 2);
         const vertsRaw = att.vertices || [];
         const weighted = vertsRaw.length > vc * 2;
+        const deformFrames = anim?.deform?.[found.skin]?.[sl.name]?.[attName];
+        let deformDelta = null;
+        if (Array.isArray(deformFrames) && deformFrames.length) {
+          let defLen = vc * 2;
+          if (weighted) {
+            let dp = 0, inf = 0;
+            while (dp < vertsRaw.length) {
+              const c = vertsRaw[dp] | 0;
+              inf += c;
+              dp += 1 + c * 4;
+            }
+            defLen = inf * 2;
+          }
+          const evalDeformAt = (fr) => {
+            const arr = new Float32Array(defLen);
+            const vs = fr?.vertices;
+            if (Array.isArray(vs) && vs.length) {
+              const off = fr.offset | 0;
+              for (let k = 0; k < vs.length && (off + k) < arr.length; k++) arr[off + k] = vs[k];
+            }
+            return arr;
+          };
+          if (time <= (deformFrames[0].time || 0)) deformDelta = evalDeformAt(deformFrames[0]);
+          else if (time >= (deformFrames[deformFrames.length - 1].time || 0)) deformDelta = evalDeformAt(deformFrames[deformFrames.length - 1]);
+          else {
+            for (let di = 0; di < deformFrames.length - 1; di++) {
+              const f0 = deformFrames[di], f1 = deformFrames[di + 1];
+              if (time < (f1.time || 0)) {
+                const p = evalCurveProgress(f0, f1, time);
+                const d0 = evalDeformAt(f0), d1 = evalDeformAt(f1);
+                deformDelta = new Float32Array(d0.length);
+                for (let k = 0; k < d0.length; k++) deformDelta[k] = d0[k] + (d1[k] - d0[k]) * p;
+                break;
+              }
+            }
+          }
+        }
         const deg = reg?.rotate || 0;
         const rU = u, rV = v, rU2 = u2, rV2 = v2;
         const rw = reg ? reg.width : 1, rh = reg ? reg.height : 1;
@@ -3069,17 +3839,22 @@
 
         const outVerts = [];
         let p = 0;
+        let defCursor = 0;
         for (let k = 0; k < vc; k++) {
           let wx = 0, wy = 0;
           if (!weighted) {
-            const lx = vertsRaw[k * 2] || 0, ly = vertsRaw[k * 2 + 1] || 0;
+            const lx = (vertsRaw[k * 2] || 0) + (deformDelta ? deformDelta[k * 2] || 0 : 0);
+            const ly = (vertsRaw[k * 2 + 1] || 0) + (deformDelta ? deformDelta[k * 2 + 1] || 0 : 0);
             wx = bone.worldX + bone.a * lx + bone.b * ly;
             wy = bone.worldY + bone.c * lx + bone.d * ly;
           } else {
             const bc = vertsRaw[p++] | 0;
             for (let j = 0; j < bc; j++) {
               const bi = vertsRaw[p++] | 0;
-              const bx = vertsRaw[p++] || 0, by = vertsRaw[p++] || 0, w = vertsRaw[p++] || 0;
+              const bx = (vertsRaw[p++] || 0) + (deformDelta ? deformDelta[defCursor] || 0 : 0);
+              const by = (vertsRaw[p++] || 0) + (deformDelta ? deformDelta[defCursor + 1] || 0 : 0);
+              const w = vertsRaw[p++] || 0;
+              defCursor += 2;
               const bb = bones[bi] || bone;
               wx += (bb.worldX + bb.a * bx + bb.b * by) * w;
               wy += (bb.worldY + bb.c * bx + bb.d * by) * w;
@@ -3165,13 +3940,51 @@
     return maxT;
   }
 
+  function activeNativeDocJs(session) {
+    return session?.sourceVersion === "4.3" && session?.sourceV43Json
+      ? session.sourceV43Json
+      : session?.sourceJson;
+  }
+
+  function effectiveAttNameJs(attKey, att) {
+    const raw = typeof att?.name === "string" ? att.name.trim() : "";
+    return raw || attKey;
+  }
+
+  function effectiveRegionNameJs(attKey, att) {
+    const raw = typeof att?.path === "string" ? att.path.trim() : "";
+    return raw || effectiveAttNameJs(attKey, att);
+  }
+
+  function isWeightedMeshObjJs(att) {
+    if (!att || typeof att !== "object") return false;
+    if (Array.isArray(att.bones) && att.bones.length > 0) return true;
+    const vertLen = Array.isArray(att.vertices) ? att.vertices.length : 0;
+    const uvLen = Array.isArray(att.uvs) ? att.uvs.length : 0;
+    return (uvLen > 0 && vertLen !== uvLen) || vertLen % 2 !== 0;
+  }
+
+  function isWeightedVerticesForObjJs(att) {
+    if (!att || typeof att !== "object") return false;
+    const kind = att.type || (Array.isArray(att.triangles) ? "mesh" : "region");
+    if (kind === "mesh") return isWeightedMeshObjJs(att);
+    if (kind === "boundingbox" || kind === "path" || kind === "clipping") {
+      if (Array.isArray(att.bones) && att.bones.length > 0) return true;
+      const vertLen = Array.isArray(att.vertices) ? att.vertices.length : 0;
+      const vc = Number(att.vertexCount ?? Math.floor(vertLen / 2));
+      return vertLen > vc * 2;
+    }
+    return false;
+  }
+
   function buildSummary(session) {
     const doc = session.sourceJson;
+    const nativeDoc = activeNativeDocJs(session) || doc;
     const pose = evaluateSessionPose(session);
     const setupPose = evaluateSessionPose({ ...session, activeSkins: [] });
     const boneTransforms = {};
-    for (const b of doc.bones || []) {
-      boneTransforms[b.name] = b.transform || b.inherit || "normal";
+    for (const b of nativeDoc.bones || []) {
+      boneTransforms[b.name] = b.inherit || b.transform || "normal";
     }
     const slots = (doc.slots || []).map(sl => {
       const c = parseRgbaFloats(sl.color, [1, 1, 1, 1]);
@@ -3183,9 +3996,9 @@
       };
     });
 
-    const skinsRaw = Array.isArray(doc.skins)
-      ? doc.skins
-      : Object.entries(doc.skins || {}).map(([name, attachments]) => ({ name, attachments }));
+    const skinsRaw = Array.isArray(nativeDoc.skins)
+      ? nativeDoc.skins
+      : Object.entries(nativeDoc.skins || {}).map(([name, attachments]) => ({ name, attachments }));
     const skinAttachments = [];
     const attachmentDetails = [];
     const meshes = [];
@@ -3196,6 +4009,9 @@
         for (const attName of attNames) {
           const att = attsMap[slotName][attName] || {};
           const kind = att.type || "region";
+          const actualName = typeof att.name === "string" && att.name.trim() ? att.name.trim() : null;
+          const resolvedPath = effectiveRegionNameJs(attName, att);
+          const weighted = isWeightedVerticesForObjJs(att);
           skinAttachments.push({
             skin_name: sk.name,
             slot_name: slotName,
@@ -3206,6 +4022,9 @@
             skin: sk.name,
             slot: slotName,
             name: attName,
+            actual_name: actualName,
+            resolved_path: resolvedPath,
+            weighted,
             kind,
             path: att.path ?? null,
             color: att.color ?? null,
@@ -3219,7 +4038,7 @@
           if (kind === "mesh") {
             const vc = Array.isArray(att.uvs) ? Math.floor(att.uvs.length / 2) : Math.floor((att.vertices?.length || 0) / 2);
             const raw = att.vertices || [];
-            const editable = raw.length === vc * 2;
+            const editable = !isWeightedMeshObjJs(att) && raw.length > 0 && raw.length === vc * 2;
             const pairs = [];
             if (editable) {
               for (let i = 0; i + 1 < raw.length; i += 2) pairs.push([raw[i], raw[i + 1]]);
@@ -3256,18 +4075,47 @@
     }));
 
     const constraints = [];
-    for (const kind of ["ik", "transform", "path"]) {
-      for (const c of doc[kind] || []) {
+    if (Array.isArray(nativeDoc?.constraints)) {
+      for (const c of nativeDoc.constraints) {
+        const kind = c?.type;
+        if (!kind || !c?.name) continue;
+        const target = kind === "transform"
+          ? (c.source ?? c.target ?? null)
+          : kind === "path"
+            ? (c.slot ?? c.target ?? null)
+            : kind === "ik"
+              ? (c.target ?? null)
+              : null;
+        const bonesList = Array.isArray(c.bones)
+          ? [...c.bones]
+          : (kind === "physics" && c.bone ? [c.bone] : []);
         const fields = Object.entries(c)
-          .filter(([k]) => !["name", "target", "bones"].includes(k))
+          .filter(([k]) => !["type", "name", "target", "source", "slot", "bones", "properties", "bone"].includes(k))
           .map(([name, value]) => ({ name, value }));
         constraints.push({
           id: `${kind}:${c.name}`,
           kind,
           name: c.name,
-          target: c.target ?? null,
+          target,
+          bones: bonesList,
           fields,
         });
+      }
+    } else {
+      for (const kind of ["ik", "transform", "path"]) {
+        for (const c of nativeDoc[kind] || doc[kind] || []) {
+          const fields = Object.entries(c)
+            .filter(([k]) => !["name", "target", "bones", "order"].includes(k))
+            .map(([name, value]) => ({ name, value }));
+          constraints.push({
+            id: `${kind}:${c.name}`,
+            kind,
+            name: c.name,
+            target: c.target ?? null,
+            bones: Array.isArray(c.bones) ? [...c.bones] : [],
+            fields,
+          });
+        }
       }
     }
 
@@ -3292,13 +4140,29 @@
         }
       }
     };
-    for (const [animName, anim] of Object.entries(doc.animations || {})) {
+    for (const [animName, anim] of Object.entries(nativeDoc.animations || {})) {
       walkTl(anim, animName, []);
     }
 
+    const events = Object.entries(nativeDoc.events || doc.events || {})
+      .map(([name, ev]) => ({
+        name,
+        int_val: ev?.int !== undefined ? Number(ev.int) : undefined,
+        float_val: ev?.float !== undefined ? Number(ev.float) : undefined,
+        string_val: ev?.string !== undefined ? String(ev.string) : undefined,
+      }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+    const skelStem = String(session.inputPath || "skeleton")
+      .split(/[\\/]/)
+      .pop()
+      .replace(/\.[^.]+$/, "") || "skeleton";
+    const imagesPath = nativeDoc?.skeleton?.images || doc?.skeleton?.images || null;
+
     return {
       source: session.inputPath,
+      skeleton_name: skelStem,
       spine_version: session.rawSpineVersion || (session.sourceVersion === "4.3" ? "4.3.26" : "3.8.75"),
+      atlas_version: session.atlasVersion || detectAtlasVersion(session.atlasText),
       export_version: session.sourceVersion === "4.3" ? "4.3.26" : "3.8.75",
       editable: true,
       bone_count: pose.bones.length,
@@ -3314,6 +4178,8 @@
       attachment_details: attachmentDetails,
       animations,
       constraints,
+      events,
+      images_path: imagesPath,
       meshes,
       timelines,
       textures: session.textures.map(t => t.name),
@@ -3322,8 +4188,293 @@
     };
   }
 
+  function applyDrawOrderOffsetsJs(setupNames, offsets) {
+    const n = setupNames.length;
+    if (!n || !offsets || !offsets.length) return Array.from({ length: n }, (_, i) => i);
+    const idxByName = new Map(setupNames.map((name, i) => [name, i]));
+    const drawOrder = new Array(n).fill(-1);
+    const unchanged = [];
+    const sorted = [];
+    const seenSlot = new Set();
+    for (const o of offsets) {
+      const si = idxByName.get(o.slot);
+      if (si === undefined || seenSlot.has(si)) continue;
+      seenSlot.add(si);
+      sorted.push([si, Number(o.offset || 0) | 0]);
+    }
+    sorted.sort((a, b) => a[0] - b[0]);
+    let orig = 0;
+    for (const [si, off] of sorted) {
+      while (orig < si) unchanged.push(orig++);
+      const target = Math.max(0, Math.min(n - 1, si + off));
+      drawOrder[target] = si;
+      orig++;
+    }
+    while (orig < n) unchanged.push(orig++);
+    for (let i = n - 1; i >= 0; i--) {
+      if (drawOrder[i] === -1 && unchanged.length) drawOrder[i] = unchanged.pop();
+    }
+    const out = drawOrder.filter(i => i >= 0);
+    if (out.length !== n) {
+      const used = new Set(out);
+      for (let i = 0; i < n; i++) if (!used.has(i)) out.push(i);
+    }
+    return out;
+  }
+
+  function computeDrawOrderOffsetsJs(slotCount, targetOrder) {
+    if (!slotCount || targetOrder.length !== slotCount) return [];
+    const pos = new Array(slotCount).fill(0);
+    for (let p = 0; p < slotCount; p++) pos[targetOrder[p]] = p;
+    const lisLen = new Array(slotCount).fill(1);
+    const lisPrev = new Array(slotCount).fill(-1);
+    let bestLen = 0, bestEnd = -1;
+    for (let p = 0; p < slotCount; p++) {
+      for (let q = 0; q < p; q++) {
+        if (targetOrder[q] < targetOrder[p] && lisLen[q] + 1 > lisLen[p]) {
+          lisLen[p] = lisLen[q] + 1;
+          lisPrev[p] = q;
+        }
+      }
+      if (lisLen[p] > bestLen) {
+        bestLen = lisLen[p];
+        bestEnd = p;
+      }
+    }
+    const unchanged = new Array(slotCount).fill(false);
+    for (let cur = bestEnd; cur !== -1; cur = lisPrev[cur]) {
+      unchanged[targetOrder[cur]] = true;
+    }
+    const offsets = [];
+    for (let s = 0; s < slotCount; s++) {
+      if (!unchanged[s]) offsets.push([s, pos[s] - s]);
+    }
+    return offsets;
+  }
+
+  function visitAllAttachmentsJs(doc, fn) {
+    const skinsRaw = Array.isArray(doc?.skins)
+      ? doc.skins
+      : Object.entries(doc?.skins || {}).map(([name, attachments]) => ({ name, attachments }));
+    for (const sk of skinsRaw) {
+      const skinName = sk?.name || "default";
+      const attsMap = sk?.attachments || {};
+      for (const [slotName, slotObj] of Object.entries(attsMap)) {
+        if (!slotObj || typeof slotObj !== "object") continue;
+        for (const [attKey, attObj] of Object.entries(slotObj)) {
+          if (attObj && typeof attObj === "object") fn(skinName, slotName, attKey, attObj);
+        }
+      }
+    }
+  }
+
+  function findWeightedBoneUsagesJs(doc, boneIdx) {
+    const hits = [];
+    visitAllAttachmentsJs(doc, (skinName, slotName, attKey, obj) => {
+      if (!isWeightedVerticesForObjJs(obj)) return;
+      let used = Array.isArray(obj.bones) && obj.bones.some(bi => Number(bi) === boneIdx);
+      if (!used && Array.isArray(obj.vertices)) {
+        let cursor = 0;
+        const verts = obj.vertices;
+        while (cursor < verts.length) {
+          const bc = Math.round(Number(verts[cursor] || 0));
+          cursor += 1;
+          if (bc <= 0 || cursor + bc * 4 > verts.length) break;
+          for (let k = 0; k < bc; k++) {
+            if (Math.round(Number(verts[cursor])) === boneIdx) {
+              used = true;
+              break;
+            }
+            cursor += 4;
+          }
+          if (used) break;
+        }
+      }
+      if (used) hits.push(`${skinName}/${slotName}/${attKey}`);
+    });
+    return hits;
+  }
+
+  function remapWeightedVertexBonesJs(doc, oldToNew) {
+    visitAllAttachmentsJs(doc, (skinName, slotName, attKey, obj) => {
+      if (!isWeightedVerticesForObjJs(obj)) return;
+      if (Array.isArray(obj.bones)) {
+        const nextBones = [];
+        for (const bi of obj.bones) {
+          const mapped = oldToNew[Number(bi)];
+          if (mapped === null || mapped === undefined) {
+            throw new Error(`Weighted mesh ${skinName}/${slotName}/${attKey} references a deleted bone.`);
+          }
+          nextBones.push(mapped);
+        }
+        obj.bones = nextBones;
+      }
+      if (Array.isArray(obj.vertices)) {
+        const verts = obj.vertices;
+        let cursor = 0;
+        while (cursor < verts.length) {
+          const bc = Math.round(Number(verts[cursor] || 0));
+          cursor += 1;
+          if (bc <= 0 || cursor + bc * 4 > verts.length) break;
+          for (let k = 0; k < bc; k++) {
+            const oldBi = Math.round(Number(verts[cursor] ?? -1));
+            if (oldBi >= 0 && oldBi < oldToNew.length) {
+              const mapped = oldToNew[oldBi];
+              if (mapped === null || mapped === undefined) {
+                throw new Error(`Weighted mesh ${skinName}/${slotName}/${attKey} references deleted bone index ${oldBi}.`);
+              }
+              verts[cursor] = mapped;
+            }
+            cursor += 4;
+          }
+        }
+      }
+    });
+  }
+
+  function reorderBonesTopologicallyJs(doc) {
+    const bones = doc.bones || [];
+    const n = bones.length;
+    if (n <= 1) return;
+    const nameToOld = new Map();
+    bones.forEach((b, idx) => nameToOld.set(b.name, idx));
+    const indeg = new Array(n).fill(0);
+    const children = Array.from({ length: n }, () => []);
+    for (let i = 0; i < n; i++) {
+      const pName = bones[i].parent;
+      if (pName) {
+        if (!nameToOld.has(pName)) throw new Error(`Parent bone "${pName}" not found.`);
+        const pidx = nameToOld.get(pName);
+        if (pidx === i) throw new Error("A bone cannot be its own parent.");
+        children[pidx].push(i);
+        indeg[i]++;
+      }
+    }
+    const ready = [];
+    for (let i = 0; i < n; i++) if (indeg[i] === 0) ready.push(i);
+    const order = [];
+    while (ready.length > 0) {
+      ready.sort((a, b) => a - b);
+      const cur = ready.shift();
+      order.push(cur);
+      for (const ch of children[cur]) {
+        indeg[ch]--;
+        if (indeg[ch] === 0) ready.push(ch);
+      }
+    }
+    if (order.length !== n) throw new Error("Cannot set parent because it creates a hierarchy cycle.");
+    if (order.every((oldIdx, newIdx) => oldIdx === newIdx)) return;
+    const oldToNew = new Array(n);
+    doc.bones = order.map((oldIdx, newIdx) => {
+      oldToNew[oldIdx] = newIdx;
+      return bones[oldIdx];
+    });
+    remapWeightedVertexBonesJs(doc, oldToNew);
+  }
+
+  function findDependentLinkedMeshesJs(doc, skinName, slotName, targetKey) {
+    const deps = [];
+    visitAllAttachmentsJs(doc, (curSkin, curSlot, curKey, obj) => {
+      if (obj.type !== "linkedmesh" || curSlot !== slotName) return;
+      const targetRef = obj.source ?? obj.parent;
+      if (targetRef !== targetKey) return;
+      const refSkin = (typeof obj.skin === "string" && obj.skin) ? obj.skin : "default";
+      if (refSkin === skinName && !(curSkin === skinName && curKey === targetKey)) {
+        deps.push(`${curSkin}/${curSlot}/${curKey}`);
+      }
+    });
+    return deps;
+  }
+
+  function updateLinkedMeshesOnRenameJs(doc, skinName, slotName, oldKey, newKey) {
+    visitAllAttachmentsJs(doc, (_curSkin, curSlot, _curKey, obj) => {
+      if (obj.type !== "linkedmesh" || curSlot !== slotName) return;
+      const refSkin = (typeof obj.skin === "string" && obj.skin) ? obj.skin : "default";
+      if (refSkin !== skinName) return;
+      if (obj.source === oldKey) obj.source = newKey;
+      if (obj.parent === oldKey) obj.parent = newKey;
+    });
+  }
+
+  function pruneDeformTimelinesJs(doc, skinName, slotName, attName, ver) {
+    for (const anim of Object.values(doc.animations || {})) {
+      if (anim.deform?.[skinName]?.[slotName]?.[attName]) {
+        delete anim.deform[skinName][slotName][attName];
+        if (!Object.keys(anim.deform[skinName][slotName]).length) delete anim.deform[skinName][slotName];
+        if (!Object.keys(anim.deform[skinName]).length) delete anim.deform[skinName];
+        if (!Object.keys(anim.deform).length) delete anim.deform;
+      }
+      if (ver === "4.3" && anim.attachments?.[skinName]?.[slotName]?.[attName]) {
+        delete anim.attachments[skinName][slotName][attName].deform;
+        if (!Object.keys(anim.attachments[skinName][slotName][attName]).length) {
+          delete anim.attachments[skinName][slotName][attName];
+        }
+        if (!Object.keys(anim.attachments[skinName][slotName]).length) delete anim.attachments[skinName][slotName];
+        if (!Object.keys(anim.attachments[skinName]).length) delete anim.attachments[skinName];
+        if (!Object.keys(anim.attachments).length) delete anim.attachments;
+      }
+    }
+  }
+
+  function renameDeformTimelinesJs(anim, skinName, slotName, oldName, newName) {
+    if (anim?.deform?.[skinName]?.[slotName]?.[oldName]) {
+      anim.deform[skinName][slotName][newName] = anim.deform[skinName][slotName][oldName];
+      delete anim.deform[skinName][slotName][oldName];
+    }
+    if (anim?.attachments?.[skinName]?.[slotName]?.[oldName]) {
+      anim.attachments[skinName][slotName][newName] = anim.attachments[skinName][slotName][oldName];
+      delete anim.attachments[skinName][slotName][oldName];
+    }
+  }
+
+  function renameBoneInVersionConstraintsJs(doc, oldName, newName, ver) {
+    for (const kind of ["ik", "transform", "path"]) {
+      for (const c of doc[kind] || []) {
+        if (c.target === oldName) c.target = newName;
+        if (Array.isArray(c.bones)) c.bones = c.bones.map(bn => (bn === oldName ? newName : bn));
+      }
+    }
+    if (ver === "4.3" || Array.isArray(doc.constraints)) {
+      for (const c of doc.constraints || []) {
+        if (c.bone === oldName) c.bone = newName;
+        if (c.target === oldName) c.target = newName;
+        if (c.source === oldName) c.source = newName;
+        if (Array.isArray(c.bones)) c.bones = c.bones.map(bn => (bn === oldName ? newName : bn));
+      }
+    }
+  }
+
+  function resolveTimelinePathJs(anim, path, ver) {
+    if (!anim || !path?.length) return null;
+    let cur = anim;
+    let ok = true;
+    for (const seg of path) {
+      cur = cur?.[seg];
+      if (cur === undefined) { ok = false; break; }
+    }
+    if (ok && Array.isArray(cur)) return path;
+    if (ver === "4.3" && path.length === 4 && path[0] === "deform") {
+      const mapped = ["attachments", path[1], path[2], path[3], "deform"];
+      let alt = anim;
+      for (const seg of mapped) alt = alt?.[seg];
+      if (Array.isArray(alt)) return mapped;
+    }
+    return null;
+  }
+
+  function timelineFrameValsJs(prop, fr) {
+    if (prop === "rotate") return [Number(fr?.value ?? fr?.angle ?? 0)];
+    if (prop === "translate" || prop === "shear") return [Number(fr?.x ?? 0), Number(fr?.y ?? 0)];
+    if (prop === "scale") return [Number(fr?.x ?? 1), Number(fr?.y ?? 1)];
+    if (prop === "scalex" || prop === "scaley") return [Number(fr?.value ?? 1)];
+    if (prop === "translatex" || prop === "translatey" || prop === "shearx" || prop === "sheary") return [Number(fr?.value ?? 0)];
+    return [0];
+  }
+
   function pushUndo(session) {
-    session.undoStack.push(structuredClone(session.sourceJson));
+    const snap = activeNativeDocJs(session);
+    if (!snap) return;
+    session.undoStack.push(structuredClone(snap));
     if (session.undoStack.length > 50) session.undoStack.shift();
     session.redoStack = [];
     session.sourceEdited = true;
@@ -3332,34 +4483,138 @@
   function findSkinAttachments(doc, skinName) {
     if (Array.isArray(doc.skins)) {
       const sk = doc.skins.find(s => s.name === skinName);
-      if (!sk) throw new Error(`Không tìm thấy skin ${skinName}.`);
+      if (!sk) throw new Error(`Skin "${skinName}" not found.`);
       sk.attachments = sk.attachments || {};
       return sk.attachments;
     }
     doc.skins = doc.skins || {};
-    if (!doc.skins[skinName]) throw new Error(`Không tìm thấy skin ${skinName}.`);
+    if (!doc.skins[skinName]) throw new Error(`Skin "${skinName}" not found.`);
     return doc.skins[skinName];
   }
 
+  function roundCurveCoordJs(v) {
+    return Math.round(v * 1e4) / 1e4;
+  }
+
+  function write38CurveToFrameJs(frameObj, spec) {
+    delete frameObj.curve;
+    delete frameObj.c2;
+    delete frameObj.c3;
+    delete frameObj.c4;
+    const ct = String(spec?.curveType || spec?.curve_type || "linear").trim().toLowerCase();
+    if (!ct || ct === "linear") return;
+    if (ct === "stepped") {
+      frameObj.curve = "stepped";
+      return;
+    }
+    if (ct === "bezier") {
+      const c1 = Math.max(0, Math.min(1, Number.isFinite(Number(spec.c1)) ? Number(spec.c1) : 0.25));
+      const c2 = Math.max(-10, Math.min(10, Number.isFinite(Number(spec.c2)) ? Number(spec.c2) : 0));
+      const c3 = Math.max(0, Math.min(1, Number.isFinite(Number(spec.c3)) ? Number(spec.c3) : 0.75));
+      const c4 = Math.max(-10, Math.min(10, Number.isFinite(Number(spec.c4)) ? Number(spec.c4) : 1));
+      frameObj.curve = roundCurveCoordJs(c1);
+      frameObj.c2 = roundCurveCoordJs(c2);
+      frameObj.c3 = roundCurveCoordJs(c3);
+      frameObj.c4 = roundCurveCoordJs(c4);
+      return;
+    }
+    throw new Error(`Invalid curve type: ${ct}`);
+  }
+
+  function writeVersionedCurveToFramesJs(frames, fi, prop, spec, ver) {
+    if (ver !== "4.3") {
+      write38CurveToFrameJs(frames[fi], spec);
+      return;
+    }
+    if (fi + 1 >= frames.length) return;
+    const fr = frames[fi];
+    delete fr.curve;
+    delete fr.c2;
+    delete fr.c3;
+    delete fr.c4;
+    const ct = String(spec?.curveType || spec?.curve_type || "linear").trim().toLowerCase();
+    if (!ct || ct === "linear") return;
+    if (ct === "stepped") {
+      fr.curve = "stepped";
+      return;
+    }
+    const tmp = {};
+    write38CurveToFrameJs(tmp, spec);
+    const t0 = Number(fr.time || 0);
+    const t1 = Number(frames[fi + 1].time || 0);
+    const v0 = timelineFrameValsJs(prop, fr);
+    const v1 = timelineFrameValsJs(prop, frames[fi + 1]);
+    const worldCurve = convertCurve38ToWorldJs(tmp, t0, t1, v0, v1);
+    if (worldCurve !== undefined) fr.curve = worldCurve;
+  }
+
+  function applyKeyframesCurveToDoc(doc, animation, items, ver = "3.8") {
+    const anim = doc.animations?.[animation];
+    if (!anim) throw new Error(`Animation "${animation}" not found.`);
+    const list = items || [];
+    for (const item of list) {
+      const realPath = resolveTimelinePathJs(anim, item.path || [], ver);
+      if (!realPath) throw new Error(`Timeline ${(item.path || []).join(" / ")} not found.`);
+      let cur = anim;
+      for (const seg of realPath) cur = cur?.[seg];
+      if (!Array.isArray(cur)) throw new Error(`Timeline ${(item.path || []).join(" / ")} not found.`);
+      const fi = Number(item.frameIndex ?? item.frame_index ?? -1);
+      const fr = cur[fi];
+      if (!fr) throw new Error(`Keyframe index ${fi} does not exist.`);
+      if (fi + 1 >= cur.length) {
+        if (list.length === 1) throw new Error("The last keyframe has no following segment to edit a curve.");
+        continue;
+      }
+      const prop = realPath[realPath.length - 1] || "";
+      writeVersionedCurveToFramesJs(cur, fi, prop, item, ver);
+    }
+  }
+
   function mutateSource(session, fn) {
-    const next = structuredClone(session.sourceJson);
-    const ret = fn(next);
+    const ver = session.sourceVersion === "4.3" && session.sourceV43Json ? "4.3" : "3.8";
+    const baseDoc = ver === "4.3" ? session.sourceV43Json : session.sourceJson;
+    const next = structuredClone(baseDoc);
+    const ret = fn(next, ver);
     pushUndo(session);
-    session.sourceJson = next;
+    if (ver === "4.3") {
+      session.sourceV43Json = next;
+      session.sourceJson = convert43To38(next);
+    } else {
+      session.sourceJson = next;
+      session.sourceV43Json = null;
+    }
     return ret;
   }
 
   // ── Command Dispatcher ──────────────────────────────────────────────────────
 
   function requireSession() {
-    if (!activeSession) throw new Error("Chưa nạp dữ liệu Spine.");
+    if (!activeSession) throw new Error("No Spine data loaded.");
     return activeSession;
   }
 
-  async function loadFolderSession(folderKey) {
+  function checkVersionPairMatchJs(skelName, skelFamily, skelRaw, atlasName, atlasVersion) {
+    if ((skelFamily === "3.8") === (atlasVersion === "3.8")) return null;
+    const skelDesc = skelRaw && skelRaw !== skelFamily ? `${skelRaw} (${skelFamily} series)` : skelFamily;
+    return `Spine version mismatch: ${skelName} (Spine ${skelDesc}) and ${atlasName} (Spine ${atlasVersion}). Please use matching .skel/.json and .atlas versions.`;
+  }
+
+  async function scanVfsFolderCandidates(folderKey) {
     const folder = vfsFolders.get(folderKey);
     if (!folder?.files) {
-      throw new Error(`Thư mục không hợp lệ hoặc chưa được chọn trong trình duyệt: ${folderKey}`);
+      return {
+        folder: folderKey,
+        canImport: false,
+        versionMatch: false,
+        error: `Folder is invalid or not selected in the browser: ${folderKey}`,
+        pngCount: 0,
+        selectedSkeleton: null,
+        selectedAtlas: null,
+        skeletons: [],
+        atlases: [],
+        chosenSkel: null,
+        chosenAtlas: null,
+      };
     }
     const skels = [];
     const atlases = [];
@@ -3382,14 +4637,6 @@
       }
     }
 
-    const missing = [];
-    if (!skels.length) missing.push(".skel/.json");
-    if (!atlases.length) missing.push(".atlas");
-    if (!pngCount) missing.push(".png");
-    if (missing.length) {
-      throw new Error(`Thư mục phải chứa đủ cả .skel/.json, .atlas và .png. Đang thiếu: ${missing.join(", ")}.`);
-    }
-
     let best = null;
     for (const s of skels) {
       const sStem = fileStem(s.entry.relPath).toLowerCase();
@@ -3403,26 +4650,144 @@
           s.isJson ? 0 : 1,
           s.entry.relPath,
         ];
-        if (!best || score.some((v, idx) => v !== best.score[idx] && v < best.score[idx])) {
-          let better = !best;
-          if (best) {
-            for (let k = 0; k < score.length; k++) {
-              if (score[k] < best.score[k]) { better = true; break; }
-              if (score[k] > best.score[k]) break;
-            }
+        let better = !best;
+        if (best) {
+          for (let k = 0; k < score.length; k++) {
+            if (score[k] < best.score[k]) { better = true; break; }
+            if (score[k] > best.score[k]) break;
           }
-          if (better) best = { score, s, a };
         }
+        if (better) best = { score, s, a };
       }
     }
 
-    const atlasText = await readEntryText(best.a.entry);
+    const chosenSkel = best ? best.s : (skels[0] || null);
+    const chosenAtlas = best ? best.a : (atlases[0] || null);
+
+    const skelInfos = [];
+    for (const s of skels) {
+      let det = null;
+      if (s.isJson) {
+        try {
+          const doc = s.parsed || JSON.parse(await readEntryText(s.entry));
+          s.parsed = doc;
+          det = detectJsonVersion(doc);
+        } catch (_) {}
+      } else {
+        try {
+          const bytes = await readEntryBytes(s.entry);
+          s._bytes = bytes;
+          det = detectSkelVersionBytes(bytes);
+        } catch (_) {}
+      }
+      const isSelected = chosenSkel === s;
+      s._det = det;
+      skelInfos.push({
+        name: s.entry.relPath,
+        path: `${folderKey}/${s.entry.relPath}`,
+        kind: s.isJson ? "json" : "skel",
+        version: det ? (det.raw || `${det.version} (default)`) : "unreadable",
+        versionFamily: det ? det.version : "unknown",
+        isSelected,
+      });
+    }
+
+    const atlasInfos = [];
+    for (const a of atlases) {
+      let ver = "unknown";
+      try {
+        const text = await readEntryText(a.entry);
+        a._text = text;
+        ver = detectAtlasVersion(text);
+      } catch (_) {}
+      const isSelected = chosenAtlas === a;
+      a._version = ver;
+      atlasInfos.push({
+        name: a.entry.relPath,
+        path: `${folderKey}/${a.entry.relPath}`,
+        kind: "atlas",
+        version: ver,
+        versionFamily: ver,
+        isSelected,
+      });
+    }
+
+    skelInfos.sort((a, b) => (b.isSelected ? 1 : 0) - (a.isSelected ? 1 : 0) || a.name.localeCompare(b.name));
+    atlasInfos.sort((a, b) => (b.isSelected ? 1 : 0) - (a.isSelected ? 1 : 0) || a.name.localeCompare(b.name));
+
+    const missing = [];
+    if (!skels.length) missing.push(".skel/.json");
+    if (!atlases.length) missing.push(".atlas");
+    if (!pngCount) missing.push(".png");
+
+    let canImport = false;
+    let versionMatch = false;
+    let error = null;
+    if (missing.length) {
+      error = `Folder must contain .skel/.json, .atlas, and .png files. Missing: ${missing.join(", ")}.`;
+    } else if (chosenSkel?._det && chosenAtlas?._version && chosenAtlas._version !== "unknown") {
+      const mismatchErr = checkVersionPairMatchJs(
+        chosenSkel.entry.relPath,
+        chosenSkel._det.version,
+        chosenSkel._det.raw,
+        chosenAtlas.entry.relPath,
+        chosenAtlas._version
+      );
+      if (mismatchErr) {
+        error = mismatchErr;
+      } else {
+        canImport = true;
+        versionMatch = true;
+      }
+    } else {
+      error = "Could not detect the Spine version of .skel/.json or .atlas in this folder.";
+    }
+
+    return {
+      folder: folderKey,
+      canImport,
+      versionMatch,
+      error,
+      pngCount,
+      selectedSkeleton: skelInfos.find(x => x.isSelected) || null,
+      selectedAtlas: atlasInfos.find(x => x.isSelected) || null,
+      skeletons: skelInfos,
+      atlases: atlasInfos,
+      chosenSkel,
+      chosenAtlas,
+    };
+  }
+
+  async function inspectFolderVfs(folderKey) {
+    const res = await scanVfsFolderCandidates(folderKey);
+    return {
+      folder: res.folder,
+      canImport: res.canImport,
+      versionMatch: res.versionMatch,
+      error: res.error,
+      pngCount: res.pngCount,
+      selectedSkeleton: res.selectedSkeleton,
+      selectedAtlas: res.selectedAtlas,
+      skeletons: res.skeletons,
+      atlases: res.atlases,
+    };
+  }
+
+  async function loadFolderSession(folderKey) {
+    const scan = await scanVfsFolderCandidates(folderKey);
+    if (!scan.canImport) {
+      throw new Error(scan.error || "Failed to import folder.");
+    }
+    const chosenSkel = scan.chosenSkel;
+    const chosenAtlas = scan.chosenAtlas;
+    const atlasText = chosenAtlas._text ?? await readEntryText(chosenAtlas.entry);
+    const atlasVersion = chosenAtlas._version || detectAtlasVersion(atlasText);
     const atlasDoc = parseAtlasText(atlasText);
-    const atlasDir = parentDir(best.a.entry.relPath);
+    const atlasDir = parentDir(chosenAtlas.entry.relPath);
     const textures = [];
     for (const page of atlasDoc.pages) {
       const pngEntry = resolveRelativeVfs(folderKey, atlasDir, page.image);
-      if (!pngEntry) throw new Error(`Không tìm thấy ảnh PNG "${page.image}" trong thư mục.`);
+      if (!pngEntry) throw new Error(`PNG image "${page.image}" not found in folder.`);
       const dataUrl = await readEntryDataUrl(pngEntry);
       if ((!page.width || !page.height) && typeof Image !== "undefined") {
         await new Promise(res => {
@@ -3436,22 +4801,25 @@
     }
 
     let sourceVersion = "3.8", rawSpineVersion = "3.8.75", sourceV43Json = null, sourceJson = null;
-    if (best.s.isJson) {
-      const doc = best.s.parsed || JSON.parse(await readEntryText(best.s.entry));
-      const det = detectJsonVersion(doc);
+    if (chosenSkel.isJson) {
+      const doc = chosenSkel.parsed || JSON.parse(await readEntryText(chosenSkel.entry));
+      const det = chosenSkel._det || detectJsonVersion(doc);
       sourceVersion = det.version;
       rawSpineVersion = det.raw;
-      if (sourceVersion === "4.3") {
+      if (sourceVersion === "4.3" || sourceVersion === "4.1") {
         sourceV43Json = doc;
         sourceJson = convert43To38(doc);
       } else {
         sourceJson = doc;
       }
     } else {
-      const bytes = await readEntryBytes(best.s.entry);
-      const det = detectSkelVersionBytes(bytes);
+      const bytes = chosenSkel._bytes || await readEntryBytes(chosenSkel.entry);
+      const det = chosenSkel._det || detectSkelVersionBytes(bytes);
       sourceVersion = det.version;
       rawSpineVersion = det.raw;
+      if (sourceVersion === "4.1") {
+        throw new Error("Spine 4.1 .skel requires the native C++ spine-4.1-godot runtime; please run the Desktop app or spine_toolkit_web.");
+      }
       if (sourceVersion === "4.3") {
         sourceV43Json = read43SkelToJson(bytes);
         sourceJson = convert43To38(sourceV43Json);
@@ -3460,13 +4828,14 @@
       }
     }
 
-    const inputPath = `${folderKey}/${best.s.entry.relPath}`;
-    const atlasPath = `${folderKey}/${best.a.entry.relPath}`;
+    const inputPath = `${folderKey}/${chosenSkel.entry.relPath}`;
+    const atlasPath = `${folderKey}/${chosenAtlas.entry.relPath}`;
     activeSession = {
       folderKey,
       inputPath,
       atlasPath,
       atlasText,
+      atlasVersion,
       atlasDoc,
       textures,
       sourceVersion,
@@ -3482,7 +4851,7 @@
     return {
       input: inputPath,
       atlas: atlasPath,
-      png_count: pngCount,
+      png_count: scan.pngCount,
       summary: buildSummary(activeSession),
     };
   }
@@ -3527,6 +4896,7 @@
     let excluded = 0;
     const skins = Array.isArray(doc.skins) ? doc.skins : Object.values(doc.skins || {});
     for (const sk of skins) {
+      if (!nonessential && Array.isArray(doc.skins)) delete sk.color;
       const atts = Array.isArray(doc.skins) ? sk.attachments : sk;
       for (const slotMap of Object.values(atts || {})) {
         for (const [k, att] of Object.entries(slotMap || {})) {
@@ -3542,10 +4912,11 @@
         }
       }
     }
-    if (excluded > 0) warnings.push(`Đã bỏ qua ${excluded} attachment có tùy chọn Export = false.`);
+    if (excluded > 0) warnings.push(`Skipped ${excluded} attachment(s) with Export = false.`);
     if (!nonessential) {
       if (doc.skeleton) { delete doc.skeleton.images; delete doc.skeleton.audio; delete doc.skeleton.fps; }
-      for (const b of doc.bones || []) { delete b.color; delete b.icon; }
+      for (const b of doc.bones || []) { delete b.color; delete b.icon; delete b.visible; }
+      for (const s of doc.slots || []) delete s.visible;
     }
     if (animCleanup && doc.animations) {
       let cleaned = 0;
@@ -3567,7 +4938,7 @@
         }
         if (!Object.keys(anim.bones).length) delete anim.bones;
       }
-      if (cleaned > 0) warnings.push(`Animation clean up: đã lược bỏ ${cleaned} track mặc định.`);
+      if (cleaned > 0) warnings.push(`Animation clean up: removed ${cleaned} default track(s).`);
     }
     return doc;
   }
@@ -3591,6 +4962,9 @@
     switch (cmd) {
       case "default_export_dir":
         return "download://export";
+
+      case "inspect_import_folder":
+        return inspectFolderVfs(args.folder);
 
       case "import_folder_assets":
         return loadFolderSession(args.folder);
@@ -3668,18 +5042,32 @@
 
       case "undo_spine": {
         const s = requireSession();
-        if (!s.undoStack.length) throw new Error("Không có thao tác nào để hoàn tác.");
-        s.redoStack.push(structuredClone(s.sourceJson));
-        s.sourceJson = s.undoStack.pop();
+        if (!s.undoStack.length) throw new Error("Nothing to undo.");
+        const curSnap = activeNativeDocJs(s);
+        if (curSnap) s.redoStack.push(structuredClone(curSnap));
+        const restored = s.undoStack.pop();
+        if (s.sourceVersion === "4.3" && s.sourceV43Json) {
+          s.sourceV43Json = restored;
+          s.sourceJson = convert43To38(restored);
+        } else {
+          s.sourceJson = restored;
+        }
         s.sourceEdited = true;
         return buildSummary(s);
       }
 
       case "redo_spine": {
         const s = requireSession();
-        if (!s.redoStack.length) throw new Error("Không có thao tác nào để làm lại.");
-        s.undoStack.push(structuredClone(s.sourceJson));
-        s.sourceJson = s.redoStack.pop();
+        if (!s.redoStack.length) throw new Error("Nothing to redo.");
+        const curSnap = activeNativeDocJs(s);
+        if (curSnap) s.undoStack.push(structuredClone(curSnap));
+        const restored = s.redoStack.pop();
+        if (s.sourceVersion === "4.3" && s.sourceV43Json) {
+          s.sourceV43Json = restored;
+          s.sourceJson = convert43To38(restored);
+        } else {
+          s.sourceJson = restored;
+        }
         s.sourceEdited = true;
         return buildSummary(s);
       }
@@ -3687,10 +5075,10 @@
       case "create_animation": {
         const s = requireSession();
         const name = String(args.name || "").trim();
-        if (!name) throw new Error("Tên animation không được để trống.");
+        if (!name) throw new Error("Animation name cannot be empty.");
         mutateSource(s, doc => {
           doc.animations = doc.animations || {};
-          if (doc.animations[name]) throw new Error(`Animation "${name}" đã tồn tại.`);
+          if (doc.animations[name]) throw new Error(`Animation "${name}" already exists.`);
           doc.animations[name] = {};
         });
         return buildSummary(s);
@@ -3700,7 +5088,7 @@
         const s = requireSession();
         mutateSource(s, doc => {
           const b = (doc.bones || []).find(item => item.name === args.bone);
-          if (!b) throw new Error(`Không tìm thấy bone "${args.bone}".`);
+          if (!b) throw new Error(`Bone "${args.bone}" not found.`);
           const propMap = { scale_x: "scaleX", scale_y: "scaleY", shear_x: "shearX", shear_y: "shearY" };
           b[propMap[args.property] || args.property] = Number(args.value);
         });
@@ -3711,7 +5099,7 @@
         const s = requireSession();
         mutateSource(s, doc => {
           const b = (doc.bones || []).find(item => item.name === args.bone);
-          if (!b) throw new Error(`Không tìm thấy bone "${args.bone}".`);
+          if (!b) throw new Error(`Bone "${args.bone}" not found.`);
           b.x = args.x;
           b.y = args.y;
           b.rotation = args.rotation;
@@ -3726,7 +5114,7 @@
         mutateSource(s, doc => {
           for (const t of args.transforms || []) {
             const b = (doc.bones || []).find(item => item.name === t.bone);
-            if (!b) throw new Error(`Không tìm thấy bone "${t.bone}".`);
+            if (!b) throw new Error(`Bone "${t.bone}" not found.`);
             b.x = t.x; b.y = t.y; b.rotation = t.rotation; b.scaleX = t.scale_x; b.scaleY = t.scale_y;
           }
         });
@@ -3735,22 +5123,46 @@
 
       case "apply_bone_properties": {
         const s = requireSession();
-        mutateSource(s, doc => {
-          const b = (doc.bones || []).find(item => item.name === args.bone);
-          if (!b) throw new Error(`Không tìm thấy bone "${args.bone}".`);
-          if (args.transformMode) b.transform = args.transformMode;
+        mutateSource(s, (doc, ver) => {
+          const bones = doc.bones || [];
+          const b = bones.find(item => item.name === args.bone);
+          if (!b) throw new Error(`Bone "${args.bone}" not found.`);
+          const parentChanged = Boolean(args.clearParent) || args.parent !== undefined;
+          if (parentChanged) {
+            if (!args.clearParent && args.parent) {
+              if (args.parent === args.bone) throw new Error("A bone cannot be its own parent.");
+              if (!bones.some(item => item.name === args.parent)) throw new Error(`Parent bone "${args.parent}" not found.`);
+              let cur = args.parent;
+              let guard = 0;
+              while (cur && guard++ <= bones.length) {
+                if (cur === args.bone) throw new Error("Cannot set parent because it creates a hierarchy cycle.");
+                cur = bones.find(item => item.name === cur)?.parent;
+              }
+            }
+          }
+          if (args.transformMode) {
+            const key = ver === "4.3" ? "inherit" : "transform";
+            delete b[ver === "4.3" ? "transform" : "inherit"];
+            if (args.transformMode === "normal") delete b[key];
+            else b[key] = args.transformMode;
+          }
           if (args.clearColor) delete b.color;
           else if (args.color) b.color = args.color;
-          if (args.clearParent) delete b.parent;
+          if (args.clearParent || args.parent === "") delete b.parent;
           else if (args.parent) b.parent = args.parent;
-          if (args.newName && args.newName !== args.bone) {
+          if (parentChanged) reorderBonesTopologicallyJs(doc);
+
+          if (args.newName && args.newName.trim() && args.newName.trim() !== args.bone) {
             const old = args.bone;
-            b.name = args.newName;
-            for (const other of doc.bones || []) if (other.parent === old) other.parent = args.newName;
-            for (const sl of doc.slots || []) if (sl.bone === old) sl.bone = args.newName;
+            const trimmed = args.newName.trim();
+            if ((doc.bones || []).some(item => item.name === trimmed)) throw new Error(`Bone "${trimmed}" already exists.`);
+            b.name = trimmed;
+            for (const other of doc.bones || []) if (other.parent === old) other.parent = trimmed;
+            for (const sl of doc.slots || []) if (sl.bone === old) sl.bone = trimmed;
+            renameBoneInVersionConstraintsJs(doc, old, trimmed, ver);
             for (const anim of Object.values(doc.animations || {})) {
               if (anim.bones?.[old]) {
-                anim.bones[args.newName] = anim.bones[old];
+                anim.bones[trimmed] = anim.bones[old];
                 delete anim.bones[old];
               }
             }
@@ -3761,20 +5173,58 @@
 
       case "edit_bone_structure": {
         const s = requireSession();
-        mutateSource(s, doc => {
+        mutateSource(s, (doc, ver) => {
           doc.bones = doc.bones || [];
           if (args.operation === "create") {
-            if (doc.bones.some(b => b.name === args.name)) throw new Error(`Bone "${args.name}" đã tồn tại.`);
-            const nb = { name: args.name, x: args.x, y: args.y, rotation: args.rotation, length: args.length };
+            const trimmed = String(args.name || "").trim();
+            if (!trimmed) throw new Error("New bone name cannot be empty.");
+            if (doc.bones.some(b => b.name === trimmed)) throw new Error(`Bone "${trimmed}" already exists.`);
+            if (args.parent && !doc.bones.some(b => b.name === args.parent)) throw new Error(`Parent bone "${args.parent}" not found.`);
+            const nb = { name: trimmed, x: args.x, y: args.y, rotation: args.rotation, length: args.length };
             if (args.parent) nb.parent = args.parent;
             doc.bones.push(nb);
           } else if (args.operation === "delete") {
-            if (doc.bones.some(b => b.parent === args.name)) throw new Error("Không thể xóa bone đang có bone con.");
-            const target = doc.bones.find(b => b.name === args.name);
-            const fallback = target?.parent || doc.bones[0]?.name || "root";
-            doc.bones = doc.bones.filter(b => b.name !== args.name);
-            for (const sl of doc.slots || []) if (sl.bone === args.name) sl.bone = fallback;
+            const delIdx = doc.bones.findIndex(b => b.name === args.name);
+            if (delIdx < 0) throw new Error(`Bone "${args.name}" not found.`);
+            if (doc.bones.some(b => b.parent === args.name)) throw new Error("Cannot delete a bone that has child bones.");
+            const weightedHits = findWeightedBoneUsagesJs(doc, delIdx);
+            if (weightedHits.length) {
+              throw new Error(`Cannot delete bone "${args.name}" because it is used by weighted meshes: ${weightedHits.join(", ")}.`);
+            }
+            const target = doc.bones[delIdx];
+            for (const sl of doc.slots || []) {
+              if (sl.bone === args.name) {
+                if (!target?.parent) throw new Error(`Cannot delete root bone "${args.name}" while slot "${sl.name}" is attached to it.`);
+                sl.bone = target.parent;
+              }
+            }
+            for (const kind of ["ik", "transform", "path"]) {
+              if (Array.isArray(doc[kind])) {
+                doc[kind] = doc[kind].filter(c => {
+                  if (c.target === args.name) return false;
+                  if (Array.isArray(c.bones)) {
+                    c.bones = c.bones.filter(bn => bn !== args.name);
+                    if (!c.bones.length) return false;
+                  }
+                  return true;
+                });
+              }
+            }
+            if (Array.isArray(doc.constraints)) {
+              doc.constraints = doc.constraints.filter(c => {
+                if (c.bone === args.name || c.target === args.name || c.source === args.name) return false;
+                if (Array.isArray(c.bones)) {
+                  c.bones = c.bones.filter(bn => bn !== args.name);
+                  if (!c.bones.length) return false;
+                }
+                return true;
+              });
+            }
             for (const anim of Object.values(doc.animations || {})) if (anim.bones) delete anim.bones[args.name];
+            const prevLen = doc.bones.length;
+            doc.bones.splice(delIdx, 1);
+            const remap = Array.from({ length: prevLen }, (_, i) => (i < delIdx ? i : i === delIdx ? null : i - 1));
+            remapWeightedVertexBonesJs(doc, remap);
           }
         });
         return buildSummary(s);
@@ -3795,7 +5245,7 @@
 
       case "upsert_bone_keyframes": {
         const s = requireSession();
-        mutateSource(s, doc => {
+        mutateSource(s, (doc, ver) => {
           doc.animations = doc.animations || {};
           doc.animations[args.animation] = doc.animations[args.animation] || {};
           const anim = doc.animations[args.animation];
@@ -3803,12 +5253,34 @@
           for (const it of args.items || []) {
             anim.bones[it.bone] = anim.bones[it.bone] || {};
             const track = anim.bones[it.bone][it.property] || [];
-            const fr = { time: Math.round(it.time * 1e4) / 1e4 };
-            if (it.property === "rotate") fr.angle = it.angle ?? 0;
-            else { fr.x = it.x ?? (it.property === "scale" ? 1 : 0); fr.y = it.y ?? (it.property === "scale" ? 1 : 0); }
-            const existingIdx = track.findIndex(k => Math.abs((k.time || 0) - fr.time) < 1e-4);
-            if (existingIdx >= 0) track[existingIdx] = { ...track[existingIdx], ...fr };
-            else track.push(fr);
+            const tRounded = Math.round(it.time * 1e4) / 1e4;
+            const fr = { time: tRounded };
+            if (it.property === "rotate") {
+              if (ver === "4.3") fr.value = it.angle ?? 0;
+              else fr.angle = it.angle ?? 0;
+            } else if (["translatex", "shearx"].includes(it.property)) {
+              fr.value = it.x ?? it.angle ?? 0;
+            } else if (["translatey", "sheary"].includes(it.property)) {
+              fr.value = it.y ?? it.angle ?? 0;
+            } else if (it.property === "scalex") {
+              fr.value = it.x ?? it.angle ?? 1;
+            } else if (it.property === "scaley") {
+              fr.value = it.y ?? it.angle ?? 1;
+            } else {
+              fr.x = it.x ?? (it.property === "scale" ? 1 : 0);
+              fr.y = it.y ?? (it.property === "scale" ? 1 : 0);
+            }
+            let existingIdx = track.findIndex(k => Math.abs((k.time || 0) - tRounded) < 1e-4);
+            if (existingIdx >= 0) {
+              if (ver === "4.3" && it.property === "rotate") delete track[existingIdx].angle;
+              track[existingIdx] = { ...track[existingIdx], ...fr };
+            } else {
+              track.push(fr);
+              track.sort((a, b) => (a.time || 0) - (b.time || 0));
+              const insertedIdx = track.indexOf(fr);
+              const dc = it.defaultCurve || it.default_curve;
+              if (dc) writeVersionedCurveToFramesJs(track, insertedIdx, it.property, dc, ver);
+            }
             track.sort((a, b) => (a.time || 0) - (b.time || 0));
             anim.bones[it.bone][it.property] = track;
           }
@@ -3824,13 +5296,15 @@
 
       case "delete_keyframes": {
         const s = requireSession();
-        mutateSource(s, doc => {
+        mutateSource(s, (doc, ver) => {
           const anim = doc.animations?.[args.animation];
           if (!anim) return;
           const byPath = new Map();
           for (const it of args.items || []) {
-            const key = JSON.stringify(it.path);
-            if (!byPath.has(key)) byPath.set(key, { path: it.path, idxs: [] });
+            const realPath = resolveTimelinePathJs(anim, it.path, ver);
+            if (!realPath) continue;
+            const key = JSON.stringify(realPath);
+            if (!byPath.has(key)) byPath.set(key, { path: realPath, idxs: [] });
             byPath.get(key).idxs.push(it.frame_index);
           }
           for (const { path, idxs } of byPath.values()) {
@@ -3854,16 +5328,44 @@
       case "move_keyframes": {
         const s = requireSession();
         const moved = [];
-        mutateSource(s, doc => {
+        mutateSource(s, (doc, ver) => {
           const anim = doc.animations?.[args.animation];
+          if (!anim) throw new Error(`Animation "${args.animation}" not found.`);
+          const byPath = new Map();
           for (const m of args.moves || []) {
+            const realPath = resolveTimelinePathJs(anim, m.path, ver);
+            if (!realPath) continue;
+            const key = realPath.join("\u0000");
+            if (!byPath.has(key)) byPath.set(key, { uiPath: m.path, realPath, idxMap: new Map() });
+            byPath.get(key).idxMap.set(m.frame_index, Math.round(Number(m.new_time || 0) * 1e4) / 1e4);
+          }
+          for (const { uiPath, realPath, idxMap } of byPath.values()) {
             let cur = anim;
-            for (const p of m.path) cur = cur?.[p];
-            if (Array.isArray(cur) && cur[m.frame_index]) {
-              const target = cur[m.frame_index];
-              target.time = Math.round(m.new_time * 1e4) / 1e4;
-              cur.sort((a, b) => (a.time || 0) - (b.time || 0));
-              moved.push({ path: m.path, time: target.time, frame_index: cur.indexOf(target) });
+            for (const p of realPath) cur = cur?.[p];
+            if (!Array.isArray(cur)) continue;
+            const indicesDesc = [...idxMap.keys()].sort((a, b) => b - a);
+            const extracted = [];
+            for (const idx of indicesDesc) {
+              if (idx < 0 || idx >= cur.length) continue;
+              const targetTime = idxMap.get(idx);
+              const [obj] = cur.splice(idx, 1);
+              obj.time = targetTime;
+              extracted.push({ targetTime, obj });
+            }
+            extracted.reverse();
+            const targetTimes = [];
+            for (const { targetTime, obj } of extracted) {
+              for (let i = cur.length - 1; i >= 0; i--) {
+                if (Math.abs(Number(cur[i]?.time || 0) - targetTime) <= 0.0005) cur.splice(i, 1);
+              }
+              const pos = cur.findIndex(f => Number(f?.time || 0) > targetTime);
+              if (pos < 0) cur.push(obj);
+              else cur.splice(pos, 0, obj);
+              if (!targetTimes.some(t => Math.abs(t - targetTime) <= 0.0005)) targetTimes.push(targetTime);
+            }
+            for (const t of targetTimes) {
+              const fi = cur.findIndex(f => Math.abs(Number(f?.time || 0) - t) <= 0.0005);
+              if (fi >= 0) moved.push({ path: uiPath, time: t, frame_index: fi });
             }
           }
         });
@@ -3875,14 +5377,18 @@
         mutateSource(s, doc => {
           const atts = findSkinAttachments(doc, args.skin);
           const att = atts?.[args.slot]?.[args.attachment];
-          if (!att) throw new Error(`Không tìm thấy attachment ${args.attachment}`);
-          if ((att.type || "region") === "region") {
+          if (!att) throw new Error(`Attachment "${args.attachment}" not found.`);
+          const kind = att.type || "region";
+          if (kind === "region") {
             att.x = (att.x || 0) + args.dx;
             att.y = (att.y || 0) + args.dy;
             att.rotation = (att.rotation || 0) + args.dRot;
             att.scaleX = (att.scaleX ?? 1) * args.scaleFx;
             att.scaleY = (att.scaleY ?? 1) * args.scaleFy;
-          } else if (att.type === "mesh" && Array.isArray(att.vertices)) {
+          } else if (kind === "mesh" && Array.isArray(att.vertices)) {
+            if (isWeightedMeshObjJs(att)) {
+              throw new Error("Weighted meshes do not support direct Transform.");
+            }
             const px = args.pivotX || 0, py = args.pivotY || 0;
             const rad = (args.dRot * Math.PI) / 180;
             const cosR = Math.cos(rad), sinR = Math.sin(rad);
@@ -3892,6 +5398,8 @@
               att.vertices[i] = px + args.dx + lx * cosR - ly * sinR;
               att.vertices[i + 1] = py + args.dy + lx * sinR + ly * cosR;
             }
+          } else {
+            throw new Error(`Attachment type "${kind}" does not support direct Transform.`);
           }
         });
         return buildSummary(s);
@@ -3903,13 +5411,48 @@
           const atts = findSkinAttachments(doc, args.skin);
           const slotMap = atts?.[args.slot];
           const att = slotMap?.[args.attachment];
-          if (!att) throw new Error(`Không tìm thấy attachment ${args.attachment}`);
-          if (args.clearPath) delete att.path; else if (args.path !== undefined) att.path = args.path;
-          if (args.clearColor) delete att.color; else if (args.color !== undefined) att.color = args.color;
-          if (args.export !== undefined) att.export = Boolean(args.export);
-          if (args.newName && args.newName !== args.attachment) {
-            delete slotMap[args.attachment];
-            slotMap[args.newName] = att;
+          if (!att) throw new Error(`Attachment "${args.attachment}" not found.`);
+          const defaultRegionName = effectiveAttNameJs(args.attachment, att);
+          if (args.clearPath) {
+            delete att.path;
+          } else if (args.path !== undefined && args.path !== null) {
+            const p = String(args.path).trim();
+            const attKind = att.type || "region";
+            if (p && (attKind === "region" || attKind === "mesh") && s.atlasDoc?.regionMap && !s.atlasDoc.regionMap.has(p)) {
+              throw new Error(`Region "${p}" not found in atlas for attachment "${args.attachment}".`);
+            }
+            if (!p || p === defaultRegionName) delete att.path;
+            else att.path = p;
+          }
+          if (args.clearColor) {
+            delete att.color;
+          } else if (args.color !== undefined && args.color !== null) {
+            const cleanColor = String(args.color).replace(/^#/, "").trim().toLowerCase();
+            if (cleanColor === "ffffffff") delete att.color;
+            else att.color = cleanColor;
+          }
+          if (args.export !== undefined) {
+            if (args.export) delete att.export;
+            else att.export = false;
+          }
+          if (args.newName && args.newName.trim() && args.newName.trim() !== args.attachment) {
+            const old = args.attachment;
+            const trimmed = args.newName.trim();
+            if (slotMap[trimmed]) throw new Error(`Attachment "${trimmed}" already exists in slot "${args.slot}".`);
+            if (!att.path) att.path = effectiveAttNameJs(old, att);
+            if (att.name !== undefined) att.name = trimmed;
+            delete slotMap[old];
+            slotMap[trimmed] = att;
+            updateLinkedMeshesOnRenameJs(doc, args.skin, args.slot, old, trimmed);
+            for (const sl of doc.slots || []) {
+              if (sl.name === args.slot && sl.attachment === old) sl.attachment = trimmed;
+            }
+            for (const anim of Object.values(doc.animations || {})) {
+              for (const fr of anim?.slots?.[args.slot]?.attachment || []) {
+                if (fr.name === old) fr.name = trimmed;
+              }
+              renameDeformTimelinesJs(anim, args.skin, args.slot, old, trimmed);
+            }
           }
         });
         return buildSummary(s);
@@ -3917,9 +5460,15 @@
 
       case "delete_attachment": {
         const s = requireSession();
-        mutateSource(s, doc => {
+        mutateSource(s, (doc, ver) => {
+          const deps = findDependentLinkedMeshesJs(doc, args.skin, args.slot, args.attachment);
+          if (deps.length) throw new Error(`Cannot delete "${args.attachment}" because linkedmesh references it: ${deps.join(", ")}.`);
           const atts = findSkinAttachments(doc, args.skin);
           delete atts?.[args.slot]?.[args.attachment];
+          for (const sl of doc.slots || []) {
+            if (sl.name === args.slot && sl.attachment === args.attachment) delete sl.attachment;
+          }
+          pruneDeformTimelinesJs(doc, args.skin, args.slot, args.attachment, ver);
         });
         return buildSummary(s);
       }
@@ -3929,46 +5478,65 @@
         mutateSource(s, doc => {
           const atts = findSkinAttachments(doc, args.skin);
           const sm = atts?.[args.slot];
-          if (!sm?.[args.attachment]) throw new Error("Attachment không tồn tại.");
+          if (!sm?.[args.attachment]) throw new Error("Attachment does not exist.");
           let copyName = `${args.attachment}_copy`;
           let idx = 2;
           while (sm[copyName]) copyName = `${args.attachment}_copy${idx++}`;
-          sm[copyName] = structuredClone(sm[args.attachment]);
-          if (!sm[copyName].path) sm[copyName].path = args.attachment;
+          const copy = structuredClone(sm[args.attachment]);
+          if (!copy.path) copy.path = effectiveAttNameJs(args.attachment, copy);
+          if (copy.name !== undefined) copy.name = copyName;
+          sm[copyName] = copy;
         });
         return buildSummary(s);
       }
 
       case "remove_attachment_mesh": {
         const s = requireSession();
-        mutateSource(s, doc => {
+        mutateSource(s, (doc, ver) => {
+          const deps = findDependentLinkedMeshesJs(doc, args.skin, args.slot, args.attachment);
+          if (deps.length) throw new Error(`Cannot remove mesh "${args.attachment}" because linkedmesh references it: ${deps.join(", ")}.`);
           const atts = findSkinAttachments(doc, args.skin);
           const sm = atts?.[args.slot];
           const oldAtt = sm?.[args.attachment];
-          if (!oldAtt) throw new Error(`Không tìm thấy attachment ${args.attachment}`);
+          if (!oldAtt) throw new Error(`Attachment "${args.attachment}" not found.`);
+          if (oldAtt.type === "linkedmesh") throw new Error(`Cannot remove mesh for linkedmesh "${args.attachment}".`);
           if (oldAtt.type !== "mesh" && !(Array.isArray(oldAtt.uvs) && Array.isArray(oldAtt.triangles))) {
-            throw new Error("Attachment này hiện đã là region (chưa có mesh).");
+            throw new Error("This attachment is already a region (no mesh).");
           }
-          const reg = s.atlasDoc?.regionMap?.get(oldAtt.path || oldAtt.name || args.attachment)?.region;
+          if (isWeightedMeshObjJs(oldAtt)) {
+            throw new Error(`Cannot convert weighted mesh "${args.attachment}" directly to a region because it has bone weights.`);
+          }
+          const reg = s.atlasDoc?.regionMap?.get(effectiveRegionNameJs(args.attachment, oldAtt))?.region;
           const w = oldAtt.width || reg?.origWidth || reg?.width || 100;
           const h = oldAtt.height || reg?.origHeight || reg?.height || 100;
           const next = { type: "region", width: w, height: h };
           if (oldAtt.name && oldAtt.name !== args.attachment) next.name = oldAtt.name;
           if (oldAtt.path) next.path = oldAtt.path;
           if (oldAtt.color) next.color = oldAtt.color;
+          if (oldAtt.export === false) next.export = false;
+          if (oldAtt.x) next.x = oldAtt.x;
+          if (oldAtt.y) next.y = oldAtt.y;
+          if (oldAtt.rotation) next.rotation = oldAtt.rotation;
+          if (oldAtt.scaleX !== undefined && oldAtt.scaleX !== 1) next.scaleX = oldAtt.scaleX;
+          if (oldAtt.scaleY !== undefined && oldAtt.scaleY !== 1) next.scaleY = oldAtt.scaleY;
           sm[args.attachment] = next;
+          pruneDeformTimelinesJs(doc, args.skin, args.slot, args.attachment, ver);
         });
         return buildSummary(s);
       }
 
       case "reset_attachment_mesh": {
         const s = requireSession();
-        mutateSource(s, doc => {
+        mutateSource(s, (doc, ver) => {
           const atts = findSkinAttachments(doc, args.skin);
           const oldAtt = atts?.[args.slot]?.[args.attachment];
-          if (!oldAtt) throw new Error(`Không tìm thấy attachment ${args.attachment}`);
+          if (!oldAtt) throw new Error(`Attachment "${args.attachment}" not found.`);
+          if (oldAtt.type === "linkedmesh") throw new Error(`Cannot reset linkedmesh "${args.attachment}".`);
           if (oldAtt.type === "mesh") {
-            const reg = s.atlasDoc?.regionMap?.get(oldAtt.path || oldAtt.name || args.attachment)?.region;
+            if (isWeightedMeshObjJs(oldAtt)) {
+              throw new Error(`Cannot reset weighted mesh "${args.attachment}" because it has bone weights.`);
+            }
+            const reg = s.atlasDoc?.regionMap?.get(effectiveRegionNameJs(args.attachment, oldAtt))?.region;
             const w = oldAtt.width || reg?.origWidth || reg?.width || 100;
             const h = oldAtt.height || reg?.origHeight || reg?.height || 100;
             const hw = w * 0.5, hh = h * 0.5;
@@ -3979,6 +5547,7 @@
             oldAtt.edges = [0, 2, 2, 4, 4, 6, 6, 0];
             oldAtt.width = w;
             oldAtt.height = h;
+            pruneDeformTimelinesJs(doc, args.skin, args.slot, args.attachment, ver);
           }
           delete oldAtt.color;
         });
@@ -3987,12 +5556,19 @@
 
       case "auto_mesh_attachment": {
         const s = requireSession();
-        mutateSource(s, doc => {
+        mutateSource(s, (doc, ver) => {
           const atts = findSkinAttachments(doc, args.skin);
           const sm = atts?.[args.slot];
           const oldAtt = sm?.[args.attachment];
-          if (!oldAtt) throw new Error(`Không tìm thấy attachment ${args.attachment}`);
-          const reg = s.atlasDoc?.regionMap?.get(oldAtt.path || oldAtt.name || args.attachment)?.region;
+          if (!oldAtt) throw new Error(`Attachment "${args.attachment}" not found.`);
+          const kind = oldAtt.type || "region";
+          if (kind !== "region" && kind !== "mesh") {
+            throw new Error(`Auto Mesh only applies to Region or Mesh attachments (current: ${kind}).`);
+          }
+          if (kind === "mesh" && isWeightedMeshObjJs(oldAtt)) {
+            throw new Error(`Attachment "${args.attachment}" is a weighted mesh; cannot overwrite automatically with Auto Mesh.`);
+          }
+          const reg = s.atlasDoc?.regionMap?.get(effectiveRegionNameJs(args.attachment, oldAtt))?.region;
           const w = oldAtt.width || reg?.origWidth || reg?.width || 100;
           const h = oldAtt.height || reg?.origHeight || reg?.height || 100;
           const cx = Number(oldAtt.x || 0), cy = Number(oldAtt.y || 0);
@@ -4038,10 +5614,14 @@
             height: h,
             edges,
           };
-          if (oldAtt.name) next.name = oldAtt.name;
+          if (oldAtt.name && oldAtt.name !== args.attachment) next.name = oldAtt.name;
           if (oldAtt.path) next.path = oldAtt.path;
           if (oldAtt.color) next.color = oldAtt.color;
+          if (oldAtt.export === false) next.export = false;
           sm[args.attachment] = next;
+          if ((oldAtt.vertices?.length || 0) !== vertices.length) {
+            pruneDeformTimelinesJs(doc, args.skin, args.slot, args.attachment, ver);
+          }
         });
         return buildSummary(s);
       }
@@ -4051,6 +5631,7 @@
         mutateSource(s, doc => {
           const atts = findSkinAttachments(doc, args.skin);
           const att = atts?.[args.slot]?.[args.attachment];
+          if (isWeightedMeshObjJs(att)) throw new Error("Weighted meshes are read-only; only unweighted meshes support vertex editing.");
           if (att?.vertices && args.vertexIndex * 2 + 1 < att.vertices.length) {
             att.vertices[args.vertexIndex * 2] = args.x;
             att.vertices[args.vertexIndex * 2 + 1] = args.y;
@@ -4064,6 +5645,7 @@
         mutateSource(s, doc => {
           const atts = findSkinAttachments(doc, args.skin);
           const att = atts?.[args.slot]?.[args.attachment];
+          if (isWeightedMeshObjJs(att)) throw new Error("Weighted meshes are read-only; only unweighted meshes support vertex editing.");
           if (att?.vertices && args.componentIndex < att.vertices.length) {
             att.vertices[args.componentIndex] = args.value;
           }
@@ -4075,7 +5657,7 @@
         const s = requireSession();
         mutateSource(s, doc => {
           const sl = (doc.slots || []).find(item => item.name === args.slot);
-          if (!sl) throw new Error(`Không tìm thấy slot "${args.slot}".`);
+          if (!sl) throw new Error(`Slot "${args.slot}" not found.`);
           sl.color = (args.color || [1, 1, 1, 1]).map(c => Math.round(Math.max(0, Math.min(1, c)) * 255).toString(16).padStart(2, "0")).join("");
           if (args.attachment) sl.attachment = args.attachment;
           else delete sl.attachment;
@@ -4092,28 +5674,146 @@
         return buildSummary(s);
       }
 
-      case "apply_keyframe_edit": {
+      case "reorder_draw_order": {
         const s = requireSession();
+        const orderedSlots = args.orderedSlots || args.ordered_slots || [];
+        const isKeyframe = Boolean(args.keyframeMode ?? args.keyframe_mode);
         mutateSource(s, doc => {
-          let cur = doc.animations?.[args.animation];
-          for (const p of args.path || []) cur = cur?.[p];
-          if (Array.isArray(cur) && cur[args.frameIndex]) {
-            const num = Number(args.value);
-            cur[args.frameIndex][args.property] = Number.isFinite(num) && args.value !== "" ? num : args.value;
+          const setupSlots = doc.slots || [];
+          const setupNames = setupSlots.map(sl => sl.name);
+          if (orderedSlots.length !== setupNames.length) {
+            throw new Error(`Draw Order requires all ${setupNames.length} slots (received ${orderedSlots.length}).`);
+          }
+          const idxByName = new Map(setupNames.map((n, i) => [n, i]));
+          const seen = new Set();
+          const targetIndices = [];
+          for (const name of orderedSlots) {
+            const idx = idxByName.get(name);
+            if (idx === undefined) throw new Error(`Unknown slot "${name}" in Draw Order.`);
+            if (seen.has(idx)) throw new Error(`Duplicate slot "${name}" in Draw Order.`);
+            seen.add(idx);
+            targetIndices.push(idx);
+          }
+          if (!isKeyframe) {
+            const newSlots = targetIndices.map(i => setupSlots[i]);
+            const newIdxByName = new Map(orderedSlots.map((n, i) => [n, i]));
+            for (const animObj of Object.values(doc.animations || {})) {
+              const key = animObj.drawOrder ? "drawOrder" : (animObj.draworder ? "draworder" : null);
+              if (!key || !Array.isArray(animObj[key])) continue;
+              for (const fr of animObj[key]) {
+                if (!fr?.offsets?.length) continue;
+                const absOld = applyDrawOrderOffsetsJs(setupNames, fr.offsets);
+                const absNew = absOld.map(oi => newIdxByName.get(setupNames[oi])).filter(x => x !== undefined);
+                const nextOff = computeDrawOrderOffsetsJs(orderedSlots.length, absNew);
+                if (!nextOff.length) delete fr.offsets;
+                else fr.offsets = nextOff.map(([si, offset]) => ({ slot: orderedSlots[si], offset }));
+              }
+            }
+            doc.slots = newSlots;
+          } else {
+            const animName = String(args.animation || "").trim();
+            const animObj = doc.animations?.[animName];
+            if (!animObj) throw new Error(`Animation "${animName}" not found.`);
+            const t = Math.round(Math.max(0, Number(args.time || 0)) * 1e4) / 1e4;
+            const offsets = computeDrawOrderOffsetsJs(setupNames.length, targetIndices);
+            const keyObj = offsets.length
+              ? { time: t, offsets: offsets.map(([si, offset]) => ({ slot: setupNames[si], offset })) }
+              : { time: t };
+            if (!animObj.drawOrder && animObj.draworder) {
+              animObj.drawOrder = animObj.draworder;
+              delete animObj.draworder;
+            }
+            if (!Array.isArray(animObj.drawOrder)) animObj.drawOrder = [];
+            animObj.drawOrder = animObj.drawOrder.filter(f => Math.abs(Number(f?.time || 0) - t) > 0.0005);
+            const pos = animObj.drawOrder.findIndex(f => Number(f?.time || 0) > t);
+            if (pos < 0) animObj.drawOrder.push(keyObj);
+            else animObj.drawOrder.splice(pos, 0, keyObj);
           }
         });
         return buildSummary(s);
       }
 
-      case "edit_constraint_structure": {
+      case "upsert_slot_attachment_keyframe": {
         const s = requireSession();
         mutateSource(s, doc => {
-          const arrKey = args.kind;
-          doc[arrKey] = doc[arrKey] || [];
-          if (args.operation === "create") {
-            doc[arrKey].push({ name: args.name, bones: [args.bone], target: args.target });
-          } else if (args.operation === "delete") {
-            doc[arrKey] = doc[arrKey].filter(c => c.name !== args.name);
+          const animObj = doc.animations?.[args.animation];
+          if (!animObj) throw new Error(`Animation "${args.animation}" not found.`);
+          const t = Math.round(Math.max(0, Number(args.time || 0)) * 1e4) / 1e4;
+          if (!animObj.slots) animObj.slots = {};
+          if (!animObj.slots[args.slot]) animObj.slots[args.slot] = {};
+          if (!Array.isArray(animObj.slots[args.slot].attachment)) animObj.slots[args.slot].attachment = [];
+          const arr = animObj.slots[args.slot].attachment.filter(f => Math.abs(Number(f?.time || 0) - t) > 0.0005);
+          const keyObj = { time: t, name: args.attachment || null };
+          const pos = arr.findIndex(f => Number(f?.time || 0) > t);
+          if (pos < 0) arr.push(keyObj);
+          else arr.splice(pos, 0, keyObj);
+          animObj.slots[args.slot].attachment = arr;
+        });
+        return buildSummary(s);
+      }
+
+      case "apply_keyframe_edit": {
+        const s = requireSession();
+        mutateSource(s, (doc, ver) => {
+          const anim = doc.animations?.[args.animation];
+          const realPath = resolveTimelinePathJs(anim, args.path || [], ver);
+          if (!realPath) throw new Error(`Timeline ${(args.path || []).join(" / ")} not found.`);
+          let cur = anim;
+          for (const p of realPath) cur = cur?.[p];
+          if (Array.isArray(cur) && cur[args.frameIndex]) {
+            const num = Number(args.value);
+            const parsed = args.value === "true" ? true : args.value === "false" ? false : (Number.isFinite(num) && args.value !== "" ? num : args.value);
+            const propKey = ver === "4.3" && realPath[realPath.length - 1] === "rotate" && args.property === "angle" && cur[args.frameIndex].angle === undefined
+              ? "value"
+              : args.property;
+            cur[args.frameIndex][propKey] = parsed;
+          }
+        });
+        return buildSummary(s);
+      }
+
+      case "apply_keyframes_curve": {
+        const s = requireSession();
+        if (!args.items?.length) throw new Error("No keyframes selected to update curve.");
+        mutateSource(s, (doc, ver) => {
+          applyKeyframesCurveToDoc(doc, args.animation, args.items, ver);
+        });
+        return buildSummary(s);
+      }
+
+      case "preview_keyframes_curve": {
+        const s = requireSession();
+        if (!args.items?.length) throw new Error("No keyframes selected to preview curve.");
+        const tmp38 = structuredClone(s.sourceJson);
+        applyKeyframesCurveToDoc(tmp38, args.animation, args.items, "3.8");
+        const pose = evaluateSessionPose({ ...s, sourceJson: tmp38 }, args.animation, Number(args.time || 0));
+        return { batches: pose.batches, bones: pose.bones };
+      }
+
+      case "edit_constraint_structure": {
+        const s = requireSession();
+        mutateSource(s, (doc, ver) => {
+          if (ver === "4.3") {
+            doc.constraints = doc.constraints || [];
+            if (args.operation === "create") {
+              const base = { type: args.kind, name: args.name, bones: [args.bone] };
+              if (args.kind === "transform") {
+                Object.assign(base, { source: args.target, mixRotate: 1, mixX: 1, mixY: 1, mixScaleX: 1, mixScaleY: 1, mixShearY: 1 });
+              } else {
+                base.target = args.target;
+              }
+              doc.constraints.push(base);
+            } else if (args.operation === "delete") {
+              doc.constraints = doc.constraints.filter(c => !(c.name === args.name && c.type === args.kind));
+            }
+          } else {
+            const arrKey = args.kind;
+            doc[arrKey] = doc[arrKey] || [];
+            if (args.operation === "create") {
+              doc[arrKey].push({ name: args.name, bones: [args.bone], target: args.target });
+            } else if (args.operation === "delete") {
+              doc[arrKey] = doc[arrKey].filter(c => c.name !== args.name);
+            }
           }
         });
         return buildSummary(s);
@@ -4121,11 +5821,29 @@
 
       case "apply_constraint_edit": {
         const s = requireSession();
-        mutateSource(s, doc => {
-          const item = (doc[args.kind] || []).find(c => c.name === args.name);
-          if (item) {
-            const num = Number(args.value);
-            item[args.property] = args.value === "true" ? true : args.value === "false" ? false : (Number.isFinite(num) && args.value !== "" ? num : args.value);
+        mutateSource(s, (doc, ver) => {
+          const num = Number(args.value);
+          const parsed = args.value === "true" ? true : args.value === "false" ? false : (Number.isFinite(num) && args.value !== "" ? num : args.value);
+          if (ver === "4.3") {
+            const item = (doc.constraints || []).find(c => c.name === args.name && c.type === args.kind);
+            if (!item) return;
+            if (args.kind === "transform") {
+              if (args.property === "target" || args.property === "source") item.source = parsed;
+              else if (args.property === "rotateMix" || args.property === "mixRotate") item.mixRotate = parsed;
+              else if (args.property === "translateMix") { item.mixX = parsed; item.mixY = parsed; }
+              else if (args.property === "scaleMix") { item.mixScaleX = parsed; item.mixScaleY = parsed; }
+              else if (args.property === "shearMix") item.mixShearY = parsed;
+              else item[args.property] = parsed;
+            } else if (args.kind === "path") {
+              if (args.property === "rotateMix" || args.property === "mixRotate") item.mixRotate = parsed;
+              else if (args.property === "translateMix") { item.mixX = parsed; item.mixY = parsed; }
+              else item[args.property] = parsed;
+            } else {
+              item[args.property] = parsed;
+            }
+          } else {
+            const item = (doc[args.kind] || []).find(c => c.name === args.name);
+            if (item) item[args.property] = parsed;
           }
         });
         return buildSummary(s);
@@ -4139,12 +5857,127 @@
       case "load_export_preset": {
         const folder = vfsFolders.get(args.path);
         if (folder?.singleText !== undefined) return folder.singleText;
-        throw new Error("Không đọc được file cấu hình export.");
+        throw new Error("Failed to read export preset file.");
       }
+
+      case "get_settings_paths":
+        return { backupsDir: "", hotkeysFile: "hotkeys.jsonl", logFile: "This_is.log" };
+
+      case "load_hotkeys":
+        return [];
+
+      case "open_settings_file":
+      case "create_project_backup":
+        throw new Error("This feature is only supported in the Desktop (PC) app. Please download the Desktop build.");
+
+      case "set_memory_limit":
+        // Web standalone always enforces a fixed 500 MB memory limit.
+        return { enabled: true, limitMb: 500, maxUndoEntries: 10 };
+
+      case "append_app_log_entry":
+        return true;
+
+      case "gif_preview_init": {
+        const s = requireSession();
+        const opts = args.options || args || {};
+        const fps = Math.max(24, Math.min(90, Math.round(Number(opts.fps) || 50)));
+        const animNames = Object.keys(s.sourceJson?.animations || {});
+        const mode = String(opts.animationsMode || "current").toLowerCase();
+        const pickedAnim = mode === "single" && opts.animationName
+          ? opts.animationName
+          : (opts.currentAnimation && animNames.includes(opts.currentAnimation) ? opts.currentAnimation : (animNames[0] || ""));
+        let duration = 0;
+        if (pickedAnim && s.sourceJson?.animations?.[pickedAnim]) {
+          duration = computeAnimDuration(s.sourceJson.animations[pickedAnim]);
+        }
+        const rawFrames = duration > 1e-5 ? Math.max(1, Math.round(duration * fps)) : 0;
+        const startFrame = opts.rangeEnabled ? Math.max(0, Math.round(Number(opts.rangeStart) || 0)) : 0;
+        const endFrame = opts.rangeEnabled
+          ? Math.max(startFrame, Math.round(Number(opts.rangeEnd) || 0))
+          : (rawFrames === 0 ? 0 : (opts.includeLastFrame ? rawFrames : Math.max(0, rawFrames - 1)));
+        const prevSkins = [...s.activeSkins];
+        const skinMode = String(opts.skinsMode || "current").toLowerCase();
+        if (skinMode === "single") {
+          s.activeSkins = (!opts.skinName || opts.skinName === "<none>") ? [] : [opts.skinName];
+        } else if (skinMode === "all" || skinMode === "all_plus_none") {
+          const nonDef = (s.sourceJson?.skins || []).map(sk => sk.name).filter(n => n && n !== "default");
+          s.activeSkins = nonDef.length ? [nonDef[0]] : [];
+        }
+        const steps = [];
+        let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+        const count = Math.min(600, endFrame - startFrame + 1);
+        for (let i = 0; i < count; i += 1) {
+          const fi = startFrame + i;
+          const t = duration > 1e-5 ? Math.min(duration, fi / fps) : 0;
+          const pose = evaluateSessionPose(s, pickedAnim || null, t);
+          for (const b of pose.batches || []) {
+            for (const v of b.vertices || []) {
+              if (v.x < minX) minX = v.x;
+              if (v.x > maxX) maxX = v.x;
+              if (v.y < minY) minY = v.y;
+              if (v.y > maxY) maxY = v.y;
+            }
+          }
+          steps.push({ frameIndex: i, time: t, delayCs: Math.max(1, Math.round(100 / fps)), batches: pose.batches, bones: pose.bones });
+        }
+        s.activeSkins = prevSkins;
+        s._gifPreviewSteps = steps;
+        if (!Number.isFinite(minX)) { minX = -64; maxX = 64; minY = -64; maxY = 64; }
+        const pad = 4;
+        const autoBounds = { minX: minX - pad, minY: minY - pad, width: Math.max(1, maxX - minX) + pad * 2, height: Math.max(1, maxY - minY) + pad * 2 };
+        const vp = (opts.cropEnabled && Number(opts.cropWidth) > 0.5 && Number(opts.cropHeight) > 0.5)
+          ? { minX: Number(opts.cropX) || 0, minY: Number(opts.cropY) || 0, width: Number(opts.cropWidth), height: Number(opts.cropHeight) }
+          : autoBounds;
+        const sizeVal = Number(opts.sizeValue) > 0 ? Number(opts.sizeValue) : 100;
+        const sizeMode = String(opts.sizeMode || "scale").toLowerCase();
+        let ow = vp.width, oh = vp.height;
+        if (sizeMode === "width") { ow = sizeVal; oh = ow * (vp.height / Math.max(1e-4, vp.width)); }
+        else if (sizeMode === "height") { oh = sizeVal; ow = oh * (vp.width / Math.max(1e-4, vp.height)); }
+        else if (sizeMode === "fit") { const sc = Math.min(sizeVal / Math.max(1e-4, vp.width), sizeVal / Math.max(1e-4, vp.height)); ow = vp.width * sc; oh = vp.height * sc; }
+        else { const pct = Math.max(0.05, Math.min(8, sizeVal / 100)); ow = vp.width * pct; oh = vp.height * pct; }
+        const outW = Math.max(1, Math.min(2048, Math.round(ow)));
+        const outH = Math.max(1, Math.min(2048, Math.round(oh)));
+        const bpp = 0.22;
+        const rep = Math.max(1, Math.min(10, Math.round(Number(opts.animationRepeat) || 1)));
+        const estBytes = Math.max(512, Math.round(781 + bpp * outW * outH * steps.length * rep * 0.85));
+        return {
+          animation: pickedAnim,
+          skin: prevSkins[0] || "default",
+          fps,
+          duration,
+          totalFrames: steps.length,
+          startFrame,
+          endFrame: startFrame + Math.max(0, steps.length - 1),
+          autoBounds,
+          outputWidth: outW,
+          outputHeight: outH,
+          estimatedBytes: estBytes,
+          bytesPerPixel: bpp,
+          frame: steps[0],
+        };
+      }
+
+      case "gif_preview_frame": {
+        const s = requireSession();
+        const steps = s._gifPreviewSteps || [];
+        if (!steps.length) throw new Error("GIF preview has not been initialized.");
+        const idx = Math.max(0, Math.min(steps.length - 1, Number(args.frameIndex ?? args.frame_index ?? 0)));
+        return steps[idx];
+      }
+
+      case "export_gif":
+      case "start_gif_export":
+      case "get_gif_export_progress":
+      case "cancel_gif_export":
+        throw new Error("GIF export requires the Rust backend (run the Desktop GUI or `spine_toolkit_web`).");
 
       case "export_spine": {
         const s = requireSession();
-        const targetVer = String(args.spineVersion || "").trim().startsWith("4.3") ? "4.3.26" : (args.spineVersion ? "3.8.75" : (s.sourceVersion === "4.3" ? "4.3.26" : "3.8.75"));
+        const rawVer = String(args.spineVersion || "").trim();
+        if (rawVer.startsWith("4.1")) {
+          throw new Error("Static browser build cannot run the C++ Spine 4.1 binary encoder; please run the Desktop GUI or `spine_toolkit_web` to export 4.1.24.");
+        }
+        const targetVer = rawVer.startsWith("4.3") ? "4.3.26" : (args.spineVersion ? "3.8.75" : (s.sourceVersion === "4.3" ? "4.3.26" : "3.8.75"));
         const isV43 = targetVer.startsWith("4.3");
         const noness = args.nonessential !== false;
         const animCleanup = Boolean(args.animationCleanup);
@@ -4152,7 +5985,7 @@
         const jfmt = (args.jsonFormat || "json").toLowerCase();
         const warnings = [];
         const docToPrepare = isV43
-          ? (s.sourceVersion === "4.3" && !s.sourceEdited && s.sourceV43Json
+          ? (s.sourceVersion === "4.3" && s.sourceV43Json
               ? { ...structuredClone(s.sourceV43Json), skeleton: { ...(s.sourceV43Json.skeleton || {}), spine: targetVer } }
               : convert38To43(s.sourceJson, s.sourceV43Json, targetVer))
           : { ...structuredClone(s.sourceJson), skeleton: { ...(s.sourceJson.skeleton || {}), spine: targetVer } };
@@ -4166,7 +5999,7 @@
         let outBytes;
         if (args.format === "binary") {
           if (!isV43) {
-            throw new Error("Trình duyệt tĩnh chưa chạy được encoder nhị phân 3.8 C++; hãy chọn phiên bản 4.3.26 hoặc JSON, hoặc chạy `spine_toolkit_web` để export nhị phân 3.8.");
+            throw new Error("Static browser build cannot run the C++ Spine 3.8 binary encoder; choose 4.3.26 or JSON, or run `spine_toolkit_web` to export binary 3.8.");
           }
           outBytes = encode43SkelFromJson(prepared, noness);
         } else {
@@ -4193,7 +6026,7 @@
       }
 
       default:
-        throw new Error(`Lệnh standalone Web chưa hỗ trợ: ${cmd}`);
+        throw new Error(`Unsupported Web standalone command: ${cmd}`);
     }
   }
 
@@ -4202,8 +6035,11 @@
     dialogOpen,
     dialogSave,
     ingestDataTransfer,
+    inspectFolderVfs,
     parseAtlasText,
     renderAtlasText,
+    detectAtlasVersion,
+    detectJsonVersion,
     detectSkelVersionBytes,
     read43SkelToJson,
     read38SkelToJson,
