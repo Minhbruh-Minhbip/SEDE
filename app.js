@@ -162,6 +162,22 @@ let dragState = null;
 let draftBoneTransform = null;
 let draftBoneTransforms = null;
 let draftMeshVertex = null;
+const meshEditState = {
+  subtool: "modify", // "modify" | "create" | "delete"
+  deformed: false,
+  selectedVertices: new Set(),
+  createFromIndex: null,
+  hoverVertex: null,
+  hoverHullEdge: null, // { edgeIndex, local, screen }
+  hoverUserEdge: null, // [v0, v1]
+  cursorScreen: null,
+  cursorLocal: null,
+  draftMoves: null, // Map<index, { x, y }>
+  draftDeformMeshId: "",
+  draftDeformAnim: "",
+  draftDeformVerts: null, // Array<[x, y]>
+  boxSelect: null, // { startScreen, curScreen }
+};
 let draftAttachmentTransform = null;
 let hoveredScaleHandle = null;
 let timelineCurrentTime = 0;
@@ -223,6 +239,27 @@ let lastInteractionScope = "viewport";
 let pendingBoneCreate = null;
 let namePromptHandler = null;
 let inspectorModalHandler = null;
+const DESKTOP_RENDERER_STORAGE_KEY = "spineToolkitDesktopRendererMode";
+
+function isDesktopEnv() {
+  return window.__SPINE_ENV_MODE__ === "desktop";
+}
+
+const desktopGpuState = {
+  modePreference: "auto",
+  activeBackend: "2d",
+  active: false,
+  adapterName: "",
+  driverInfo: "",
+  inFlight: false,
+  pending: null,
+  generation: 0,
+  batchRev: 0,
+  lastBatchesRef: null,
+  lastScheduledSig: "",
+  paintedVt: null,
+};
+
 let setDockTabFn = () => {};
 let refreshGraphViewFn = () => {};
 let graphDefaultCurveSpecFn = () => null;
@@ -249,10 +286,17 @@ function setBusy(isBusy) {
 }
 
 function setMessage(text, isError = false) {
-  elements.message.textContent = text;
+  if (elements.message) {
+    elements.message.textContent = text;
+  }
   if (elements.status) {
     elements.status.textContent = isError ? "ERROR" : "READY";
     elements.status.classList.toggle("error", isError);
+  }
+  const wsStatus = $("#workspaceStatus");
+  if (wsStatus && typeof text === "string" && text.trim()) {
+    wsStatus.textContent = text;
+    wsStatus.classList.toggle("is-error", Boolean(isError));
   }
 }
 
@@ -462,8 +506,8 @@ function stopPreview() {
   previewing = false;
   previewStarting = false;
   cancelAnimationFrame(animationFrame);
-  elements.previewToggle.textContent = "Play";
-  elements.workspacePlay.textContent = "Play";
+  elements.previewToggle.textContent = "▶";
+  elements.workspacePlay.textContent = "▶";
   updateEditorTools();
   updateKeyButtonsState();
   if (currentSummary) drawFrame(lastBatches);
@@ -506,6 +550,7 @@ function clearSummary() {
   draftBoneTransform = null;
   draftBoneTransforms = null;
   draftMeshVertex = null;
+  clearMeshEditTransient(false);
   draftAttachmentTransform = null;
   hoveredScaleHandle = null;
   viewportTransform = null;
@@ -570,7 +615,6 @@ function clearSummary() {
   elements.workspacePlay.disabled = true;
   $("#undoBtn").disabled = true;
   $("#redoBtn").disabled = true;
-  $("#topSkinsBadge").textContent = "0";
   updateAutoKeyUi();
   updateEditorTools();
   drawEmptyPreview();
@@ -795,6 +839,171 @@ function selectedMesh() {
   return currentSummary?.meshes.find(mesh => mesh.id === selectedMeshId) ?? null;
 }
 
+function clearMeshEditTransient(clearDeformDraft = false) {
+  meshEditState.createFromIndex = null;
+  meshEditState.hoverVertex = null;
+  meshEditState.hoverHullEdge = null;
+  meshEditState.hoverUserEdge = null;
+  meshEditState.draftMoves = null;
+  meshEditState.boxSelect = null;
+  if (clearDeformDraft) {
+    meshEditState.draftDeformMeshId = "";
+    meshEditState.draftDeformAnim = "";
+    meshEditState.draftDeformVerts = null;
+  }
+}
+
+function findDeformTimelineForMesh(mesh, animation) {
+  if (!mesh || !animation || !currentSummary?.timelines) return null;
+  return currentSummary.timelines.find(tl => {
+    if (tl.animation !== animation || !Array.isArray(tl.path)) return false;
+    // Spine 3.8: ["deform", skin, slot, attachment]
+    if (tl.path[0] === "deform" && tl.path[1] === mesh.skin && tl.path[2] === mesh.slot && tl.path[3] === mesh.name) {
+      return true;
+    }
+    // Spine 4.1 / 4.3: ["attachments", skin, slot, attachment, "deform"]
+    if (tl.path[0] === "attachments" && tl.path[1] === mesh.skin && tl.path[2] === mesh.slot && tl.path[3] === mesh.name && tl.path[4] === "deform") {
+      return true;
+    }
+    return false;
+  }) ?? null;
+}
+
+function evalDeformDeltasAtTime(timeline, vertCount, time) {
+  const out = new Float64Array(vertCount * 2);
+  if (!timeline || !Array.isArray(timeline.frames) || !timeline.frames.length) return out;
+  const readFrameFull = fr => {
+    const arr = new Float64Array(vertCount * 2);
+    if (!fr || !Array.isArray(fr.vertices)) return arr;
+    const off = Math.max(0, Number(fr.offset) || 0);
+    for (let i = 0; i < fr.vertices.length && off + i < arr.length; i += 1) {
+      arr[off + i] = Number(fr.vertices[i]) || 0;
+    }
+    return arr;
+  };
+  const frames = timeline.frames;
+  if (time <= (Number(frames[0]?.time) || 0) + 1e-5) return readFrameFull(frames[0]);
+  const last = frames[frames.length - 1];
+  if (time >= (Number(last?.time) || 0) - 1e-5) return readFrameFull(last);
+  for (let i = 0; i + 1 < frames.length; i += 1) {
+    const t0 = Number(frames[i]?.time) || 0;
+    const t1 = Number(frames[i + 1]?.time) || 0;
+    if (time < t0 || time > t1) continue;
+    const a = readFrameFull(frames[i]);
+    if (frames[i]?.curve === "stepped" || t1 <= t0 + 1e-6) return a;
+    const b = readFrameFull(frames[i + 1]);
+    const alpha = Math.max(0, Math.min(1, (time - t0) / (t1 - t0)));
+    for (let k = 0; k < out.length; k += 1) {
+      out[k] = a[k] + (b[k] - a[k]) * alpha;
+    }
+    return out;
+  }
+  return readFrameFull(last);
+}
+
+function computeMeshLocalVertices(mesh) {
+  if (!mesh || !Array.isArray(mesh.vertices)) return [];
+  const activeAnim = elements.workspaceAnimation?.value || "";
+  let base;
+  if (
+    poseMode === "animate"
+    && meshEditState.draftDeformVerts
+    && meshEditState.draftDeformMeshId === mesh.id
+    && meshEditState.draftDeformAnim === activeAnim
+    && meshEditState.draftDeformVerts.length === mesh.vertices.length
+  ) {
+    base = meshEditState.draftDeformVerts.map(v => [v[0], v[1]]);
+  } else if (poseMode === "animate" && activeAnim) {
+    const tl = findDeformTimelineForMesh(mesh, activeAnim);
+    if (tl) {
+      const deltas = evalDeformDeltasAtTime(tl, mesh.vertices.length, timelineCurrentTime);
+      base = mesh.vertices.map((v, i) => [v[0] + deltas[i * 2], v[1] + deltas[i * 2 + 1]]);
+    } else {
+      base = mesh.vertices.map(v => [v[0], v[1]]);
+    }
+  } else {
+    base = mesh.vertices.map(v => [v[0], v[1]]);
+  }
+  if (meshEditState.draftMoves && meshEditState.draftMoves.size > 0) {
+    for (const [idx, pt] of meshEditState.draftMoves.entries()) {
+      if (idx >= 0 && idx < base.length) {
+        base[idx] = [pt.x, pt.y];
+      }
+    }
+  }
+  if (draftMeshVertex?.meshId === mesh.id && draftMeshVertex.index >= 0 && draftMeshVertex.index < base.length) {
+    base[draftMeshVertex.index] = [draftMeshVertex.x, draftMeshVertex.y];
+  }
+  return base;
+}
+
+function isHullEdgePair(a, b, hull) {
+  if (hull < 3 || a >= hull || b >= hull) return false;
+  return ((a + 1) % hull === b) || ((b + 1) % hull === a);
+}
+
+function syncEditMeshUi() {
+  const att = selectedAttachmentTarget();
+  const mesh = att?.meshInfo ?? null;
+  const inMeshMode = Boolean(activeTool === "mesh" && mesh?.editable);
+  const bar = $("#viewportEditMeshBar");
+  if (bar) {
+    bar.classList.toggle("hidden", !inMeshMode);
+    if (inMeshMode) {
+      const titleEl = $("#viewportEditMeshTitle");
+      if (titleEl) titleEl.textContent = `Edit Mesh: ${mesh.name}`;
+      const statsEl = $("#viewportEditMeshStats");
+      if (statsEl) {
+        const triCount = Math.floor((mesh.triangles?.length || 0) / 3);
+        const edgeCount = mesh.edges?.length || 0;
+        statsEl.textContent = `V:${mesh.vertex_count} · Hull:${mesh.hull ?? mesh.vertex_count} · Tri:${triCount} · Edges:${edgeCount}`;
+      }
+    }
+  }
+  for (const btn of document.querySelectorAll("[data-mesh-subtool]")) {
+    btn.classList.toggle("active", btn.dataset.meshSubtool === meshEditState.subtool);
+    btn.disabled = !Boolean(currentSummary?.editable && mesh?.editable);
+  }
+  const effectiveDeformed = poseMode === "animate" ? true : meshEditState.deformed;
+  for (const chk of [$("#viewportMeshDeformed"), $("#meshDeformedCheck")]) {
+    if (!chk) continue;
+    chk.checked = effectiveDeformed;
+    chk.disabled = !Boolean(currentSummary?.editable && mesh?.editable) || poseMode === "animate";
+  }
+  const showKeyDeform = Boolean(currentSummary?.editable && poseMode === "animate" && mesh?.editable);
+  for (const kbtn of [$("#viewportKeyDeformBtn"), $("#meshKeyDeformBtn")]) {
+    if (!kbtn) continue;
+    kbtn.classList.toggle("hidden", !showKeyDeform);
+    kbtn.disabled = !showKeyDeform;
+  }
+  const genBtn = $("#meshGenerateBtn");
+  if (genBtn) genBtn.disabled = !Boolean(currentSummary?.editable && mesh?.editable);
+  const resetQuadBtn = $("#meshResetQuadBtn");
+  if (resetQuadBtn) resetQuadBtn.disabled = !Boolean(currentSummary?.editable && mesh?.editable);
+  const linkedBtn = $("#meshNewLinkedBtn");
+  if (linkedBtn) linkedBtn.disabled = !Boolean(currentSummary?.editable && att && (att.kind === "mesh" || att.kind === "linkedmesh"));
+}
+
+function setMeshSubtool(mode) {
+  if (!["modify", "create", "delete"].includes(mode)) return;
+  meshEditState.subtool = mode;
+  meshEditState.createFromIndex = null;
+  meshEditState.hoverVertex = null;
+  meshEditState.hoverHullEdge = null;
+  meshEditState.hoverUserEdge = null;
+  syncEditMeshUi();
+  if (activeTool === "mesh") {
+    drawFrame(lastBatches);
+  }
+}
+
+function cycleMeshSubtool() {
+  const order = ["modify", "create", "delete"];
+  const next = order[(order.indexOf(meshEditState.subtool) + 1) % order.length];
+  setMeshSubtool(next);
+  setMessage(`Edit Mesh tool: ${next[0].toUpperCase()}${next.slice(1)}`);
+}
+
 function updateMeshEditor() {
   const attTarget = typeof editorSelection === "object" && editorSelection?.type === "attachment"
     ? selectedAttachmentTarget()
@@ -807,14 +1016,23 @@ function updateMeshEditor() {
   $("#applyMeshEdit").disabled = !editable;
   $("#meshComponent").max = mesh ? Math.max(mesh.vertex_count * 2 - 1, 0) : 0;
   if (!allowedBySelection) {
-    $("#meshHint").textContent = "Mesh operations (create/delete/edit) apply only to the selected attachment.";
+    $("#meshHint").textContent = "Select an attachment to create or edit a mesh.";
   } else if (!mesh) {
-    $("#meshHint").textContent = "This attachment is not a mesh yet. Click 'Auto Mesh' above to generate a mesh.";
+    $("#meshHint").textContent = "This attachment is a Region. Click Trace to generate a mesh.";
+  } else if (mesh.is_linked) {
+    $("#meshHint").textContent = `Linked Mesh → parent "${mesh.parent_mesh || "?"}" (shares topology & UVs).`;
   } else if (!mesh.editable) {
-    $("#meshHint").textContent = "Weighted meshes are read-only; only unweighted meshes allow editing X/Y components.";
+    $("#meshHint").textContent = "Weighted meshes have bone weights and are read-only for topology edits.";
   } else {
-    $("#meshHint").textContent = "Edit a scalar component in the vertices array (interleaved X/Y).";
+    const selCount = meshEditState.selectedVertices.size;
+    const modeNote = poseMode === "animate"
+      ? "Animate Mode: drag vertices & click Key Deform."
+      : (meshEditState.deformed ? "Deformed ON: moving vertices keeps UVs fixed." : "Cutout mode: moving vertices updates UVs.");
+    $("#meshHint").textContent = selCount > 0
+      ? `${selCount} vertex${selCount === 1 ? "" : "es"} selected · ${modeNote}`
+      : `${modeNote} Right-click viewport to cycle Modify / Create / Delete.`;
   }
+  syncEditMeshUi();
 }
 
 function selectedTimeline() {
@@ -1208,10 +1426,10 @@ function updateInspectorPanel() {
     if (vertBtn) {
       vertBtn.disabled = !canVertTool;
       vertBtn.classList.toggle("active", activeTool === "mesh");
-      vertBtn.textContent = activeTool === "mesh" ? "Moving Vertices" : "Move Vertices";
+      vertBtn.textContent = activeTool === "mesh" ? "Exit Edit Mesh" : "Edit Mesh Mode";
     }
     $("#autoMeshBtn").disabled = !canOpenEditMesh;
-    $("#deleteMeshBtn").disabled = !Boolean(canEdit && isMeshKind);
+    $("#deleteMeshBtn").disabled = !Boolean(canEdit && isMeshKind && att.kind !== "linkedmesh");
     updateMeshEditor();
     return;
   }
@@ -2315,9 +2533,6 @@ function updatePoseModeUi() {
     btn.classList.toggle("animate-mode", isAnimate);
     btn.setAttribute("aria-pressed", String(isAnimate));
   }
-  $("#dockedTimelinePanel")?.classList.toggle("mode-hidden", !isAnimate);
-  $("#bottomResizer")?.classList.toggle("mode-hidden", !isAnimate);
-  $("#toggleTimelineBtn")?.classList.toggle("mode-hidden", !isAnimate);
   $("#workspaceToolsPanel")?.classList.toggle("mode-hidden", isAnimate);
   const showInspector = Boolean(
     currentSummary && (editorSelection?.type === "attachment" || editorSelection?.type === "bone"),
@@ -2334,6 +2549,7 @@ async function setPoseMode(mode, refreshPose = true) {
   poseMode = mode;
   dirtyBoneProps.clear();
   treeState.pendingDrawOrder = null;
+  clearMeshEditTransient(true);
   if (mode !== "animate" && previewing) {
     stopPreview();
   }
@@ -2341,10 +2557,10 @@ async function setPoseMode(mode, refreshPose = true) {
     activeTool = "select";
   }
   if (mode === "animate" && prev !== "animate") {
-    $("#dockedTimelinePanel")?.classList.remove("collapsed");
-    $("#bottomResizer")?.classList.remove("collapsed");
+    setDockTabFn("timeline");
   }
   updatePoseModeUi();
+  syncEditMeshUi();
   if (mode === "animate" && elements.workspaceAnimation?.value) {
     renderWorkspaceTimeline(elements.workspaceAnimation.value);
   }
@@ -2471,8 +2687,7 @@ async function saveMultipleBoneKeyframeProps(entries, { auto = false } = {}) {
   }
   if (poseMode !== "animate") {
     poseMode = "animate";
-    $("#dockedTimelinePanel")?.classList.remove("collapsed");
-    $("#bottomResizer")?.classList.remove("collapsed");
+    setDockTabFn("timeline");
     updatePoseModeUi();
     resizeWorkspaceCanvas();
   }
@@ -2690,8 +2905,7 @@ function syncSummaryBones(bones) {
 async function seekTimeline(time, _ignoredDuration = null) {
   if (poseMode !== "animate") {
     poseMode = "animate";
-    $("#dockedTimelinePanel")?.classList.remove("collapsed");
-    $("#bottomResizer")?.classList.remove("collapsed");
+    setDockTabFn("timeline");
     updatePoseModeUi();
     resizeWorkspaceCanvas();
   }
@@ -3052,6 +3266,8 @@ function selectAttachment(att) {
   const nextKey = `${att.slot}:${att.name}`;
   if (editorSelection?.type !== "attachment" || editorSelection.key !== nextKey) {
     attEditMeshExpanded = false;
+    meshEditState.selectedVertices.clear();
+    clearMeshEditTransient(true);
   }
   const isMeshKind = att.kind === "mesh" || att.kind === "linkedmesh";
   editorSelection = {
@@ -4842,7 +5058,11 @@ function setActiveTool(tool) {
   }
   activeTool = tool;
   hoveredScaleHandle = null;
+  if (tool !== "mesh") {
+    clearMeshEditTransient(false);
+  }
   updateEditorTools();
+  syncEditMeshUi();
   drawFrame(lastBatches);
 }
 
@@ -5241,7 +5461,6 @@ function renderSummary(summary) {
   renderWorkspaceTree(summary);
   $("#undoBtn").disabled = !summary.can_undo;
   $("#redoBtn").disabled = !summary.can_redo;
-  $("#topSkinsBadge").textContent = summary.skins?.length ?? 0;
   updateEditorTools();
   refreshGraphViewFn(false);
 }
@@ -5978,6 +6197,71 @@ function drawSingleBone(context, item, project, uiScale, selected, isPrimary) {
   }
 }
 
+function projectPointToSegment2D(p, a, b) {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const lenSq = dx * dx + dy * dy;
+  if (lenSq < 1e-8) return { t: 0, x: a.x, y: a.y, dist: Math.hypot(p.x - a.x, p.y - a.y) };
+  const t = Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / lenSq));
+  const x = a.x + t * dx;
+  const y = a.y + t * dy;
+  return { t, x, y, dist: Math.hypot(p.x - x, p.y - y) };
+}
+
+function hitTestMeshElements(screen, mesh) {
+  if (!mesh?.editable) return { vertex: null, hullEdge: null, userEdge: null };
+  const pts = viewportMeshVertices.filter(item => item.mesh.id === mesh.id);
+  const byIdx = new Map(pts.map(p => [p.index, p]));
+
+  let bestVert = null;
+  let bestVertDist = 11;
+  for (const item of pts) {
+    const d = Math.hypot(item.screen.x - screen.x, item.screen.y - screen.y);
+    if (d < bestVertDist) {
+      bestVertDist = d;
+      bestVert = item;
+    }
+  }
+
+  let bestHullEdge = null;
+  let bestHullDist = 9;
+  const hullCount = Math.min(mesh.hull ?? pts.length, pts.length);
+  if (hullCount >= 3) {
+    for (let i = 0; i < hullCount; i += 1) {
+      const a = byIdx.get(i);
+      const b = byIdx.get((i + 1) % hullCount);
+      if (!a || !b) continue;
+      const proj = projectPointToSegment2D(screen, a.screen, b.screen);
+      if (proj.t > 0.06 && proj.t < 0.94 && proj.dist < bestHullDist) {
+        bestHullDist = proj.dist;
+        bestHullEdge = {
+          edgeIndex: i,
+          screen: { x: proj.x, y: proj.y },
+          local: {
+            x: a.local.x + (b.local.x - a.local.x) * proj.t,
+            y: a.local.y + (b.local.y - a.local.y) * proj.t,
+          },
+        };
+      }
+    }
+  }
+
+  let bestUserEdge = null;
+  let bestUserDist = 8;
+  for (const pair of mesh.edges ?? []) {
+    const a = byIdx.get(pair[0]);
+    const b = byIdx.get(pair[1]);
+    if (!a || !b) continue;
+    const proj = projectPointToSegment2D(screen, a.screen, b.screen);
+    if (proj.t > 0.05 && proj.t < 0.95 && proj.dist < bestUserDist) {
+      bestUserDist = proj.dist;
+      bestUserEdge = [pair[0], pair[1]];
+    }
+  }
+
+  return { vertex: bestVert, hullEdge: bestHullEdge, userEdge: bestUserEdge };
+}
+
 function drawMeshOverlay(context, selAtt, project, uiScale, batches = lastBatches) {
   const mesh = selAtt.meshInfo;
   const detail = findAttachmentDetail(selAtt.skin, selAtt.slot, selAtt.name);
@@ -5985,30 +6269,32 @@ function drawMeshOverlay(context, selAtt, project, uiScale, batches = lastBatche
     b => b.is_mesh && attachmentMatchesBatch(b, selAtt.slot, selAtt.name, selAtt.skin, detail),
   );
   const batchMatchesMesh = Boolean(batch && (!mesh || !mesh.vertex_count || batch.vertices.length === mesh.vertex_count));
-  if (batchMatchesMesh && batch.indices.length >= 3) {
-    const projected = batch.vertices.map(v => project({ x: v.x, y: v.y }));
-    const seenEdges = new Set();
-    context.beginPath();
-    for (let i = 0; i + 2 < batch.indices.length; i += 3) {
-      const i0 = batch.indices[i];
-      const i1 = batch.indices[i + 1];
-      const i2 = batch.indices[i + 2];
-      for (const [a, b] of [[i0, i1], [i1, i2], [i2, i0]]) {
-        if (!projected[a] || !projected[b]) continue;
-        const key = a < b ? `${a}:${b}` : `${b}:${a}`;
-        if (seenEdges.has(key)) continue;
-        seenEdges.add(key);
-        context.moveTo(projected[a].x, projected[a].y);
-        context.lineTo(projected[b].x, projected[b].y);
-      }
-    }
-    context.strokeStyle = "rgba(74, 226, 245, 0.78)";
-    context.lineWidth = 1.15 * uiScale;
-    context.stroke();
 
-    if (previewing || !mesh?.editable) {
+  // Fallback read-only overlay for weighted/linked meshes or during playback
+  if (previewing || !mesh?.editable) {
+    if (batchMatchesMesh && batch.indices.length >= 3) {
+      const projected = batch.vertices.map(v => project({ x: v.x, y: v.y }));
+      const seenEdges = new Set();
+      context.beginPath();
+      for (let i = 0; i + 2 < batch.indices.length; i += 3) {
+        const i0 = batch.indices[i];
+        const i1 = batch.indices[i + 1];
+        const i2 = batch.indices[i + 2];
+        for (const [a, b] of [[i0, i1], [i1, i2], [i2, i0]]) {
+          if (!projected[a] || !projected[b]) continue;
+          const key = a < b ? `${a}:${b}` : `${b}:${a}`;
+          if (seenEdges.has(key)) continue;
+          seenEdges.add(key);
+          context.moveTo(projected[a].x, projected[a].y);
+          context.lineTo(projected[b].x, projected[b].y);
+        }
+      }
+      context.strokeStyle = mesh?.is_linked ? "rgba(180, 145, 255, 0.85)" : "rgba(74, 226, 245, 0.78)";
+      context.lineWidth = 1.15 * uiScale;
+      context.stroke();
+
       for (const screen of projected) {
-        context.fillStyle = "#54e9ff";
+        context.fillStyle = mesh?.is_linked ? "#c6a4ff" : "#54e9ff";
         context.strokeStyle = "#121620";
         context.lineWidth = 1.2 * uiScale;
         context.beginPath();
@@ -6017,29 +6303,185 @@ function drawMeshOverlay(context, selAtt, project, uiScale, batches = lastBatche
         context.stroke();
       }
     }
+    return;
   }
 
-  if (!previewing && mesh?.editable && (!batchMatchesMesh || batch.vertices.length === mesh.vertices.length)) {
-    const transform = getMeshWorldTransform(mesh);
-    const useLiveBatch = batchMatchesMesh && batch.vertices.length === mesh.vertices.length;
-    mesh.vertices.forEach((vertex, index) => {
-      const isDraggingVert = draftMeshVertex?.meshId === mesh.id && draftMeshVertex.index === index;
-      const local = isDraggingVert
-        ? draftMeshVertex
-        : { x: vertex[0], y: vertex[1] };
-      const world = (!isDraggingVert && useLiveBatch)
-        ? { x: batch.vertices[index].x, y: batch.vertices[index].y }
-        : transformLocalPoint(transform, local.x, local.y);
-      const screen = project(world);
-      viewportMeshVertices.push({ mesh, index, local: { ...local }, world, screen });
-      context.fillStyle = isDraggingVert ? "#ffcf5b" : "#ff8fc8";
-      context.strokeStyle = "#231822";
+  // Editable unweighted mesh: compute live vertices & draw authentic Spine color-coded topology!
+  const transform = getMeshWorldTransform(mesh);
+  const localVerts = computeMeshLocalVertices(mesh);
+  const hasDraftOverride = Boolean(
+    (meshEditState.draftMoves && meshEditState.draftMoves.size > 0)
+    || draftMeshVertex?.meshId === mesh.id
+    || (poseMode === "animate" && meshEditState.draftDeformMeshId === mesh.id && meshEditState.draftDeformVerts),
+  );
+  const useLiveBatch = batchMatchesMesh && !hasDraftOverride && batch.vertices.length === localVerts.length;
+
+  const projected = localVerts.map((v, index) => {
+    const world = useLiveBatch
+      ? { x: batch.vertices[index].x, y: batch.vertices[index].y }
+      : transformLocalPoint(transform, v[0], v[1]);
+    const screen = project(world);
+    viewportMeshVertices.push({ mesh, index, local: { x: v[0], y: v[1] }, world, screen });
+    return screen;
+  });
+
+  const hullCount = Math.min(mesh.hull ?? localVerts.length, localVerts.length);
+  const userEdgeKeys = new Set();
+  for (const pair of mesh.edges ?? []) {
+    const a = Math.min(pair[0], pair[1]);
+    const b = Math.max(pair[0], pair[1]);
+    userEdgeKeys.add(`${a}:${b}`);
+  }
+
+  // 1. Auto-triangulated internal edges (Cyan / Blue)
+  const tris = (mesh.triangles && mesh.triangles.length >= 3)
+    ? mesh.triangles
+    : (batchMatchesMesh ? batch.indices : []);
+  if (tris.length >= 3) {
+    const seenAuto = new Set();
+    context.beginPath();
+    for (let i = 0; i + 2 < tris.length; i += 3) {
+      const i0 = tris[i];
+      const i1 = tris[i + 1];
+      const i2 = tris[i + 2];
+      for (const [u, v] of [[i0, i1], [i1, i2], [i2, i0]]) {
+        if (!projected[u] || !projected[v]) continue;
+        if (isHullEdgePair(u, v, hullCount)) continue;
+        const a = Math.min(u, v);
+        const b = Math.max(u, v);
+        const key = `${a}:${b}`;
+        if (userEdgeKeys.has(key) || seenAuto.has(key)) continue;
+        seenAuto.add(key);
+        context.moveTo(projected[a].x, projected[a].y);
+        context.lineTo(projected[b].x, projected[b].y);
+      }
+    }
+    context.strokeStyle = "rgba(68, 206, 255, 0.72)";
+    context.lineWidth = 1.15 * uiScale;
+    context.stroke();
+  }
+
+  // 2. Manual constrained internal edges (Spine Orange)
+  for (const pair of mesh.edges ?? []) {
+    const a = projected[pair[0]];
+    const b = projected[pair[1]];
+    if (!a || !b) continue;
+    const isDelHover = activeTool === "mesh"
+      && meshEditState.subtool === "delete"
+      && meshEditState.hoverUserEdge
+      && Math.min(meshEditState.hoverUserEdge[0], meshEditState.hoverUserEdge[1]) === Math.min(pair[0], pair[1])
+      && Math.max(meshEditState.hoverUserEdge[0], meshEditState.hoverUserEdge[1]) === Math.max(pair[0], pair[1]);
+    context.beginPath();
+    context.moveTo(a.x, a.y);
+    context.lineTo(b.x, b.y);
+    context.strokeStyle = isDelHover ? "#ff4f5e" : "#ff9929";
+    context.lineWidth = (isDelHover ? 2.8 : 1.9) * uiScale;
+    context.stroke();
+  }
+
+  // 3. Outer Hull perimeter (Spine Green)
+  if (hullCount >= 3) {
+    for (let i = 0; i < hullCount; i += 1) {
+      const a = projected[i];
+      const b = projected[(i + 1) % hullCount];
+      if (!a || !b) continue;
+      const isCreateHover = activeTool === "mesh"
+        && meshEditState.subtool === "create"
+        && meshEditState.hoverHullEdge?.edgeIndex === i;
+      context.beginPath();
+      context.moveTo(a.x, a.y);
+      context.lineTo(b.x, b.y);
+      context.strokeStyle = isCreateHover ? "#e0ff66" : "#4ee86c";
+      context.lineWidth = (isCreateHover ? 2.8 : 2.0) * uiScale;
+      context.stroke();
+    }
+    if (activeTool === "mesh" && meshEditState.subtool === "create" && meshEditState.hoverHullEdge) {
+      const sp = meshEditState.hoverHullEdge.screen;
+      context.fillStyle = "#e0ff66";
+      context.strokeStyle = "#142214";
       context.lineWidth = 1.5 * uiScale;
       context.beginPath();
-      context.arc(screen.x, screen.y, 4.8 * uiScale, 0, Math.PI * 2);
+      context.arc(sp.x, sp.y, 4.8 * uiScale, 0, Math.PI * 2);
       context.fill();
       context.stroke();
-    });
+    }
+  }
+
+  // 4. Create-mode orange edge preview line
+  const createOriginIdx = dragState?.kind === "mesh-create-edge"
+    ? dragState.fromIndex
+    : (activeTool === "mesh" && meshEditState.subtool === "create" ? meshEditState.createFromIndex : null);
+  if (createOriginIdx !== null && projected[createOriginIdx]) {
+    const startPt = projected[createOriginIdx];
+    const targetPt = (meshEditState.hoverVertex !== null && projected[meshEditState.hoverVertex])
+      ? projected[meshEditState.hoverVertex]
+      : meshEditState.cursorScreen;
+    if (targetPt) {
+      context.save();
+      context.setLineDash([5 * uiScale, 4 * uiScale]);
+      context.strokeStyle = "#ffaa33";
+      context.lineWidth = 1.8 * uiScale;
+      context.beginPath();
+      context.moveTo(startPt.x, startPt.y);
+      context.lineTo(targetPt.x, targetPt.y);
+      context.stroke();
+      context.restore();
+    }
+  }
+
+  // 5. Vertices (Hull = Green, Internal = Cyan, Selected = Gold + White ring)
+  for (let index = 0; index < projected.length; index += 1) {
+    const screen = projected[index];
+    const isHull = index < hullCount;
+    const isSelected = meshEditState.selectedVertices.has(index);
+    const isDraggingVert = Boolean(
+      meshEditState.draftMoves?.has(index)
+      || (draftMeshVertex?.meshId === mesh.id && draftMeshVertex.index === index),
+    );
+    const isHover = activeTool === "mesh" && meshEditState.hoverVertex === index;
+    const isCreateOrigin = createOriginIdx === index;
+
+    if (isSelected || isCreateOrigin || (isHover && activeTool === "mesh")) {
+      context.fillStyle = (isHover && meshEditState.subtool === "delete")
+        ? "rgba(255, 79, 94, 0.34)"
+        : (isCreateOrigin || (isHover && meshEditState.subtool === "create"))
+          ? "rgba(255, 165, 56, 0.34)"
+          : "rgba(255, 214, 92, 0.28)";
+      context.beginPath();
+      context.arc(screen.x, screen.y, 8.2 * uiScale, 0, Math.PI * 2);
+      context.fill();
+    }
+
+    let fill = isHull ? "#5ef078" : "#62d2ff";
+    if (isSelected || isDraggingVert) fill = "#ffd24d";
+    if (isCreateOrigin) fill = "#ff9929";
+    if (isHover && activeTool === "mesh" && meshEditState.subtool === "delete") fill = "#ff4f5e";
+
+    const radius = (isSelected || isDraggingVert || isCreateOrigin ? 5.2 : isHover ? 4.8 : 4.2) * uiScale;
+    context.fillStyle = fill;
+    context.strokeStyle = isSelected ? "#ffffff" : "#151a22";
+    context.lineWidth = (isSelected ? 1.8 : 1.4) * uiScale;
+    context.beginPath();
+    context.arc(screen.x, screen.y, radius, 0, Math.PI * 2);
+    context.fill();
+    context.stroke();
+  }
+
+  // 6. Box selection marquee in Modify mode
+  if (meshEditState.boxSelect) {
+    const b = meshEditState.boxSelect;
+    const bx = Math.min(b.startScreen.x, b.curScreen.x);
+    const by = Math.min(b.startScreen.y, b.curScreen.y);
+    const bw = Math.abs(b.curScreen.x - b.startScreen.x);
+    const bh = Math.abs(b.curScreen.y - b.startScreen.y);
+    context.save();
+    context.fillStyle = "rgba(94, 240, 120, 0.14)";
+    context.strokeStyle = "rgba(110, 245, 138, 0.88)";
+    context.lineWidth = 1.2 * uiScale;
+    context.setLineDash([4 * uiScale, 3 * uiScale]);
+    context.fillRect(bx, by, bw, bh);
+    context.strokeRect(bx, by, bw, bh);
+    context.restore();
   }
 }
 
@@ -6604,6 +7046,8 @@ function startCanvasDrag(event) {
     event.preventDefault();
     dragState = {
       kind: "pan",
+      startClientX: event.clientX,
+      startClientY: event.clientY,
       lastClientX: event.clientX,
       lastClientY: event.clientY,
     };
@@ -6628,12 +7072,131 @@ function startCanvasDrag(event) {
     return;
   }
   const selMeshAtt = selectedMeshOverlayInfo();
-  if (selMeshAtt?.meshInfo?.editable && (activeTool === "mesh" || activeTool === "select")) {
+  if (selMeshAtt?.meshInfo?.editable && activeTool === "mesh") {
+    const mesh = selMeshAtt.meshInfo;
+    const transform = getMeshWorldTransform(mesh);
+    const hit = hitTestMeshElements(screen, mesh);
+    const additive = event.ctrlKey || event.metaKey || event.shiftKey;
+
+    if (meshEditState.subtool === "delete") {
+      if (hit.vertex) {
+        invokeEditMeshTopology(mesh, "delete_vertices", { indices: [hit.vertex.index] }, `Deleted vertex ${hit.vertex.index + 1}.`);
+        return;
+      }
+      if (hit.userEdge) {
+        invokeEditMeshTopology(mesh, "delete_edge", { v0: hit.userEdge[0], v1: hit.userEdge[1] }, "Deleted manual orange edge.");
+        return;
+      }
+      return;
+    }
+
+    if (meshEditState.subtool === "create") {
+      if (hit.vertex) {
+        if (meshEditState.createFromIndex !== null && meshEditState.createFromIndex !== hit.vertex.index) {
+          const fromIdx = meshEditState.createFromIndex;
+          meshEditState.createFromIndex = null;
+          invokeEditMeshTopology(mesh, "create_edge", { v0: fromIdx, v1: hit.vertex.index }, `Created manual edge (${fromIdx + 1} → ${hit.vertex.index + 1}).`);
+          return;
+        }
+        dragState = {
+          kind: "mesh-create-edge",
+          mesh,
+          transform,
+          fromIndex: hit.vertex.index,
+          startScreen: screen,
+          curScreen: screen,
+          camera,
+        };
+        meshEditState.cursorScreen = screen;
+        elements.workspaceCanvas.setPointerCapture(event.pointerId);
+        drawFrame(lastBatches);
+        return;
+      }
+      if (hit.hullEdge) {
+        meshEditState.createFromIndex = null;
+        invokeEditMeshTopology(
+          mesh,
+          "create_vertex",
+          { x: hit.hullEdge.local.x, y: hit.hullEdge.local.y, hullEdgeIndex: hit.hullEdge.edgeIndex },
+          "Inserted vertex on mesh hull.",
+        );
+        return;
+      }
+      const local = inverseTransformPoint(transform, world.x, world.y);
+      if (local) {
+        const connectFrom = meshEditState.createFromIndex;
+        meshEditState.createFromIndex = null;
+        invokeEditMeshTopology(
+          mesh,
+          "create_vertex",
+          { x: local.x, y: local.y, connectFrom },
+          connectFrom !== null ? "Created internal vertex with orange edge." : "Created internal vertex.",
+        );
+      }
+      return;
+    }
+
+    // Modify subtool
+    if (hit.vertex) {
+      if (additive) {
+        if (meshEditState.selectedVertices.has(hit.vertex.index)) {
+          meshEditState.selectedVertices.delete(hit.vertex.index);
+        } else {
+          meshEditState.selectedVertices.add(hit.vertex.index);
+        }
+      } else if (!meshEditState.selectedVertices.has(hit.vertex.index)) {
+        meshEditState.selectedVertices.clear();
+        meshEditState.selectedVertices.add(hit.vertex.index);
+      }
+      const indicesToDrag = meshEditState.selectedVertices.size > 0
+        ? [...meshEditState.selectedVertices]
+        : [hit.vertex.index];
+      const baseLocal = computeMeshLocalVertices(mesh);
+      const startLocal = inverseTransformPoint(transform, world.x, world.y) ?? hit.vertex.local;
+      const origPositions = new Map();
+      for (const idx of indicesToDrag) {
+        if (idx >= 0 && idx < baseLocal.length) {
+          origPositions.set(idx, { x: baseLocal[idx][0], y: baseLocal[idx][1] });
+        }
+      }
+      meshEditState.draftMoves = new Map(origPositions);
+      dragState = {
+        kind: "mesh-modify",
+        mesh,
+        transform,
+        startLocal,
+        origPositions,
+        moved: false,
+        camera,
+      };
+      updateMeshEditor();
+      elements.workspaceCanvas.setPointerCapture(event.pointerId);
+      drawFrame(lastBatches);
+      return;
+    }
+
+    // Empty drag in Modify mode -> box-select vertices
+    meshEditState.boxSelect = { startScreen: screen, curScreen: screen };
+    dragState = {
+      kind: "mesh-box",
+      mesh,
+      startScreen: screen,
+      additive,
+      camera,
+    };
+    elements.workspaceCanvas.setPointerCapture(event.pointerId);
+    drawFrame(lastBatches);
+    return;
+  }
+
+  if (selMeshAtt?.meshInfo?.editable && activeTool === "select") {
     const vertex = viewportMeshVertices
       .map(item => ({ ...item, distance: Math.hypot(item.screen.x - screen.x, item.screen.y - screen.y) }))
       .filter(item => item.mesh.id === selMeshAtt.meshInfo.id && item.distance <= 10)
       .sort((left, right) => left.distance - right.distance)[0];
     if (vertex) {
+      meshEditState.selectedVertices.clear();
+      meshEditState.selectedVertices.add(vertex.index);
       draftMeshVertex = { meshId: selMeshAtt.meshInfo.id, index: vertex.index, ...vertex.local };
       dragState = {
         kind: "mesh",
@@ -6843,6 +7406,32 @@ function startCanvasDrag(event) {
 
 function moveCanvasDrag(event) {
   if (!dragState) {
+    if (!previewing && activeTool === "mesh" && currentSummary && viewportTransform) {
+      const selMeshAtt = selectedMeshOverlayInfo();
+      if (selMeshAtt?.meshInfo?.editable) {
+        const screen = getCanvasPoint(event);
+        const hit = hitTestMeshElements(screen, selMeshAtt.meshInfo);
+        const nextVert = hit.vertex ? hit.vertex.index : null;
+        const nextHull = meshEditState.subtool === "create" && !hit.vertex ? hit.hullEdge : null;
+        const nextUser = meshEditState.subtool === "delete" && !hit.vertex ? hit.userEdge : null;
+        const changed = nextVert !== meshEditState.hoverVertex
+          || nextHull?.edgeIndex !== meshEditState.hoverHullEdge?.edgeIndex
+          || (nextHull && meshEditState.hoverHullEdge && Math.hypot(nextHull.screen.x - meshEditState.hoverHullEdge.screen.x, nextHull.screen.y - meshEditState.hoverHullEdge.screen.y) > 1.5)
+          || JSON.stringify(nextUser) !== JSON.stringify(meshEditState.hoverUserEdge)
+          || (meshEditState.subtool === "create" && meshEditState.createFromIndex !== null);
+        meshEditState.hoverVertex = nextVert;
+        meshEditState.hoverHullEdge = nextHull;
+        meshEditState.hoverUserEdge = nextUser;
+        meshEditState.cursorScreen = screen;
+        elements.workspaceCanvas.style.cursor = meshEditState.subtool === "delete"
+          ? ((nextVert !== null || nextUser) ? "pointer" : "not-allowed")
+          : meshEditState.subtool === "create"
+            ? "crosshair"
+            : (nextVert !== null ? "grab" : "default");
+        if (changed) scheduleCanvasRedraw();
+        return;
+      }
+    }
     if (!previewing && activeTool === "scale" && currentSummary && viewportTransform) {
       const gizmoCtx = activeGizmoTarget();
       const nextHover = gizmoCtx ? pickScaleHandle(getCanvasPoint(event), gizmoCtx.gizmo) : null;
@@ -7006,6 +7595,27 @@ function moveCanvasDrag(event) {
   } else if (dragState.kind === "mesh") {
     const local = inverseTransformPoint(dragState.transform, world.x, world.y);
     if (local) draftMeshVertex = { meshId: dragState.mesh.id, index: dragState.index, ...local };
+  } else if (dragState.kind === "mesh-modify") {
+    const local = inverseTransformPoint(dragState.transform, world.x, world.y);
+    if (local && dragState.startLocal) {
+      const dx = local.x - dragState.startLocal.x;
+      const dy = local.y - dragState.startLocal.y;
+      if (Math.hypot(dx, dy) > 0.05) dragState.moved = true;
+      const nextMap = new Map();
+      for (const [idx, orig] of dragState.origPositions.entries()) {
+        nextMap.set(idx, { x: orig.x + dx, y: orig.y + dy });
+      }
+      meshEditState.draftMoves = nextMap;
+      elements.workspaceCanvas.style.cursor = "grabbing";
+    }
+  } else if (dragState.kind === "mesh-box") {
+    dragState.curScreen = screen;
+    meshEditState.boxSelect = { startScreen: dragState.startScreen, curScreen: screen };
+  } else if (dragState.kind === "mesh-create-edge") {
+    dragState.curScreen = screen;
+    meshEditState.cursorScreen = screen;
+    const hit = hitTestMeshElements(screen, dragState.mesh);
+    meshEditState.hoverVertex = (hit.vertex && hit.vertex.index !== dragState.fromIndex) ? hit.vertex.index : null;
   }
   scheduleCanvasRedraw();
 }
@@ -7083,6 +7693,13 @@ async function finishCanvasDrag(event) {
   if (drag.kind === "pan") {
     dragState = null;
     try { elements.workspaceCanvas.releasePointerCapture(event.pointerId); } catch (_) {}
+    const panDist = Math.hypot(
+      event.clientX - (drag.startClientX ?? event.clientX),
+      event.clientY - (drag.startClientY ?? event.clientY),
+    );
+    if (panDist < 4 && activeTool === "mesh" && selectedMeshOverlayInfo()?.meshInfo?.editable) {
+      cycleMeshSubtool();
+    }
     return;
   }
   if (drag.kind === "box-select") {
@@ -7257,27 +7874,102 @@ async function finishCanvasDrag(event) {
             : `Updated bone "${drag.bone.name}" from viewport.`,
         );
       }
+    } else if (drag.kind === "mesh-box") {
+      const endScreen = getCanvasPoint(event);
+      meshEditState.boxSelect = null;
+      const moved = Math.hypot(endScreen.x - drag.startScreen.x, endScreen.y - drag.startScreen.y);
+      if (moved < 5) {
+        if (!drag.additive) meshEditState.selectedVertices.clear();
+      } else {
+        const minX = Math.min(drag.startScreen.x, endScreen.x);
+        const maxX = Math.max(drag.startScreen.x, endScreen.x);
+        const minY = Math.min(drag.startScreen.y, endScreen.y);
+        const maxY = Math.max(drag.startScreen.y, endScreen.y);
+        if (!drag.additive) meshEditState.selectedVertices.clear();
+        for (const v of viewportMeshVertices) {
+          if (v.mesh.id === drag.mesh.id
+              && v.screen.x >= minX && v.screen.x <= maxX
+              && v.screen.y >= minY && v.screen.y <= maxY) {
+            meshEditState.selectedVertices.add(v.index);
+          }
+        }
+      }
+      updateMeshEditor();
+      drawFrame(lastBatches);
+    } else if (drag.kind === "mesh-create-edge") {
+      const endScreen = getCanvasPoint(event);
+      const moved = Math.hypot(endScreen.x - drag.startScreen.x, endScreen.y - drag.startScreen.y);
+      const hit = hitTestMeshElements(endScreen, drag.mesh);
+      meshEditState.hoverVertex = null;
+      if (hit.vertex && hit.vertex.index !== drag.fromIndex) {
+        meshEditState.createFromIndex = null;
+        await invokeEditMeshTopology(
+          drag.mesh,
+          "create_edge",
+          { v0: drag.fromIndex, v1: hit.vertex.index },
+          `Created manual edge (${drag.fromIndex + 1} → ${hit.vertex.index + 1}).`,
+        );
+      } else if (moved < 5) {
+        // Click-click chaining mode: remember source vertex for next click
+        meshEditState.createFromIndex = meshEditState.createFromIndex === drag.fromIndex ? null : drag.fromIndex;
+        drawFrame(lastBatches);
+      } else {
+        // Dragged from vertex into interior -> create vertex connected by orange edge!
+        const endWorld = canvasToWorld(endScreen);
+        const local = inverseTransformPoint(drag.transform, endWorld.x, endWorld.y);
+        meshEditState.createFromIndex = null;
+        if (local) {
+          await invokeEditMeshTopology(
+            drag.mesh,
+            "create_vertex",
+            { x: local.x, y: local.y, connectFrom: drag.fromIndex },
+            "Created vertex and manual orange edge.",
+          );
+        }
+      }
+    } else if (drag.kind === "mesh-modify") {
+      const movesMap = meshEditState.draftMoves;
+      meshEditState.draftMoves = null;
+      if (drag.moved && movesMap && movesMap.size > 0) {
+        if (poseMode === "animate") {
+          const activeAnim = elements.workspaceAnimation?.value || "";
+          const curVerts = computeMeshLocalVertices(drag.mesh);
+          for (const [idx, pt] of movesMap.entries()) {
+            if (idx >= 0 && idx < curVerts.length) curVerts[idx] = [pt.x, pt.y];
+          }
+          meshEditState.draftDeformMeshId = drag.mesh.id;
+          meshEditState.draftDeformAnim = activeAnim;
+          meshEditState.draftDeformVerts = curVerts;
+          if (autoKeyEnabled && activeAnim) {
+            await commitMeshDeformKeyframe(drag.mesh, curVerts);
+          } else {
+            updateMeshEditor();
+            drawFrame(lastBatches);
+            setMessage("Deformed mesh vertices in Animate mode. Click 'Key Deform' to save keyframe.");
+          }
+        } else {
+          const moves = [...movesMap.entries()].map(([index, pt]) => ({ index, x: pt.x, y: pt.y }));
+          await invokeEditMeshTopology(
+            drag.mesh,
+            "modify_vertices",
+            { moves, deformed: meshEditState.deformed },
+            moves.length > 1
+              ? `Moved ${moves.length} vertices of "${drag.mesh.name}".`
+              : `Moved vertex ${moves[0].index + 1} of "${drag.mesh.name}".`,
+          );
+        }
+      } else {
+        drawFrame(lastBatches);
+      }
     } else if (drag.kind === "mesh" && draftMeshVertex) {
       const vertex = draftMeshVertex;
-      const summary = await invoke("apply_mesh_vertex_transform", {
-        input: requireInput(),
-        atlas: selectedAtlas(),
-        skin: drag.mesh.skin,
-        slot: drag.mesh.slot,
-        attachment: drag.mesh.name,
-        vertexIndex: drag.index,
-        x: vertex.x,
-        y: vertex.y,
-      });
       draftMeshVertex = null;
-      renderSummary(summary);
-      await refreshWorkspacePose(summary.source);
-      const mesh = summary.meshes.find(item => item.skin === drag.mesh.skin && item.slot === drag.mesh.slot && item.name === drag.mesh.name);
-      if (mesh) {
-        selectAttachment({ slot: mesh.slot, name: mesh.name, kind: "mesh", skin: mesh.skin });
-        if (mesh.editable) setActiveTool("mesh");
-      }
-      setMessage(`Moved vertex ${drag.index + 1} of mesh "${drag.mesh.name}".`);
+      await invokeEditMeshTopology(
+        drag.mesh,
+        "modify_vertices",
+        { moves: [{ index: drag.index, x: vertex.x, y: vertex.y }], deformed: meshEditState.deformed },
+        `Moved vertex ${drag.index + 1} of mesh "${drag.mesh.name}".`,
+      );
     }
   } catch (error) {
     draftBoneTransform = null;
@@ -7303,6 +7995,7 @@ async function cancelCanvasDrag() {
   draftBoneTransform = null;
   draftBoneTransforms = null;
   draftMeshVertex = null;
+  clearMeshEditTransient(false);
   draftAttachmentTransform = null;
   hoveredScaleHandle = null;
   if (drag?.kind === "bone") {
@@ -7432,160 +8125,786 @@ for (const button of document.querySelectorAll(".tool-button[data-tool]")) {
     setActiveTool(tool !== "select" && activeTool === tool ? "select" : tool);
   });
 }
+// ── Official Spine Views Workspace Docking & Tab Moving System (spine-views) ──
+let toggleMinimizeAllViewsFn = () => {};
+
 function initDockedPanels() {
-  const leftPanel = $("#dockedLeftPanel");
-  const timelinePanel = $("#dockedTimelinePanel");
-  const leftResizer = $("#leftResizer");
-  const bottomResizer = $("#bottomResizer");
+  const LAYOUT_STORAGE_KEY = "spineToolkitViewsLayoutV1";
+  const DOCK_IDS = ["left-top", "left-bottom", "top", "bottom-left", "bottom-right", "right-top", "right-bottom"];
+  const DOCK_LABELS = {
+    "left-top": "Left (Top)",
+    "left-bottom": "Left (Bottom)",
+    "top": "Top",
+    "bottom-left": "Bottom (Left)",
+    "bottom-right": "Bottom (Right)",
+    "right-top": "Right (Top)",
+    "right-bottom": "Right (Bottom)",
+  };
 
-  const contentTree = $("#dockTreeContent");
-  const contentSkins = $("#dockSkinsContent");
-  const contentGraph = $("#dockGraphContent");
-  const collapseTimelineBtn = $("#collapseTimelineBtn");
+  const VIEWS = {
+    tree: { key: "tree", label: "Tree", icon: "🌲", el: $("#dockTreeContent"), animateOnly: false, defaultDock: "right-top" },
+    skins: { key: "skins", label: "Skins", icon: "🎨", el: $("#dockSkinsContent"), animateOnly: false, defaultDock: "right-top" },
+    timeline: { key: "timeline", label: "Timeline", icon: "⏱", el: $("#dockTimelineContent"), animateOnly: true, defaultDock: "bottom-left" },
+    graph: { key: "graph", label: "Graph", icon: "📈", el: $("#dockGraphContent"), animateOnly: false, defaultDock: "bottom-left" },
+  };
+  const VIEW_ORDER = ["tree", "skins", "timeline", "graph"];
 
-  const toggleTreeBtn = $("#toggleTreeBtn");
-  const toggleSkinsBtn = $("#toggleSkinsBtn");
-  const toggleTimelineBtn = $("#toggleTimelineBtn");
-  const toggleGraphBtn = $("#toggleGraphBtn");
+  const colLeft = $("#dockColumnLeft");
+  const colRight = $("#dockedLeftPanel");
+  const rowBottom = $("#dockRowBottom");
+  const paneTop = $("#dockPaneTop");
+  const viewportHost = $("#workspaceViewportHost");
+  const viewsPool = $("#spineViewsPool");
+  const dropPreview = $("#spineViewDropPreview");
+  const dragGhost = $("#spineViewDragGhost");
+  const tabMenu = $("#spineViewTabMenu");
+  const minimizedTray = $("#minimizedViewsTray");
+  const minAllBtn = $("#minimizeAllViewsBtn");
+  const viewsMenuBtn = $("#viewsMenuBtn");
+  const viewsMenuPopover = $("#viewsMenuPopover");
+  const viewsMenuList = $("#viewsMenuList");
 
-  const DOCK_TABS = [
-    { key: "tree", content: contentTree, toggle: toggleTreeBtn },
-    { key: "skins", content: contentSkins, toggle: toggleSkinsBtn },
-    { key: "graph", content: contentGraph, toggle: toggleGraphBtn },
-  ];
+  const dockEls = {};
+  for (const id of DOCK_IDS) {
+    dockEls[id] = {
+      pane: document.querySelector(`[data-dock-id="${id}"]`),
+      tabbar: document.querySelector(`[data-dock-tabbar="${id}"]`),
+      body: document.querySelector(`[data-dock-body="${id}"]`),
+    };
+  }
 
-  function updateDockNavState() {
-    const isLeftOpen = leftPanel && !leftPanel.classList.contains("collapsed");
-    for (const item of DOCK_TABS) {
-      const isActive = item.content && item.content.classList.contains("active");
-      if (item.toggle) {
-        item.toggle.classList.toggle("active", Boolean(isLeftOpen && isActive));
+  function defaultLayout() {
+    return {
+      docks: {
+        "left-top": [],
+        "left-bottom": [],
+        "top": [],
+        "bottom-left": ["timeline", "graph"],
+        "bottom-right": [],
+        "right-top": ["tree", "skins"],
+        "right-bottom": [],
+      },
+      active: {
+        "left-top": null,
+        "left-bottom": null,
+        "top": null,
+        "bottom-left": "timeline",
+        "bottom-right": null,
+        "right-top": "tree",
+        "right-bottom": null,
+      },
+      closed: ["graph"],
+      minimized: [],
+      allMinimized: false,
+      sizes: {
+        leftW: 290,
+        rightW: 310,
+        topH: 210,
+        bottomH: 250,
+        leftSplit: 0.5,
+        rightSplit: 0.5,
+        bottomSplit: 0.5,
+      },
+    };
+  }
+
+  function loadLayout() {
+    const def = defaultLayout();
+    try {
+      const raw = localStorage.getItem(LAYOUT_STORAGE_KEY);
+      if (!raw) return def;
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== "object" || !parsed.docks) return def;
+      const seen = new Set();
+      const docks = {};
+      for (const id of DOCK_IDS) {
+        const list = Array.isArray(parsed.docks[id]) ? parsed.docks[id] : [];
+        docks[id] = [];
+        for (const k of list) {
+          if (VIEWS[k] && !seen.has(k)) {
+            seen.add(k);
+            docks[id].push(k);
+          }
+        }
       }
-    }
-
-    const isAnimate = poseMode === "animate";
-    const isTimelineOpen = isAnimate && timelinePanel && !timelinePanel.classList.contains("collapsed");
-    if (toggleTimelineBtn) {
-      toggleTimelineBtn.classList.toggle("active", Boolean(isTimelineOpen));
+      for (const k of VIEW_ORDER) {
+        if (!seen.has(k)) docks[VIEWS[k].defaultDock].push(k);
+      }
+      const active = { ...def.active, ...(parsed.active || {}) };
+      const closed = Array.isArray(parsed.closed) ? parsed.closed.filter(k => Boolean(VIEWS[k])) : [];
+      const minimized = Array.isArray(parsed.minimized) ? parsed.minimized.filter(k => Boolean(VIEWS[k])) : [];
+      const sizes = { ...def.sizes, ...(parsed.sizes || {}) };
+      return { docks, active, closed, minimized, allMinimized: Boolean(parsed.allMinimized), sizes };
+    } catch {
+      return def;
     }
   }
 
-  function setDockTab(tab) {
-    if (!leftPanel) return;
-    const valid = DOCK_TABS.some(t => t.key === tab) ? tab : "tree";
-    for (const item of DOCK_TABS) {
-      const isMatch = item.key === valid;
-      item.content?.classList.toggle("active", isMatch);
+  let layout = loadLayout();
+
+  function saveLayout() {
+    try {
+      localStorage.setItem(LAYOUT_STORAGE_KEY, JSON.stringify(layout));
+    } catch {}
+  }
+
+  function isViewAllowedInMode(key) {
+    const v = VIEWS[key];
+    if (!v) return false;
+    if (v.animateOnly && poseMode !== "animate") return false;
+    return true;
+  }
+
+  function isViewOpen(key) {
+    if (!isViewAllowedInMode(key)) return false;
+    if (layout.allMinimized) return false;
+    return !layout.closed.includes(key) && !layout.minimized.includes(key);
+  }
+
+  function findDockOfView(key) {
+    for (const id of DOCK_IDS) {
+      if (layout.docks[id].includes(key)) return id;
     }
-    leftPanel.classList.remove("collapsed");
-    leftResizer?.classList.remove("collapsed");
-    updateDockNavState();
-    resizeWorkspaceCanvas();
-    if (valid === "graph") {
-      requestAnimationFrame(() => { refreshGraphViewFn(false); });
+    return VIEWS[key]?.defaultDock || "right-top";
+  }
+
+  function closeTabMenu() {
+    tabMenu?.classList.add("hidden");
+  }
+
+  function closeViewsMenu() {
+    viewsMenuPopover?.classList.add("hidden");
+    viewsMenuBtn?.setAttribute("aria-expanded", "false");
+  }
+
+  function openView(key) {
+    if (!VIEWS[key]) return;
+    if (VIEWS[key].animateOnly && poseMode !== "animate") {
+      setMessage(`${VIEWS[key].label} is available in Animate mode.`, true);
+      return;
+    }
+    layout.allMinimized = false;
+    layout.closed = layout.closed.filter(k => k !== key);
+    layout.minimized = layout.minimized.filter(k => k !== key);
+    const dockId = findDockOfView(key);
+    layout.active[dockId] = key;
+    applyLayout();
+  }
+
+  function closeView(key) {
+    if (!VIEWS[key]) return;
+    if (!layout.closed.includes(key)) layout.closed.push(key);
+    layout.minimized = layout.minimized.filter(k => k !== key);
+    applyLayout();
+  }
+
+  function minimizeView(key) {
+    if (!VIEWS[key]) return;
+    layout.closed = layout.closed.filter(k => k !== key);
+    if (!layout.minimized.includes(key)) layout.minimized.push(key);
+    applyLayout();
+  }
+
+  function toggleMinimizeAllViews() {
+    layout.allMinimized = !layout.allMinimized;
+    applyLayout();
+    setMessage(layout.allMinimized ? "Minimized all views (press F9 to restore)." : "Restored workspace views.");
+  }
+
+  function moveViewToDock(key, targetDockId, insertIndex = null) {
+    if (!VIEWS[key] || !DOCK_IDS.includes(targetDockId)) return;
+    for (const id of DOCK_IDS) {
+      const idx = layout.docks[id].indexOf(key);
+      if (idx >= 0) {
+        layout.docks[id].splice(idx, 1);
+        if (layout.active[id] === key) {
+          layout.active[id] = layout.docks[id].find(isViewOpen) ?? layout.docks[id][0] ?? null;
+        }
+      }
+    }
+    const targetList = layout.docks[targetDockId];
+    if (typeof insertIndex === "number" && Number.isFinite(insertIndex)) {
+      const clamped = Math.max(0, Math.min(targetList.length, insertIndex));
+      targetList.splice(clamped, 0, key);
+    } else {
+      targetList.push(key);
+    }
+    layout.allMinimized = false;
+    layout.closed = layout.closed.filter(k => k !== key);
+    layout.minimized = layout.minimized.filter(k => k !== key);
+    layout.active[targetDockId] = key;
+    applyLayout();
+  }
+
+  function resetLayout() {
+    layout = defaultLayout();
+    applyLayout();
+    setMessage("Workspace view layout reset to default.");
+  }
+
+  function openTabContextMenu(key, clientX, clientY) {
+    if (!tabMenu || !VIEWS[key]) return;
+    tabMenu.replaceChildren();
+
+    const addItem = (label, onClick) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "spine-view-tab-menu-item";
+      btn.textContent = label;
+      btn.addEventListener("click", ev => {
+        ev.stopPropagation();
+        closeTabMenu();
+        onClick();
+      });
+      tabMenu.append(btn);
+    };
+
+    addItem(`Minimize ${VIEWS[key].label}`, () => minimizeView(key));
+    addItem(`Close ${VIEWS[key].label}`, () => closeView(key));
+
+    const div1 = document.createElement("div");
+    div1.className = "spine-view-tab-menu-div";
+    tabMenu.append(div1);
+
+    const lbl = document.createElement("div");
+    lbl.className = "spine-view-tab-menu-lbl";
+    lbl.textContent = "Move View To";
+    tabMenu.append(lbl);
+
+    const curDock = findDockOfView(key);
+    for (const id of DOCK_IDS) {
+      addItem(`${id === curDock ? "✓ " : ""}${DOCK_LABELS[id]}`, () => moveViewToDock(key, id));
+    }
+
+    const div2 = document.createElement("div");
+    div2.className = "spine-view-tab-menu-div";
+    tabMenu.append(div2);
+
+    addItem("↺ Reset Layout", resetLayout);
+
+    tabMenu.classList.remove("hidden");
+    const rect = tabMenu.getBoundingClientRect();
+    const x = Math.max(6, Math.min(window.innerWidth - rect.width - 6, clientX));
+    const y = Math.max(6, Math.min(window.innerHeight - rect.height - 6, clientY));
+    tabMenu.style.left = `${Math.round(x)}px`;
+    tabMenu.style.top = `${Math.round(y)}px`;
+  }
+
+  // ── Dragging Tabs & Spine Orange Drop Preview ──
+  let tabDrag = null;
+
+  function clearDropIndicators() {
+    dropPreview?.classList.add("hidden");
+    for (const el of document.querySelectorAll(".spine-dock-tabbar.is-drop-target")) {
+      el.classList.remove("is-drop-target");
+    }
+    for (const el of document.querySelectorAll(".spine-view-tab.drop-before, .spine-view-tab.drop-after")) {
+      el.classList.remove("drop-before", "drop-after");
     }
   }
 
-  for (const item of DOCK_TABS) {
-    item.toggle?.addEventListener("click", () => {
-      const isLeftOpen = leftPanel && !leftPanel.classList.contains("collapsed");
-      const isActive = item.content && item.content.classList.contains("active");
-      if (isLeftOpen && isActive) {
-        leftPanel?.classList.add("collapsed");
-        leftResizer?.classList.add("collapsed");
-      } else {
-        setDockTab(item.key);
+  function openCountExcluding(dockId, excludeKey) {
+    return layout.docks[dockId].filter(k => k !== excludeKey && isViewOpen(k)).length;
+  }
+
+  function computeDropTarget(clientX, clientY, draggedKey) {
+    // 1. Hover over any visible dock tab bar -> reorder / stack into that dock
+    for (const id of DOCK_IDS) {
+      const tb = dockEls[id].tabbar;
+      const pane = dockEls[id].pane;
+      if (!tb || !pane || pane.classList.contains("hidden")) continue;
+      const r = tb.getBoundingClientRect();
+      if (clientX >= r.left && clientX <= r.right && clientY >= r.top - 4 && clientY <= r.bottom + 8) {
+        const tabs = [...tb.querySelectorAll(".spine-view-tab")];
+        let insertIndex = layout.docks[id].length;
+        let markerTab = null;
+        let markerSide = "after";
+        for (let i = 0; i < tabs.length; i += 1) {
+          const tr = tabs[i].getBoundingClientRect();
+          const mid = tr.left + tr.width * 0.5;
+          const tk = tabs[i].dataset.viewKey;
+          const fullIdx = layout.docks[id].indexOf(tk);
+          if (clientX < mid) {
+            insertIndex = fullIdx >= 0 ? fullIdx : i;
+            markerTab = tabs[i];
+            markerSide = "before";
+            break;
+          }
+          insertIndex = (fullIdx >= 0 ? fullIdx : i) + 1;
+          markerTab = tabs[i];
+          markerSide = "after";
+        }
+        const pr = pane.getBoundingClientRect();
+        return {
+          dockId: id,
+          insertIndex,
+          previewRect: { left: pr.left, top: pr.top, width: pr.width, height: pr.height },
+          tabbarEl: tb,
+          markerTab,
+          markerSide,
+        };
       }
-      updateDockNavState();
+    }
+
+    // 2. Hover over any visible dock pane body -> split or stack
+    for (const id of DOCK_IDS) {
+      const pane = dockEls[id].pane;
+      if (!pane || pane.classList.contains("hidden")) continue;
+      const r = pane.getBoundingClientRect();
+      if (clientX < r.left || clientX > r.right || clientY < r.top || clientY > r.bottom) continue;
+      const rx = (clientX - r.left) / Math.max(1, r.width);
+      const ry = (clientY - r.top) / Math.max(1, r.height);
+
+      if (id === "left-top" || id === "left-bottom") {
+        const colR = colLeft.getBoundingClientRect();
+        if (ry < 0.28) {
+          return { dockId: "left-top", insertIndex: null, previewRect: { left: colR.left, top: colR.top, width: colR.width, height: colR.height * 0.5 } };
+        }
+        if (ry > 0.72) {
+          return { dockId: "left-bottom", insertIndex: null, previewRect: { left: colR.left, top: colR.top + colR.height * 0.5, width: colR.width, height: colR.height * 0.5 } };
+        }
+        return { dockId: id, insertIndex: null, previewRect: { left: r.left, top: r.top, width: r.width, height: r.height } };
+      }
+      if (id === "right-top" || id === "right-bottom") {
+        const colR = colRight.getBoundingClientRect();
+        if (ry < 0.28) {
+          return { dockId: "right-top", insertIndex: null, previewRect: { left: colR.left, top: colR.top, width: colR.width, height: colR.height * 0.5 } };
+        }
+        if (ry > 0.72) {
+          return { dockId: "right-bottom", insertIndex: null, previewRect: { left: colR.left, top: colR.top + colR.height * 0.5, width: colR.width, height: colR.height * 0.5 } };
+        }
+        return { dockId: id, insertIndex: null, previewRect: { left: r.left, top: r.top, width: r.width, height: r.height } };
+      }
+      if (id === "bottom-left" || id === "bottom-right") {
+        const rowR = rowBottom.getBoundingClientRect();
+        if (rx < 0.26) {
+          return { dockId: "bottom-left", insertIndex: null, previewRect: { left: rowR.left, top: rowR.top, width: rowR.width * 0.5, height: rowR.height } };
+        }
+        if (rx > 0.74) {
+          return { dockId: "bottom-right", insertIndex: null, previewRect: { left: rowR.left + rowR.width * 0.5, top: rowR.top, width: rowR.width * 0.5, height: rowR.height } };
+        }
+        return { dockId: id, insertIndex: null, previewRect: { left: r.left, top: r.top, width: r.width, height: r.height } };
+      }
+      return { dockId: id, insertIndex: null, previewRect: { left: r.left, top: r.top, width: r.width, height: r.height } };
+    }
+
+    // 3. Hover over Central Viewport outer edges -> dock to Left / Right / Top / Bottom!
+    if (viewportHost) {
+      const vr = viewportHost.getBoundingClientRect();
+      const wsR = $("#workspaceRoot")?.getBoundingClientRect() ?? vr;
+      if (clientX >= wsR.left && clientX <= wsR.right && clientY >= wsR.top && clientY <= wsR.bottom) {
+        const rx = (clientX - vr.left) / Math.max(1, vr.width);
+        const ry = (clientY - vr.top) / Math.max(1, vr.height);
+        const sideW = Math.min(280, vr.width * 0.32);
+        const topBottomH = Math.min(220, vr.height * 0.36);
+
+        if (rx < 0.24) {
+          return { dockId: "left-top", insertIndex: null, previewRect: { left: wsR.left, top: wsR.top, width: sideW, height: wsR.height } };
+        }
+        if (rx > 0.76) {
+          return { dockId: "right-top", insertIndex: null, previewRect: { left: wsR.right - sideW, top: wsR.top, width: sideW, height: wsR.height } };
+        }
+        if (ry < 0.22) {
+          return { dockId: "top", insertIndex: null, previewRect: { left: vr.left, top: vr.top, width: vr.width, height: topBottomH } };
+        }
+        if (ry > 0.68) {
+          const hasBL = openCountExcluding("bottom-left", draggedKey) > 0;
+          if (hasBL && rx > 0.5) {
+            return { dockId: "bottom-right", insertIndex: null, previewRect: { left: vr.left + vr.width * 0.5, top: vr.bottom - topBottomH, width: vr.width * 0.5, height: topBottomH } };
+          }
+          return { dockId: "bottom-left", insertIndex: null, previewRect: { left: vr.left, top: vr.bottom - topBottomH, width: vr.width, height: topBottomH } };
+        }
+      }
+    }
+    return null;
+  }
+
+  function startTabDrag(key, tabEl, event) {
+    if (event.button !== 0) return;
+    tabDrag = {
+      key,
+      tabEl,
+      startX: event.clientX,
+      startY: event.clientY,
+      active: false,
+      target: null,
+    };
+  }
+
+  document.addEventListener("pointermove", event => {
+    if (!tabDrag) return;
+    if (!tabDrag.active) {
+      if (Math.hypot(event.clientX - tabDrag.startX, event.clientY - tabDrag.startY) < 6) return;
+      tabDrag.active = true;
+      tabDrag.tabEl?.classList.add("is-dragging");
+      closeTabMenu();
+      closeViewsMenu();
+      if (dragGhost) {
+        dragGhost.textContent = `${VIEWS[tabDrag.key].icon} ${VIEWS[tabDrag.key].label}`;
+        dragGhost.classList.remove("hidden");
+      }
+    }
+    if (dragGhost) {
+      dragGhost.style.left = `${Math.round(event.clientX)}px`;
+      dragGhost.style.top = `${Math.round(event.clientY)}px`;
+    }
+    clearDropIndicators();
+    const target = computeDropTarget(event.clientX, event.clientY, tabDrag.key);
+    tabDrag.target = target;
+    if (target) {
+      if (target.tabbarEl) target.tabbarEl.classList.add("is-drop-target");
+      if (target.markerTab) target.markerTab.classList.add(target.markerSide === "before" ? "drop-before" : "drop-after");
+      if (dropPreview && target.previewRect) {
+        const pr = target.previewRect;
+        dropPreview.style.left = `${Math.round(pr.left)}px`;
+        dropPreview.style.top = `${Math.round(pr.top)}px`;
+        dropPreview.style.width = `${Math.max(16, Math.round(pr.width))}px`;
+        dropPreview.style.height = `${Math.max(16, Math.round(pr.height))}px`;
+        dropPreview.classList.remove("hidden");
+      }
+    }
+  });
+
+  const finishTabDrag = () => {
+    if (!tabDrag) return;
+    const finished = tabDrag;
+    tabDrag = null;
+    finished.tabEl?.classList.remove("is-dragging");
+    dragGhost?.classList.add("hidden");
+    clearDropIndicators();
+    if (finished.active && finished.target) {
+      moveViewToDock(finished.key, finished.target.dockId, finished.target.insertIndex);
+    }
+  };
+  document.addEventListener("pointerup", finishTabDrag);
+  document.addEventListener("pointercancel", finishTabDrag);
+
+  function renderDockPane(id) {
+    const { pane, tabbar, body } = dockEls[id];
+    if (!pane || !tabbar || !body) return false;
+    const openKeys = layout.docks[id].filter(isViewOpen);
+    if (!openKeys.length) {
+      pane.classList.add("hidden");
+      tabbar.replaceChildren();
+      return false;
+    }
+    pane.classList.remove("hidden");
+    if (!openKeys.includes(layout.active[id])) {
+      layout.active[id] = openKeys[0];
+    }
+    const activeKey = layout.active[id];
+
+    for (const k of openKeys) {
+      const el = VIEWS[k].el;
+      if (el) {
+        if (el.parentElement !== body) body.appendChild(el);
+        el.classList.toggle("active", k === activeKey);
+      }
+    }
+
+    tabbar.replaceChildren();
+    const strip = document.createElement("div");
+    strip.className = "spine-dock-tabs-strip";
+    for (const k of openKeys) {
+      const v = VIEWS[k];
+      const tab = document.createElement("div");
+      tab.className = `spine-view-tab${k === activeKey ? " active" : ""}`;
+      tab.dataset.viewKey = k;
+      tab.title = `${v.label} · Drag to move/dock · Double-click to close · Right-click for menu`;
+      const ico = document.createElement("span");
+      ico.textContent = v.icon;
+      const lbl = document.createElement("span");
+      lbl.textContent = v.label;
+      tab.append(ico, lbl);
+
+      tab.addEventListener("pointerdown", ev => startTabDrag(k, tab, ev));
+      tab.addEventListener("click", () => {
+        if (layout.active[id] !== k) {
+          layout.active[id] = k;
+          applyLayout();
+        }
+      });
+      tab.addEventListener("dblclick", ev => {
+        ev.stopPropagation();
+        closeView(k);
+      });
+      tab.addEventListener("contextmenu", ev => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        openTabContextMenu(k, ev.clientX, ev.clientY);
+      });
+      strip.append(tab);
+    }
+
+    const actions = document.createElement("div");
+    actions.className = "spine-dock-tabbar-actions";
+    const menuBtn = document.createElement("button");
+    menuBtn.type = "button";
+    menuBtn.className = "spine-dock-menu-btn";
+    menuBtn.title = `View menu (${VIEWS[activeKey].label}: Minimize, Close, Move)`;
+    menuBtn.innerHTML = `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 4h11M2.5 8h11M2.5 12h11" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>`;
+    menuBtn.addEventListener("click", ev => {
+      ev.stopPropagation();
+      const r = menuBtn.getBoundingClientRect();
+      openTabContextMenu(activeKey, r.right - 160, r.bottom + 4);
+    });
+    menuBtn.addEventListener("contextmenu", ev => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      openTabContextMenu(activeKey, ev.clientX, ev.clientY);
+    });
+    actions.append(menuBtn);
+    tabbar.append(strip, actions);
+    return true;
+  }
+
+  function renderTopbarViewsControls() {
+    if (minimizedTray) {
+      minimizedTray.replaceChildren();
+      if (!layout.allMinimized) {
+        for (const k of layout.minimized) {
+          const v = VIEWS[k];
+          if (!v || !isViewAllowedInMode(k)) continue;
+          const chip = document.createElement("button");
+          chip.type = "button";
+          chip.className = "minimized-view-chip";
+          chip.title = `Restore minimized ${v.label} view`;
+          chip.textContent = `${v.icon} ${v.label}`;
+          chip.addEventListener("click", () => openView(k));
+          minimizedTray.append(chip);
+        }
+      }
+    }
+
+    if (minAllBtn) {
+      minAllBtn.classList.toggle("active", layout.allMinimized);
+      minAllBtn.setAttribute("aria-pressed", String(layout.allMinimized));
+    }
+
+    if (viewsMenuList) {
+      viewsMenuList.replaceChildren();
+      for (const k of VIEW_ORDER) {
+        const v = VIEWS[k];
+        const allowed = isViewAllowedInMode(k);
+        const open = isViewOpen(k);
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = `views-menu-item${open ? " is-open" : ""}`;
+        btn.disabled = !allowed;
+        const left = document.createElement("span");
+        left.textContent = `${v.icon} ${v.label}`;
+        const right = document.createElement("span");
+        right.style.cssText = "font-size:10px;opacity:0.75;";
+        right.textContent = !allowed
+          ? "Animate"
+          : open
+            ? "Open"
+            : layout.minimized.includes(k)
+              ? "Minimized"
+              : "Closed";
+        btn.append(left, right);
+        btn.addEventListener("click", ev => {
+          ev.stopPropagation();
+          closeViewsMenu();
+          openView(k);
+        });
+        viewsMenuList.append(btn);
+      }
+    }
+  }
+
+  function applyLayout(opts = null) {
+    if (viewsPool) {
+      for (const k of VIEW_ORDER) {
+        const el = VIEWS[k].el;
+        if (el && !isViewOpen(k)) {
+          el.classList.remove("active");
+          if (el.parentElement !== viewsPool) viewsPool.appendChild(el);
+        }
+      }
+    }
+
+    const visLT = renderDockPane("left-top");
+    const visLB = renderDockPane("left-bottom");
+    const visLeft = visLT || visLB;
+    colLeft?.classList.toggle("hidden", !visLeft);
+    $("#resizerLeftCol")?.classList.toggle("hidden", !visLeft);
+    $("#resizerLeftSplit")?.classList.toggle("hidden", !(visLT && visLB));
+    if (colLeft && visLeft) colLeft.style.width = `${Math.round(layout.sizes.leftW)}px`;
+    if (visLT && visLB) {
+      dockEls["left-top"].pane.style.flex = `${layout.sizes.leftSplit} 1 0px`;
+      dockEls["left-bottom"].pane.style.flex = `${1 - layout.sizes.leftSplit} 1 0px`;
+    } else {
+      if (dockEls["left-top"].pane) dockEls["left-top"].pane.style.flex = "1 1 0px";
+      if (dockEls["left-bottom"].pane) dockEls["left-bottom"].pane.style.flex = "1 1 0px";
+    }
+
+    const visRT = renderDockPane("right-top");
+    const visRB = renderDockPane("right-bottom");
+    const visRight = visRT || visRB;
+    colRight?.classList.toggle("hidden", !visRight);
+    colRight?.classList.toggle("collapsed", !visRight);
+    $("#leftResizer")?.classList.toggle("hidden", !visRight);
+    $("#resizerRightSplit")?.classList.toggle("hidden", !(visRT && visRB));
+    if (colRight && visRight) colRight.style.width = `${Math.round(layout.sizes.rightW)}px`;
+    if (visRT && visRB) {
+      dockEls["right-top"].pane.style.flex = `${layout.sizes.rightSplit} 1 0px`;
+      dockEls["right-bottom"].pane.style.flex = `${1 - layout.sizes.rightSplit} 1 0px`;
+    } else {
+      if (dockEls["right-top"].pane) dockEls["right-top"].pane.style.flex = "1 1 0px";
+      if (dockEls["right-bottom"].pane) dockEls["right-bottom"].pane.style.flex = "1 1 0px";
+    }
+
+    const visTop = renderDockPane("top");
+    $("#resizerTopDock")?.classList.toggle("hidden", !visTop);
+    if (paneTop && visTop) paneTop.style.height = `${Math.round(layout.sizes.topH)}px`;
+
+    const visBL = renderDockPane("bottom-left");
+    const visBR = renderDockPane("bottom-right");
+    const visBottom = visBL || visBR;
+    rowBottom?.classList.toggle("hidden", !visBottom);
+    $("#bottomResizer")?.classList.toggle("hidden", !visBottom);
+    $("#resizerBottomSplit")?.classList.toggle("hidden", !(visBL && visBR));
+    if (rowBottom && visBottom) rowBottom.style.height = `${Math.round(layout.sizes.bottomH)}px`;
+    if (visBL && visBR) {
+      dockEls["bottom-left"].pane.style.flex = `${layout.sizes.bottomSplit} 1 0px`;
+      dockEls["bottom-right"].pane.style.flex = `${1 - layout.sizes.bottomSplit} 1 0px`;
+    } else {
+      if (dockEls["bottom-left"].pane) dockEls["bottom-left"].pane.style.flex = "1 1 0px";
+      if (dockEls["bottom-right"].pane) dockEls["bottom-right"].pane.style.flex = "1 1 0px";
+    }
+
+    renderTopbarViewsControls();
+    saveLayout();
+    if (!opts?.skipResize) {
       resizeWorkspaceCanvas();
+    }
+    if (isViewOpen("graph")) {
+      requestAnimationFrame(() => refreshGraphViewFn(false));
+    }
+    if (isViewOpen("timeline") && poseMode === "animate" && currentSummary) {
+      requestAnimationFrame(() => renderWorkspaceTimeline(elements.workspaceAnimation?.value));
+    }
+  }
+
+  $("#collapseTimelineBtn")?.addEventListener("click", () => minimizeView("timeline"));
+  minAllBtn?.addEventListener("click", toggleMinimizeAllViews);
+  $("#viewsResetLayoutBtn")?.addEventListener("click", () => {
+    closeViewsMenu();
+    resetLayout();
+  });
+
+  viewsMenuBtn?.addEventListener("click", ev => {
+    ev.stopPropagation();
+    const opening = viewsMenuPopover?.classList.contains("hidden");
+    closeTabMenu();
+    closeHeaderPopovers();
+    if (opening && viewsMenuPopover) {
+      renderTopbarViewsControls();
+      viewsMenuPopover.classList.remove("hidden");
+      viewsMenuBtn.setAttribute("aria-expanded", "true");
+    } else {
+      closeViewsMenu();
+    }
+  });
+  viewsMenuPopover?.addEventListener("click", ev => ev.stopPropagation());
+  document.addEventListener("click", () => {
+    closeTabMenu();
+    closeViewsMenu();
+  });
+
+  // ── All 7 Interactive Dock & Split Resizers ──
+  let activeResizer = null;
+
+  function bindResizer(el, kind, cursorClass) {
+    if (!el) return;
+    el.addEventListener("pointerdown", ev => {
+      if (ev.button !== 0) return;
+      activeResizer = {
+        kind,
+        el,
+        cursorClass,
+        startX: ev.clientX,
+        startY: ev.clientY,
+        origSizes: { ...layout.sizes },
+        leftColRect: colLeft?.getBoundingClientRect(),
+        rightColRect: colRight?.getBoundingClientRect(),
+        bottomRowRect: rowBottom?.getBoundingClientRect(),
+      };
+      el.setPointerCapture?.(ev.pointerId);
+      el.classList.add("resizing");
+      document.body.classList.add(cursorClass);
+      ev.preventDefault();
     });
   }
 
-  collapseTimelineBtn?.addEventListener("click", () => {
-    timelinePanel?.classList.add("collapsed");
-    bottomResizer?.classList.add("collapsed");
-    updateDockNavState();
+  bindResizer($("#resizerLeftCol"), "left-col", "resizing-v");
+  bindResizer($("#leftResizer"), "right-col", "resizing-v");
+  bindResizer($("#resizerTopDock"), "top-row", "resizing-h");
+  bindResizer($("#bottomResizer"), "bottom-row", "resizing-h");
+  bindResizer($("#resizerLeftSplit"), "left-split", "resizing-h");
+  bindResizer($("#resizerRightSplit"), "right-split", "resizing-h");
+  bindResizer($("#resizerBottomSplit"), "bottom-split", "resizing-v");
+
+  document.addEventListener("pointermove", ev => {
+    if (!activeResizer) return;
+    const { kind, startX, startY, origSizes } = activeResizer;
+    const dx = ev.clientX - startX;
+    const dy = ev.clientY - startY;
+
+    if (kind === "left-col" && colLeft) {
+      const maxW = Math.max(200, window.innerWidth - 360);
+      layout.sizes.leftW = Math.max(190, Math.min(maxW, origSizes.leftW + dx));
+      colLeft.style.width = `${Math.round(layout.sizes.leftW)}px`;
+    } else if (kind === "right-col" && colRight) {
+      const maxW = Math.max(200, window.innerWidth - 360);
+      layout.sizes.rightW = Math.max(190, Math.min(maxW, origSizes.rightW - dx));
+      colRight.style.width = `${Math.round(layout.sizes.rightW)}px`;
+    } else if (kind === "top-row" && paneTop) {
+      const maxH = Math.max(120, window.innerHeight - 240);
+      layout.sizes.topH = Math.max(110, Math.min(maxH, origSizes.topH + dy));
+      paneTop.style.height = `${Math.round(layout.sizes.topH)}px`;
+    } else if (kind === "bottom-row" && rowBottom) {
+      const maxH = Math.max(120, window.innerHeight - 220);
+      layout.sizes.bottomH = Math.max(110, Math.min(maxH, origSizes.bottomH - dy));
+      rowBottom.style.height = `${Math.round(layout.sizes.bottomH)}px`;
+    } else if (kind === "left-split" && activeResizer.leftColRect) {
+      const h = Math.max(120, activeResizer.leftColRect.height);
+      layout.sizes.leftSplit = Math.max(0.18, Math.min(0.82, origSizes.leftSplit + dy / h));
+      dockEls["left-top"].pane.style.flex = `${layout.sizes.leftSplit} 1 0px`;
+      dockEls["left-bottom"].pane.style.flex = `${1 - layout.sizes.leftSplit} 1 0px`;
+    } else if (kind === "right-split" && activeResizer.rightColRect) {
+      const h = Math.max(120, activeResizer.rightColRect.height);
+      layout.sizes.rightSplit = Math.max(0.18, Math.min(0.82, origSizes.rightSplit + dy / h));
+      dockEls["right-top"].pane.style.flex = `${layout.sizes.rightSplit} 1 0px`;
+      dockEls["right-bottom"].pane.style.flex = `${1 - layout.sizes.rightSplit} 1 0px`;
+    } else if (kind === "bottom-split" && activeResizer.bottomRowRect) {
+      const w = Math.max(200, activeResizer.bottomRowRect.width);
+      layout.sizes.bottomSplit = Math.max(0.18, Math.min(0.82, origSizes.bottomSplit + dx / w));
+      dockEls["bottom-left"].pane.style.flex = `${layout.sizes.bottomSplit} 1 0px`;
+      dockEls["bottom-right"].pane.style.flex = `${1 - layout.sizes.bottomSplit} 1 0px`;
+    }
     resizeWorkspaceCanvas();
+    if (isViewOpen("graph")) refreshGraphViewFn(true);
   });
 
-  toggleTimelineBtn?.addEventListener("click", () => {
-    if (!timelinePanel || poseMode !== "animate") return;
-    const isTimelineOpen = !timelinePanel.classList.contains("collapsed");
-    timelinePanel.classList.toggle("collapsed", isTimelineOpen);
-    bottomResizer?.classList.toggle("collapsed", isTimelineOpen);
-    updateDockNavState();
+  const endResize = () => {
+    if (!activeResizer) return;
+    activeResizer.el.classList.remove("resizing");
+    document.body.classList.remove(activeResizer.cursorClass);
+    activeResizer = null;
+    saveLayout();
     resizeWorkspaceCanvas();
-  });
-
-  // Resizing state
-  let isResizingLeft = false;
-  let startX = 0;
-  let startWidth = 0;
-
-  leftResizer?.addEventListener("pointerdown", event => {
-    isResizingLeft = true;
-    startX = event.clientX;
-    startWidth = leftPanel?.getBoundingClientRect().width || 300;
-    leftResizer.setPointerCapture?.(event.pointerId);
-    document.body.classList.add("resizing-v");
-    leftResizer.classList.add("resizing");
-    event.preventDefault();
-  });
-
-  let isResizingBottom = false;
-  let startY = 0;
-  let startHeight = 0;
-
-  bottomResizer?.addEventListener("pointerdown", event => {
-    isResizingBottom = true;
-    startY = event.clientY;
-    startHeight = timelinePanel?.getBoundingClientRect().height || 220;
-    bottomResizer.setPointerCapture?.(event.pointerId);
-    document.body.classList.add("resizing-h");
-    bottomResizer.classList.add("resizing");
-    event.preventDefault();
-  });
-
-  document.addEventListener("pointermove", event => {
-    if (isResizingLeft && leftPanel) {
-      const dx = event.clientX - startX;
-      const minW = 200;
-      const maxW = Math.max(minW, window.innerWidth - 320);
-      const newWidth = Math.max(minW, Math.min(maxW, startWidth - dx));
-      leftPanel.style.width = `${newWidth}px`;
-      resizeWorkspaceCanvas();
-    }
-    if (isResizingBottom && timelinePanel) {
-      const dy = event.clientY - startY;
-      const minH = 90;
-      const maxH = Math.max(minH, window.innerHeight - 200);
-      const newHeight = Math.max(minH, Math.min(maxH, startHeight - dy));
-      timelinePanel.style.height = `${newHeight}px`;
-      resizeWorkspaceCanvas();
-    }
-  });
-
-  const stopResize = () => {
-    if (isResizingLeft) {
-      isResizingLeft = false;
-      document.body.classList.remove("resizing-v");
-      leftResizer?.classList.remove("resizing");
-      resizeWorkspaceCanvas();
-    }
-    if (isResizingBottom) {
-      isResizingBottom = false;
-      document.body.classList.remove("resizing-h");
-      bottomResizer?.classList.remove("resizing");
-      resizeWorkspaceCanvas();
-    }
+    if (isViewOpen("graph")) refreshGraphViewFn(true);
   };
+  document.addEventListener("pointerup", endResize);
+  document.addEventListener("pointercancel", endResize);
 
-  document.addEventListener("pointerup", stopResize);
-  document.addEventListener("pointercancel", stopResize);
-
-  syncDockNavState = updateDockNavState;
-  setDockTabFn = setDockTab;
-  updateDockNavState();
+  syncDockNavState = applyLayout;
+  setDockTabFn = openView;
+  toggleMinimizeAllViewsFn = toggleMinimizeAllViews;
+  applyLayout({ skipResize: true });
+  requestAnimationFrame(() => resizeWorkspaceCanvas());
 }
 
 initDockedPanels();
@@ -7629,6 +8948,11 @@ window.addEventListener("keydown", event => {
     toggleSettingsModal();
     return;
   }
+  if (matchesAppHotkey(event, "minimize_views", "F9")) {
+    event.preventDefault();
+    toggleMinimizeAllViewsFn();
+    return;
+  }
   if (matchesAppHotkey(event, "import_data", "Ctrl+I")) {
     event.preventDefault();
     openImportModal();
@@ -7639,10 +8963,16 @@ window.addEventListener("keydown", event => {
     openExportModal();
     return;
   }
+  if (matchesAppHotkey(event, "texture_packer", "Ctrl+P")) {
+    event.preventDefault();
+    openPackSettingsModal(true);
+    return;
+  }
   const anyModalOpen = !$("#boneCreateModal")?.classList.contains("hidden")
     || !$("#inspectorActionModal")?.classList.contains("hidden")
     || !$("#importDataModal")?.classList.contains("hidden")
     || !$("#exportModal")?.classList.contains("hidden")
+    || !$("#packSettingsModal")?.classList.contains("hidden")
     || !$("#settingsModal")?.classList.contains("hidden");
   if (anyModalOpen || ["INPUT", "TEXTAREA"].includes(document.activeElement?.tagName)) {
     return;
@@ -7656,6 +8986,30 @@ window.addEventListener("keydown", event => {
       || ((event.ctrlKey || event.metaKey) && event.shiftKey && !event.altKey && event.key.toLowerCase() === "z")) {
     event.preventDefault();
     handleRedo();
+    return;
+  }
+  if (activeTool === "mesh" && (event.key === "Delete" || event.key === "Backspace")) {
+    const selAtt = selectedMeshOverlayInfo();
+    if (selAtt?.meshInfo?.editable && meshEditState.selectedVertices.size > 0) {
+      event.preventDefault();
+      const indices = [...meshEditState.selectedVertices];
+      meshEditState.selectedVertices.clear();
+      invokeEditMeshTopology(
+        selAtt.meshInfo,
+        "delete_vertices",
+        { indices },
+        `Deleted ${indices.length} vertex${indices.length === 1 ? "" : "es"}.`,
+      );
+      return;
+    }
+  }
+  if (matchesAppHotkey(event, "play_toggle", "Space")
+      && activeTool === "mesh"
+      && document.activeElement?.tagName !== "BUTTON"
+      && document.activeElement?.tagName !== "SELECT") {
+    event.preventDefault();
+    setActiveTool("select");
+    setMessage("Exited Edit Mesh mode.");
     return;
   }
   if (matchesAppHotkey(event, "play_toggle", "Space")
@@ -7942,6 +9296,13 @@ document.addEventListener("keydown", event => {
     }
     return;
   }
+  if (packSettingsModalOpen) {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      closePackSettingsModal();
+    }
+    return;
+  }
   if (settingsModalOpen) {
     if (event.key === "Escape") {
       event.preventDefault();
@@ -7999,6 +9360,11 @@ document.addEventListener("keydown", event => {
     closeHeaderPopovers();
     if (dragState) {
       cancelCanvasDrag();
+      return;
+    }
+    if (activeTool === "mesh" && meshEditState.createFromIndex !== null) {
+      meshEditState.createFromIndex = null;
+      drawFrame(lastBatches);
       return;
     }
     if (activeTool !== "select") {
@@ -8260,8 +9626,8 @@ async function startAnimationPreview({ startTime = null } = {}) {
   cancelAnimationFrame(animationFrame);
   seekGeneration += 1;
   pendingScrubTime = null;
-  elements.previewToggle.textContent = "Pause";
-  elements.workspacePlay.textContent = "Pause";
+  elements.previewToggle.textContent = "⏸";
+  elements.workspacePlay.textContent = "⏸";
   try {
     if (seekPromise) {
       try {
@@ -8316,8 +9682,8 @@ async function startAnimationPreview({ startTime = null } = {}) {
     drawFrame(frame.batches);
     updateEditorTools();
     lastPreviewTick = 0;
-    elements.previewToggle.textContent = "Pause";
-    elements.workspacePlay.textContent = "Pause";
+    elements.previewToggle.textContent = "⏸";
+    elements.workspacePlay.textContent = "⏸";
     animationFrame = requestAnimationFrame(previewTick);
     setMessage(`Playing animation "${animation}".`);
   } catch (error) {
@@ -8343,27 +9709,6 @@ elements.previewToggle.addEventListener("click", async () => {
   }
   await startAnimationPreview();
 });
-
-const DESKTOP_RENDERER_STORAGE_KEY = "spineToolkitDesktopRendererMode";
-
-function isDesktopEnv() {
-  return window.__SPINE_ENV_MODE__ === "desktop";
-}
-
-const desktopGpuState = {
-  modePreference: "auto",
-  activeBackend: "2d",
-  active: false,
-  adapterName: "",
-  driverInfo: "",
-  inFlight: false,
-  pending: null,
-  generation: 0,
-  batchRev: 0,
-  lastBatchesRef: null,
-  lastScheduledSig: "",
-  paintedVt: null,
-};
 
 function loadDesktopRendererMode() {
   try {
@@ -8974,11 +10319,118 @@ $("#inspAttColor")?.addEventListener("input", () => {
 });
 $("#inspAttAlpha")?.addEventListener("change", handleAttachmentColorChange);
 
+async function invokeEditMeshTopology(mesh, operation, params, successMsg = "") {
+  if (!currentSummary?.editable || !mesh) return;
+  try {
+    const summary = await invoke("edit_mesh_topology", {
+      input: requireInput(),
+      atlas: selectedAtlas(),
+      skin: mesh.skin,
+      slot: mesh.slot,
+      attachment: mesh.name,
+      operation,
+      params: params ?? {},
+    });
+    clearMeshEditTransient(true);
+    renderSummary(summary);
+    await refreshWorkspacePose(summary.source);
+    const updated = summary.meshes.find(
+      item => item.skin === mesh.skin && item.slot === mesh.slot && item.name === mesh.name,
+    );
+    if (updated) {
+      selectAttachment({ slot: updated.slot, name: updated.name, kind: updated.is_linked ? "linkedmesh" : "mesh", skin: updated.skin });
+      if (updated.editable && activeTool === "mesh") {
+        // Keep Edit Mesh mode active and prune out-of-range selected indices
+        meshEditState.selectedVertices = new Set(
+          [...meshEditState.selectedVertices].filter(i => i < updated.vertex_count),
+        );
+      }
+      updateMeshEditor();
+      drawFrame(lastBatches);
+    }
+    if (successMsg) setMessage(successMsg);
+  } catch (error) {
+    setMessage(String(error), true);
+    drawFrame(lastBatches);
+  }
+}
+
+async function commitMeshDeformKeyframe(meshOverride = null, vertsOverride = null) {
+  const att = selectedAttachmentTarget();
+  const mesh = meshOverride ?? att?.meshInfo;
+  const activeAnim = elements.workspaceAnimation?.value || "";
+  if (!currentSummary?.editable || !mesh || !activeAnim) {
+    setMessage("Switch to Animate mode and select a mesh to key deform.", true);
+    return;
+  }
+  const verts = vertsOverride ?? computeMeshLocalVertices(mesh);
+  try {
+    const summary = await invoke("upsert_deform_keyframe", {
+      input: requireInput(),
+      atlas: selectedAtlas(),
+      animation: activeAnim,
+      skin: mesh.skin,
+      slot: mesh.slot,
+      attachment: mesh.name,
+      time: timelineCurrentTime,
+      vertices: verts,
+    });
+    clearMeshEditTransient(true);
+    renderSummary(summary);
+    await seekTimeline(timelineCurrentTime);
+    renderWorkspaceTimeline(activeAnim);
+    selectAttachment({ slot: mesh.slot, name: mesh.name, kind: "mesh", skin: mesh.skin });
+    updateMeshEditor();
+    const { fps } = timelineMetrics(activeAnim);
+    setMessage(`Keyed mesh deform for "${mesh.name}" at frame ${Math.round(timelineCurrentTime * fps)}.`);
+  } catch (error) {
+    setMessage(String(error), true);
+  }
+}
+
+function openNewLinkedMeshDialog() {
+  const att = selectedAttachmentTarget();
+  if (!att || !currentSummary?.editable) return;
+  const skins = (currentSummary.skins ?? []).map(s => s.name);
+  openInspectorModal({
+    title: `New Linked Mesh from "${att.name}"`,
+    fields: [
+      { id: "linkedMeshName", label: "Name", type: "text", value: `${att.name}_linked` },
+      {
+        id: "linkedMeshSkin",
+        label: "Target Skin",
+        type: "select",
+        options: skins.map(s => ({ value: s, label: s })),
+        value: att.skin,
+      },
+      { id: "linkedMeshPath", label: "Image Path (optional)", type: "text", value: "" },
+    ],
+    onConfirm: async () => {
+      const newName = $("#linkedMeshName")?.value?.trim() || "";
+      const targetSkin = $("#linkedMeshSkin")?.value || att.skin;
+      const pathVal = $("#linkedMeshPath")?.value?.trim() || null;
+      if (!newName) {
+        setMessage("Please enter a name for the Linked Mesh.", true);
+        return;
+      }
+      closeInspectorModal();
+      await invokeEditMeshTopology(
+        { skin: att.skin, slot: att.slot, name: att.name },
+        "create_linked_mesh",
+        { targetSkin, newName, inheritDeform: true, path: pathVal },
+        `Created Linked Mesh "${newName}" in skin "${targetSkin}".`,
+      );
+    },
+  });
+}
+
 $("#inspAttEditMeshBtn")?.addEventListener("click", () => {
   const att = selectedAttachmentTarget();
   if (!att) return;
   attEditMeshExpanded = !attEditMeshExpanded;
-  if (!attEditMeshExpanded && activeTool === "mesh") {
+  if (attEditMeshExpanded && att.kind === "mesh" && att.meshInfo?.editable) {
+    setActiveTool("mesh");
+  } else if (!attEditMeshExpanded && activeTool === "mesh") {
     setActiveTool("select");
   } else {
     updateInspectorPanel();
@@ -8988,6 +10440,48 @@ $("#inspAttEditMeshBtn")?.addEventListener("click", () => {
 $("#inspMeshVertToolBtn")?.addEventListener("click", () => {
   setActiveTool(activeTool === "mesh" ? "select" : "mesh");
 });
+
+$("#viewportEditMeshDoneBtn")?.addEventListener("click", () => {
+  setActiveTool("select");
+  setMessage("Exited Edit Mesh mode.");
+});
+
+for (const btn of document.querySelectorAll("[data-mesh-subtool]")) {
+  btn.addEventListener("click", () => {
+    setMeshSubtool(btn.dataset.meshSubtool);
+    const att = selectedAttachmentTarget();
+    if (att?.kind === "mesh" && att.meshInfo?.editable && activeTool !== "mesh") {
+      setActiveTool("mesh");
+    }
+  });
+}
+
+for (const chk of [$("#viewportMeshDeformed"), $("#meshDeformedCheck")]) {
+  chk?.addEventListener("change", () => {
+    meshEditState.deformed = Boolean(chk.checked);
+    syncEditMeshUi();
+    updateMeshEditor();
+  });
+}
+
+for (const kbtn of [$("#viewportKeyDeformBtn"), $("#meshKeyDeformBtn")]) {
+  kbtn?.addEventListener("click", () => commitMeshDeformKeyframe());
+}
+
+$("#meshGenerateBtn")?.addEventListener("click", () => {
+  const att = selectedAttachmentTarget();
+  if (!att?.meshInfo?.editable) return;
+  const density = Math.max(5, Math.min(100, Math.round(Number($("#meshGenerateDensity")?.value) || 50)));
+  invokeEditMeshTopology(att.meshInfo, "generate_grid", { density }, `Generated internal grid (density ${density}) for "${att.name}".`);
+});
+
+$("#meshResetQuadBtn")?.addEventListener("click", () => {
+  const att = selectedAttachmentTarget();
+  if (!att?.meshInfo?.editable) return;
+  invokeEditMeshTopology(att.meshInfo, "reset_quad", {}, `Reset "${att.name}" to 4-vertex quad.`);
+});
+
+$("#meshNewLinkedBtn")?.addEventListener("click", openNewLinkedMeshDialog);
 
 $("#inspAttResetBtn")?.addEventListener("click", async () => {
   const att = selectedAttachmentTarget();
@@ -9338,6 +10832,15 @@ function closeHeaderPopovers() {
   $("#treeFilterMenuBtn")?.setAttribute("aria-expanded", "false");
   $("#treeOptionsPopover")?.classList.add("hidden");
   $("#treeOptionsMenuBtn")?.setAttribute("aria-expanded", "false");
+  $("#viewsMenuPopover")?.classList.add("hidden");
+  $("#viewsMenuBtn")?.setAttribute("aria-expanded", "false");
+  $("#spineViewTabMenu")?.classList.add("hidden");
+  $("#graphPresetsPopover")?.classList.add("hidden");
+  $("#graphPresetsToggleBtn")?.setAttribute("aria-expanded", "false");
+  $("#graphFilterPopover")?.classList.add("hidden");
+  $("#graphFilterBtn")?.setAttribute("aria-expanded", "false");
+  $("#graphSettingsPopover")?.classList.add("hidden");
+  $("#graphSettingsBtn")?.setAttribute("aria-expanded", "false");
   if (typeof closeAnimationRecycledMenu === "function") {
     closeAnimationRecycledMenu();
   }
@@ -9439,6 +10942,172 @@ function normalizeExportVersion(raw) {
   return "3.8.75";
 }
 
+const MEDIA_EXPORT_TYPES = new Set(["gif", "png", "apng", "psd", "jpeg", "avi", "mov", "mp4"]);
+
+const MEDIA_FORMAT_META = {
+  gif: {
+    title: "Export GIF",
+    name: "GIF",
+    ext: "gif",
+    filterName: "GIF Image",
+    filterExts: ["gif"],
+    sequence: false,
+    defaultFps: 50,
+    minFps: 24,
+    maxFps: 90,
+    defaultTransparent: false,
+  },
+  png: {
+    title: "Export PNG",
+    name: "PNG",
+    ext: "png",
+    filterName: "PNG Image",
+    filterExts: ["png"],
+    sequence: true,
+    defaultFps: 30,
+    minFps: 1,
+    maxFps: 120,
+    defaultTransparent: true,
+  },
+  apng: {
+    title: "Export APNG",
+    name: "APNG",
+    ext: "apng",
+    filterName: "Animated PNG",
+    filterExts: ["apng", "png"],
+    sequence: false,
+    defaultFps: 30,
+    minFps: 1,
+    maxFps: 120,
+    defaultTransparent: true,
+  },
+  psd: {
+    title: "Export PSD",
+    name: "PSD",
+    ext: "psd",
+    filterName: "Photoshop Document",
+    filterExts: ["psd"],
+    sequence: true,
+    defaultFps: 30,
+    minFps: 1,
+    maxFps: 120,
+    defaultTransparent: true,
+  },
+  jpeg: {
+    title: "Export JPEG",
+    name: "JPEG",
+    ext: "jpg",
+    filterName: "JPEG Image",
+    filterExts: ["jpg", "jpeg"],
+    sequence: true,
+    defaultFps: 30,
+    minFps: 1,
+    maxFps: 120,
+    defaultTransparent: false,
+  },
+  avi: {
+    title: "Export AVI",
+    name: "AVI",
+    ext: "avi",
+    filterName: "AVI Video",
+    filterExts: ["avi"],
+    sequence: false,
+    defaultFps: 30,
+    minFps: 1,
+    maxFps: 120,
+    defaultTransparent: false,
+    encodings: [
+      { value: "png", label: "PNG (Lossless, Alpha)" },
+      { value: "jpeg", label: "JPEG (Motion JPEG)" },
+      { value: "raw", label: "RAW (Uncompressed)" },
+    ],
+  },
+  mov: {
+    title: "Export MOV",
+    name: "MOV",
+    ext: "mov",
+    filterName: "QuickTime Video",
+    filterExts: ["mov"],
+    sequence: false,
+    defaultFps: 30,
+    minFps: 1,
+    maxFps: 120,
+    defaultTransparent: false,
+    encodings: [
+      { value: "png", label: "PNG (Lossless, Alpha)" },
+      { value: "jpeg", label: "JPEG (Photo-JPEG)" },
+      { value: "raw", label: "RAW (Uncompressed)" },
+    ],
+  },
+  mp4: {
+    title: "Export MP4",
+    name: "MP4",
+    ext: "mp4",
+    filterName: "MP4 Video",
+    filterExts: ["mp4"],
+    sequence: false,
+    defaultFps: 30,
+    minFps: 1,
+    maxFps: 120,
+    defaultTransparent: false,
+    encodings: [
+      { value: "h264", label: "H.264 (AVC)" },
+      { value: "mjpeg", label: "Motion JPEG" },
+    ],
+  },
+};
+
+const mediaEncodingByFormat = {
+  avi: "png",
+  mov: "png",
+  mp4: "h264",
+};
+let lastExportDataType = "binary";
+let mediaFpsTouched = false;
+let mediaTransparentTouched = false;
+
+function isMediaExportType(dtype) {
+  return MEDIA_EXPORT_TYPES.has(dtype);
+}
+
+function getMediaMeta(dtype = currentExportDataType()) {
+  return MEDIA_FORMAT_META[dtype] || MEDIA_FORMAT_META.gif;
+}
+
+function clampMediaFps(value, dtype = currentExportDataType()) {
+  const meta = getMediaMeta(dtype);
+  const n = Number(value);
+  if (!Number.isFinite(n)) return meta.defaultFps;
+  return Math.max(meta.minFps, Math.min(meta.maxFps, Math.round(n)));
+}
+
+function mediaSupportsTransparency(dtype = currentExportDataType(), encoding = "") {
+  if (dtype === "jpeg" || dtype === "mp4") return false;
+  if (dtype === "avi" || dtype === "mov") {
+    const enc = (encoding || $("#mediaEncoding")?.value || mediaEncodingByFormat[dtype] || "png").toLowerCase();
+    return enc !== "jpeg" && enc !== "mjpeg";
+  }
+  return true;
+}
+
+function effectiveMediaTransparent() {
+  const dtype = currentExportDataType();
+  return mediaSupportsTransparency(dtype) && Boolean($("#gifTransparentBg")?.checked);
+}
+
+const COMPRESSION_LABELS = [
+  "0 (Uncompressed)",
+  "Fastest",
+  "Very fast",
+  "Fast",
+  "Below medium",
+  "Medium",
+  "Balanced",
+  "High",
+  "Very high",
+  "Maximum (smallest)",
+];
+
 function currentExportDataType() {
   return document.querySelector('input[name="exportDataType"]:checked')?.value || "binary";
 }
@@ -9456,8 +11125,8 @@ const GIF_QUALITY_LABELS = [
   "Maximum (slowest)",
 ];
 
-function formatSecondsPerFrame(fps) {
-  const sec = 1 / clampFps(fps);
+function formatSecondsPerFrame(fps, dtype = currentExportDataType()) {
+  const sec = 1 / clampMediaFps(fps, dtype);
   const rounded = Number(sec.toFixed(4));
   return `${rounded} seconds/frame`;
 }
@@ -9483,26 +11152,174 @@ function updateSpineSliderVisual(fieldEl) {
   }
 }
 
+function syncMediaEncodingSelect(dtype) {
+  const meta = getMediaMeta(dtype);
+  const sel = $("#mediaEncoding");
+  if (!sel || !meta.encodings) return;
+  const desired = mediaEncodingByFormat[dtype] || meta.encodings[0].value;
+  sel.replaceChildren();
+  for (const item of meta.encodings) {
+    const opt = document.createElement("option");
+    opt.value = item.value;
+    opt.textContent = item.label;
+    sel.append(opt);
+  }
+  sel.value = meta.encodings.some(e => e.value === desired) ? desired : meta.encodings[0].value;
+  mediaEncodingByFormat[dtype] = sel.value;
+}
+
+function setRowPairVisible(lblSelector, rowSelector, visible) {
+  $(lblSelector)?.classList.toggle("hidden", !visible);
+  $(rowSelector)?.classList.toggle("hidden", !visible);
+}
+
+function syncMediaFormatControls(dtype = currentExportDataType()) {
+  if (!isMediaExportType(dtype)) return;
+  const meta = getMediaMeta(dtype);
+  const isGif = dtype === "gif";
+  const isPng = dtype === "png";
+  const isApng = dtype === "apng";
+  const isPsd = dtype === "psd";
+  const isJpeg = dtype === "jpeg";
+  const isVideo = dtype === "avi" || dtype === "mov" || dtype === "mp4";
+  const isAnimated = !meta.sequence;
+
+  if (isVideo) {
+    syncMediaEncodingSelect(dtype);
+  }
+  const enc = isVideo ? ($("#mediaEncoding")?.value || mediaEncodingByFormat[dtype] || "png") : "";
+  const showCompression = isPng || isApng || ((dtype === "avi" || dtype === "mov") && enc === "png");
+  const showQuality100 = isJpeg || dtype === "mp4" || ((dtype === "avi" || dtype === "mov") && enc === "jpeg");
+  const canTransparent = mediaSupportsTransparency(dtype, enc);
+
+  setRowPairVisible("#gifRepeatLbl", "#gifRepeatRow", isAnimated);
+  setRowPairVisible("#gifPauseAfterLbl", "#gifPauseAfterRow", isAnimated);
+
+  setRowPairVisible("#gifColorsLbl", "#gifColorsRow", isGif);
+  setRowPairVisible("#gifColorDitherLbl", "#gifColorDitherRow", isGif);
+  setRowPairVisible("#gifAlphaThresholdLbl", "#gifAlphaThresholdRow", isGif);
+  setRowPairVisible("#gifAlphaDitherLbl", "#gifAlphaDitherRow", isGif);
+  setRowPairVisible("#gifQualityLbl", "#gifQualityRow", isGif);
+
+  setRowPairVisible("#mediaEncodingLbl", "#mediaEncodingRow", isVideo);
+  setRowPairVisible("#mediaCompressionLbl", "#mediaCompressionRow", showCompression);
+  setRowPairVisible("#mediaQuality100Lbl", "#mediaQuality100Row", showQuality100);
+  setRowPairVisible("#mediaPsdLayersLbl", "#mediaPsdLayersRow", isPsd);
+  setRowPairVisible("#mediaPngPackLbl", "#mediaPngPackRow", isPng);
+
+  $("#gifTransparentBgWrap")?.classList.toggle("hidden", !canTransparent);
+  $("#gifForeverWrap")?.classList.toggle("hidden", !(isGif || isApng));
+  const pbLbl = $("#gifPlaybackLbl");
+  if (pbLbl) pbLbl.textContent = (isGif || isApng) ? "Playback:" : "Sequence:";
+
+  // Update Output type labels for sequence folders vs container files
+  const outTypeSel = $("#gifOutputType");
+  if (outTypeSel) {
+    const labels = meta.sequence
+      ? {
+          single_file: "Single folder",
+          per_animation: "Folder per animation",
+          per_skin: "Folder per skin",
+          per_animation_and_skin: "Folder per animation & skin",
+        }
+      : {
+          single_file: "Single file",
+          per_animation: "File per animation",
+          per_skin: "File per skin",
+          per_animation_and_skin: "File per animation & skin",
+        };
+    for (const opt of outTypeSel.options) {
+      if (labels[opt.value]) opt.textContent = labels[opt.value];
+    }
+  }
+
+  // Update FPS slider bounds for GIF (24..90) vs Images/Video (1..120)
+  const fpsSlider = $("#gifFpsSlider");
+  const fpsInput = $("#gifFps");
+  if (fpsSlider && fpsInput) {
+    fpsSlider.dataset.min = String(meta.minFps);
+    fpsSlider.dataset.max = String(meta.maxFps);
+    fpsInput.min = String(meta.minFps);
+    fpsInput.max = String(meta.maxFps);
+    const clamped = clampMediaFps(fpsInput.value, dtype);
+    fpsInput.value = String(clamped);
+    updateSpineSliderVisual(fpsSlider);
+  }
+  updateSpineSliderVisual($("#mediaCompressionSlider"));
+  updateSpineSliderVisual($("#mediaQuality100Slider"));
+}
+
+function syncMediaOutputPathForFormat(prevType, nextType) {
+  if (!isMediaExportType(nextType)) return;
+  const outInput = $("#gifOutputPath");
+  if (!outInput) return;
+  const val = outInput.value.trim();
+  const nextMeta = getMediaMeta(nextType);
+  const outType = $("#gifOutputType")?.value || "single_file";
+  const rawSource = currentSummary?.source || currentInputPath || "export";
+  const stem = rawSource.split(/[\\/]/).pop()?.replace(/\.[^.]+$/, "") || "export";
+  const knownMediaExtRe = /\.(gif|png|apng|psd|jpe?g|avi|mov|mp4)$/i;
+
+  if (!val) {
+    const baseDir = ($("#exportOutputFolder")?.value.trim() || defaultOutputDir || getRecentFolders("spineToolkitRecentExportFolders")[0] || "").replace(/[\\/]+$/, "");
+    if (nextMeta.sequence || outType !== "single_file") {
+      outInput.value = baseDir || "";
+    } else if (baseDir) {
+      outInput.value = `${baseDir}\\${stem}.${nextMeta.ext}`;
+    } else {
+      outInput.value = `${stem}.${nextMeta.ext}`;
+    }
+    return;
+  }
+
+  if (nextMeta.sequence || outType !== "single_file") {
+    if (knownMediaExtRe.test(val)) {
+      const idx = Math.max(val.lastIndexOf("\\"), val.lastIndexOf("/"));
+      outInput.value = idx > 0 ? val.slice(0, idx) : "";
+    }
+  } else {
+    if (knownMediaExtRe.test(val)) {
+      outInput.value = val.replace(knownMediaExtRe, `.${nextMeta.ext}`);
+    } else if (prevType && isMediaExportType(prevType) && getMediaMeta(prevType).sequence) {
+      outInput.value = `${val.replace(/[\\/]+$/, "")}\\${stem}.${nextMeta.ext}`;
+    }
+  }
+}
+
 function syncGifDynamicLabels() {
+  const dtype = currentExportDataType();
+  const meta = getMediaMeta(dtype);
+
   const qVal = Math.max(1, Math.min(10, Math.round(Number($("#gifQuality")?.value) || 10)));
   const qLbl = $("#gifQualityLabel");
   if (qLbl) qLbl.textContent = GIF_QUALITY_LABELS[qVal - 1] ?? "Maximum (slowest)";
 
-  const fpsVal = clampFps($("#gifFps")?.value);
+  const compVal = Math.max(0, Math.min(9, Math.round(Number($("#mediaCompression")?.value) ?? 6)));
+  const compLbl = $("#mediaCompressionLabel");
+  if (compLbl) compLbl.textContent = COMPRESSION_LABELS[compVal] ?? "Balanced";
+
+  const mqVal = Math.max(1, Math.min(100, Math.round(Number($("#mediaQuality100")?.value) || 90)));
+  const mqLbl = $("#mediaQuality100Label");
+  if (mqLbl) mqLbl.textContent = `${mqVal}%`;
+
+  const fpsVal = clampMediaFps($("#gifFps")?.value, dtype);
   const fpsLbl = $("#gifFpsLabel");
-  if (fpsLbl) fpsLbl.textContent = formatSecondsPerFrame(fpsVal);
+  if (fpsLbl) fpsLbl.textContent = formatSecondsPerFrame(fpsVal, dtype);
 
   const bgColor = $("#gifBgColor")?.value || "#19e09b";
   const swatch = $("#gifBgSwatch");
   if (swatch) swatch.style.backgroundColor = bgColor;
-  $("#gifBgSwatchWrap")?.classList.toggle("is-transparent", Boolean($("#gifTransparentBg")?.checked));
+  $("#gifBgSwatchWrap")?.classList.toggle("is-transparent", effectiveMediaTransparent());
 
   const outType = $("#gifOutputType")?.value || "single_file";
+  const isFolderMode = meta.sequence || outType !== "single_file";
   const outLbl = $("#gifOutputLabel");
-  if (outLbl) outLbl.textContent = outType === "single_file" ? "Output file:" : "Output folder:";
+  if (outLbl) outLbl.textContent = isFolderMode ? "Output folder:" : "Output file:";
   const browseBtn = $("#gifBrowseBtn");
   if (browseBtn) {
-    browseBtn.title = outType === "single_file" ? "Choose GIF file path" : "Choose GIF output folder";
+    browseBtn.title = isFolderMode
+      ? `Choose ${meta.name} output folder`
+      : `Choose ${meta.name} file path`;
   }
 
   // Crop fields ONLY appear when Crop is enabled!
@@ -9576,7 +11393,7 @@ function populateGifRangeDefaults(force = false) {
     ? ($("#gifAnimSelect")?.value || elements.workspaceAnimation?.value || "")
     : (elements.workspaceAnimation?.value || currentSummary?.animations?.[0]?.name || "");
   const animInfo = currentSummary?.animations?.find(a => a.name === animName);
-  const fps = clampFps($("#gifFps")?.value);
+  const fps = clampMediaFps($("#gifFps")?.value);
   const frames = Math.max(0, Math.round((Number(animInfo?.duration) || 0) * fps));
   startEl.value = "0";
   endEl.value = String(frames);
@@ -9631,14 +11448,18 @@ function populateGifSelectors() {
 
   const outInput = $("#gifOutputPath");
   if (outInput && !outInput.value.trim()) {
+    const dtype = currentExportDataType();
+    const meta = getMediaMeta(dtype);
     const baseDir = ($("#exportOutputFolder")?.value.trim() || defaultOutputDir || getRecentFolders("spineToolkitRecentExportFolders")[0] || "").replace(/[\\/]+$/, "");
     const rawSource = currentSummary?.source || currentInputPath || "export";
     const stem = rawSource.split(/[\\/]/).pop()?.replace(/\.[^.]+$/, "") || "export";
     const outType = $("#gifOutputType")?.value || "single_file";
-    if (baseDir) {
-      outInput.value = outType === "single_file" ? `${baseDir}\\${stem}.gif` : baseDir;
-    } else if (outType === "single_file") {
-      outInput.value = `${stem}.gif`;
+    if (meta.sequence || outType !== "single_file") {
+      outInput.value = baseDir;
+    } else if (baseDir) {
+      outInput.value = `${baseDir}\\${stem}.${meta.ext}`;
+    } else {
+      outInput.value = `${stem}.${meta.ext}`;
     }
   }
 
@@ -9664,6 +11485,7 @@ function initGifSpineSliders() {
       const decimals = step < 1 ? Math.max(0, String(step).split(".")[1]?.length || 1) : 0;
       const finalVal = Math.max(min, Math.min(max, Number(snapped.toFixed(decimals))));
       input.value = String(finalVal);
+      if (input.id === "gifFps") mediaFpsTouched = true;
       updateSpineSliderVisual(field);
       syncGifDynamicLabels();
       onGifSettingChanged(input.id);
@@ -9707,6 +11529,7 @@ function initGifSpineSliders() {
     });
 
     input.addEventListener("input", () => {
+      if (input.id === "gifFps") mediaFpsTouched = true;
       updateSpineSliderVisual(field);
       syncGifDynamicLabels();
       onGifSettingChanged(input.id);
@@ -9730,9 +11553,14 @@ function initGifSpineSliders() {
 }
 
 function collectGifSettings() {
+  const dtype = currentExportDataType();
   const animationsMode = document.querySelector('input[name="gifAnimationsMode"]:checked')?.value || "current";
   const skinsMode = document.querySelector('input[name="gifSkinsMode"]:checked')?.value || "current";
+  const videoEncoding = (dtype === "avi" || dtype === "mov" || dtype === "mp4")
+    ? ($("#mediaEncoding")?.value || mediaEncodingByFormat[dtype] || "")
+    : "";
   return {
+    exportFormat: isMediaExportType(dtype) ? dtype : "gif",
     animationsMode,
     animationName: $("#gifAnimSelect")?.value || null,
     skinsMode,
@@ -9763,7 +11591,12 @@ function collectGifSettings() {
     transparentBg: Boolean($("#gifTransparentBg")?.checked),
     backgroundColor: $("#gifBgColor")?.value || "#19e09b",
     quality: Math.max(1, Math.min(10, Math.round(Number($("#gifQuality")?.value) || 10))),
-    fps: clampFps($("#gifFps")?.value),
+    compression: Math.max(0, Math.min(9, Math.round(Number($("#mediaCompression")?.value) ?? 6))),
+    mediaQuality: Math.max(1, Math.min(100, Math.round(Number($("#mediaQuality100")?.value) || 90))),
+    videoEncoding,
+    psdLayered: $("#mediaPsdLayered") ? Boolean($("#mediaPsdLayered").checked) : true,
+    packAtlas: Boolean($("#mediaPngPack")?.checked),
+    fps: clampMediaFps($("#gifFps")?.value, dtype),
     forever: Boolean($("#gifForever")?.checked),
     includeLastFrame: Boolean($("#gifIncludeLastFrame")?.checked),
   };
@@ -9814,9 +11647,23 @@ function applyGifSettings(g) {
   if (typeof g.transparentBg === "boolean" && $("#gifTransparentBg")) $("#gifTransparentBg").checked = g.transparentBg;
   if (typeof g.backgroundColor === "string" && $("#gifBgColor")) $("#gifBgColor").value = g.backgroundColor;
   if (typeof g.quality === "number" && $("#gifQuality")) $("#gifQuality").value = String(Math.max(1, Math.min(10, Math.round(g.quality))));
-  if (typeof g.fps === "number" && $("#gifFps")) $("#gifFps").value = String(clampFps(g.fps));
+  if (typeof g.compression === "number" && $("#mediaCompression")) $("#mediaCompression").value = String(Math.max(0, Math.min(9, Math.round(g.compression))));
+  if (typeof g.mediaQuality === "number" && $("#mediaQuality100")) $("#mediaQuality100").value = String(Math.max(1, Math.min(100, Math.round(g.mediaQuality))));
+  if (typeof g.videoEncoding === "string" && g.videoEncoding) {
+    const fmt = g.exportFormat || currentExportDataType();
+    if (fmt === "avi" || fmt === "mov" || fmt === "mp4") {
+      mediaEncodingByFormat[fmt] = g.videoEncoding;
+    }
+    if ($("#mediaEncoding") && [...$("#mediaEncoding").options].some(o => o.value === g.videoEncoding)) {
+      $("#mediaEncoding").value = g.videoEncoding;
+    }
+  }
+  if (typeof g.psdLayered === "boolean" && $("#mediaPsdLayered")) $("#mediaPsdLayered").checked = g.psdLayered;
+  if (typeof g.packAtlas === "boolean" && $("#mediaPngPack")) $("#mediaPngPack").checked = g.packAtlas;
+  if (typeof g.fps === "number" && $("#gifFps")) $("#gifFps").value = String(clampMediaFps(g.fps, g.exportFormat || currentExportDataType()));
   if (typeof g.forever === "boolean" && $("#gifForever")) $("#gifForever").checked = g.forever;
   if (typeof g.includeLastFrame === "boolean" && $("#gifIncludeLastFrame")) $("#gifIncludeLastFrame").checked = g.includeLastFrame;
+  syncMediaFormatControls(currentExportDataType());
   for (const field of document.querySelectorAll("#exportGifForm .spine-slider-field")) {
     updateSpineSliderVisual(field);
   }
@@ -9841,24 +11688,39 @@ function syncExportModalUi() {
     jsonLabel.title = isV41 ? "Spine 4.1 JSON export is not yet supported; select Binary (.skel) or switch Format Version to 3.8.75 / 4.3.26" : "";
   }
 
+  const prevType = lastExportDataType;
   const dtype = currentExportDataType();
   const isJson = dtype === "json";
-  const isGif = dtype === "gif";
-  $("#exportDialogCard")?.classList.toggle("is-gif", isGif);
-  $("#exportDataForm")?.classList.toggle("hidden", isGif);
-  $("#exportGifForm")?.classList.toggle("hidden", !isGif);
-  if (isGif) {
+  const isMedia = isMediaExportType(dtype);
+  $("#exportDialogCard")?.classList.toggle("is-gif", isMedia);
+  $("#exportDataForm")?.classList.toggle("hidden", isMedia);
+  $("#exportGifForm")?.classList.toggle("hidden", !isMedia);
+  if (isMedia) {
     $("#exportPackInfo")?.classList.add("hidden");
+    const meta = getMediaMeta(dtype);
+    if (prevType !== dtype) {
+      if (!mediaFpsTouched && $("#gifFps")) {
+        $("#gifFps").value = String(meta.defaultFps);
+      }
+      if (!mediaTransparentTouched && $("#gifTransparentBg")) {
+        $("#gifTransparentBg").checked = Boolean(meta.defaultTransparent);
+      }
+      syncMediaOutputPathForFormat(prevType, dtype);
+    }
+    syncMediaFormatControls(dtype);
+    populateGifSelectors();
+    if (gifPreviewState?.open && prevType !== dtype) {
+      scheduleGifPreviewRefresh(40);
+    }
   } else {
     setGifPreviewOpen(false);
   }
-  $("#exportPaneTitle").textContent = isGif ? "Export GIF" : (isJson ? "Export JSON" : "Export Binary");
+  $("#exportPaneTitle").textContent = isMedia
+    ? getMediaMeta(dtype).title
+    : (isJson ? "Export JSON" : "Export Binary");
   $("#exportFormatLabel")?.classList.toggle("hidden", !isJson);
   $("#exportFormatRow")?.classList.toggle("hidden", !isJson);
-  if (isGif) {
-    populateGifSelectors();
-  }
-  if (!isGif && !exportExtCustom) {
+  if (!isMedia && !exportExtCustom) {
     $("#exportExtensionInput").value = isJson ? ".json" : ".skel";
   }
   const fmtLbl = $("#exportJsonFormatLabel");
@@ -9874,6 +11736,7 @@ function syncExportModalUi() {
     opt.title = "";
     opt.classList.toggle("selected", optVer === exportVersion);
   }
+  lastExportDataType = dtype;
 }
 
 function collectExportSettings() {
@@ -9888,6 +11751,8 @@ function collectExportSettings() {
     animCleanup: Boolean($("#exportAnimCleanup")?.checked),
     warnings: Boolean($("#exportWarnings")?.checked),
     packAtlas: Boolean($("#exportPackAtlas")?.checked),
+    packMode: $("#exportPackMode")?.value || "attachments",
+    packSettings: { ...texturePackSettings },
     openAfter: Boolean($("#exportOpenAfter")?.checked),
     gif: collectGifSettings(),
   };
@@ -9895,7 +11760,7 @@ function collectExportSettings() {
 
 function applyExportSettings(cfg, markVersionManual = false) {
   if (!cfg || typeof cfg !== "object") return;
-  if (cfg.type === "json" || cfg.type === "binary" || cfg.type === "gif") {
+  if (cfg.type === "json" || cfg.type === "binary" || isMediaExportType(cfg.type)) {
     const radio = document.querySelector(`input[name="exportDataType"][value="${cfg.type}"]`);
     if (radio) radio.checked = true;
   }
@@ -9919,6 +11784,12 @@ function applyExportSettings(cfg, markVersionManual = false) {
   if (typeof cfg.animCleanup === "boolean" && $("#exportAnimCleanup")) $("#exportAnimCleanup").checked = cfg.animCleanup;
   if (typeof cfg.warnings === "boolean" && $("#exportWarnings")) $("#exportWarnings").checked = cfg.warnings;
   if (typeof cfg.packAtlas === "boolean" && $("#exportPackAtlas")) $("#exportPackAtlas").checked = cfg.packAtlas;
+  if (typeof cfg.packMode === "string" && $("#exportPackMode")) $("#exportPackMode").value = cfg.packMode;
+  if (cfg.packSettings && typeof cfg.packSettings === "object") {
+    texturePackSettings = { ...defaultTexturePackSettings(), ...cfg.packSettings };
+    saveTexturePackSettings();
+    updateExportPackSummaryTag();
+  }
   if (typeof cfg.openAfter === "boolean" && $("#exportOpenAfter")) $("#exportOpenAfter").checked = cfg.openAfter;
   if (cfg.gif) applyGifSettings(cfg.gif);
   syncExportModalUi();
@@ -10108,9 +11979,266 @@ $("#exportRecentBtn")?.addEventListener("click", event => {
   });
 });
 
-$("#exportPackSettingsBtn")?.addEventListener("click", () => {
-  $("#exportPackInfo")?.classList.toggle("hidden");
+const TP_STORAGE_KEY = "spineToolkitTexturePackSettingsV1";
+function defaultTexturePackSettings() {
+  return {
+    packing: "rectangles",
+    rotation: true,
+    paddingX: 2,
+    paddingY: 2,
+    edgePadding: true,
+    duplicatePadding: false,
+    stripWhitespaceX: false,
+    stripWhitespaceY: false,
+    alphaThreshold: 0,
+    alias: true,
+    ignoreBlankImages: true,
+    fast: false,
+    minWidth: 16,
+    minHeight: 16,
+    maxWidth: 2048,
+    maxHeight: 2048,
+    pot: false,
+    multipleOfFour: false,
+    square: false,
+    outputFormat: "RGBA8888",
+    scale: 1,
+    scaleSuffix: "",
+    scaleResampling: "bicubic",
+    filterMin: "Linear",
+    filterMag: "Linear",
+    wrapX: "ClampToEdge",
+    wrapY: "ClampToEdge",
+    premultiplyAlpha: false,
+    bleed: true,
+    bleedIterations: 2,
+    atlasExtension: ".atlas",
+    flattenPaths: false,
+    combineSubdirectories: false,
+    useIndexes: true,
+    debug: false,
+    repack: false,
+  };
+}
+let texturePackSettings = (() => {
+  try {
+    const raw = localStorage.getItem(TP_STORAGE_KEY);
+    if (raw) return { ...defaultTexturePackSettings(), ...JSON.parse(raw) };
+  } catch {}
+  return defaultTexturePackSettings();
+})();
+function saveTexturePackSettings() {
+  try { localStorage.setItem(TP_STORAGE_KEY, JSON.stringify(texturePackSettings)); } catch {}
+  updateExportPackSummaryTag();
+}
+function updateExportPackSummaryTag() {
+  const tag = $("#exportPackSummaryTag");
+  if (!tag) return;
+  if (!texturePackSettings.repack) {
+    tag.textContent = "Copy";
+    return;
+  }
+  const bits = [texturePackSettings.packing];
+  if (texturePackSettings.pot) bits.push("POT");
+  if (texturePackSettings.premultiplyAlpha) bits.push("PMA");
+  else if (texturePackSettings.bleed) bits.push("Bleed");
+  if (Math.abs((texturePackSettings.scale || 1) - 1) > 1e-4) bits.push(`${texturePackSettings.scale}x`);
+  tag.textContent = `Repack (${bits.join(" · ")})`;
+}
+let packSettingsModalOpen = false;
+function syncTexturePackModalUi() {
+  const s = texturePackSettings;
+  if ($("#tpRepack")) $("#tpRepack").checked = Boolean(s.repack);
+  if ($("#tpPacking")) $("#tpPacking").value = s.packing || "rectangles";
+  if ($("#tpPaddingX")) $("#tpPaddingX").value = String(s.paddingX ?? 2);
+  if ($("#tpPaddingY")) $("#tpPaddingY").value = String(s.paddingY ?? 2);
+  if ($("#tpRotation")) $("#tpRotation").checked = Boolean(s.rotation);
+  if ($("#tpEdgePadding")) $("#tpEdgePadding").checked = Boolean(s.edgePadding);
+  if ($("#tpDuplicatePadding")) $("#tpDuplicatePadding").checked = Boolean(s.duplicatePadding);
+  if ($("#tpFast")) $("#tpFast").checked = Boolean(s.fast);
+  if ($("#tpDebug")) $("#tpDebug").checked = Boolean(s.debug);
+  if ($("#tpStripX")) $("#tpStripX").checked = Boolean(s.stripWhitespaceX);
+  if ($("#tpStripY")) $("#tpStripY").checked = Boolean(s.stripWhitespaceY);
+  if ($("#tpAlphaThreshold")) $("#tpAlphaThreshold").value = String(s.alphaThreshold ?? 0);
+  if ($("#tpAlias")) $("#tpAlias").checked = Boolean(s.alias);
+  if ($("#tpIgnoreBlank")) $("#tpIgnoreBlank").checked = Boolean(s.ignoreBlankImages);
+  if ($("#tpMinWidth")) $("#tpMinWidth").value = String(s.minWidth ?? 16);
+  if ($("#tpMinHeight")) $("#tpMinHeight").value = String(s.minHeight ?? 16);
+  if ($("#tpMaxWidth")) $("#tpMaxWidth").value = String(s.maxWidth ?? 2048);
+  if ($("#tpMaxHeight")) $("#tpMaxHeight").value = String(s.maxHeight ?? 2048);
+  if ($("#tpPot")) $("#tpPot").checked = Boolean(s.pot);
+  if ($("#tpMultipleOfFour")) $("#tpMultipleOfFour").checked = Boolean(s.multipleOfFour);
+  if ($("#tpSquare")) $("#tpSquare").checked = Boolean(s.square);
+  if ($("#tpFormat")) $("#tpFormat").value = s.outputFormat || "RGBA8888";
+  if ($("#tpScale")) $("#tpScale").value = String(s.scale ?? 1);
+  if ($("#tpScaleSuffix")) $("#tpScaleSuffix").value = s.scaleSuffix || "";
+  if ($("#tpResampling")) $("#tpResampling").value = s.scaleResampling || "bicubic";
+  if ($("#tpFilterMin")) $("#tpFilterMin").value = s.filterMin || "Linear";
+  if ($("#tpFilterMag")) $("#tpFilterMag").value = s.filterMag || "Linear";
+  if ($("#tpWrapX")) $("#tpWrapX").value = s.wrapX || "ClampToEdge";
+  if ($("#tpWrapY")) $("#tpWrapY").value = s.wrapY || "ClampToEdge";
+  if ($("#tpPma")) $("#tpPma").checked = Boolean(s.premultiplyAlpha);
+  if ($("#tpBleed")) $("#tpBleed").checked = Boolean(s.bleed);
+  if ($("#tpBleedIters")) $("#tpBleedIters").value = String(s.bleedIterations ?? 2);
+  if ($("#tpAtlasExt")) $("#tpAtlasExt").value = s.atlasExtension || ".atlas";
+  if ($("#tpFlattenPaths")) $("#tpFlattenPaths").checked = Boolean(s.flattenPaths);
+  if ($("#tpCombineSubdirs")) $("#tpCombineSubdirs").checked = Boolean(s.combineSubdirectories);
+  if ($("#tpUseIndexes")) $("#tpUseIndexes").checked = Boolean(s.useIndexes);
+  updateExportPackSummaryTag();
+}
+function readTexturePackModalUi() {
+  const num = (id, fallback, min, max) => {
+    const v = Number($(id)?.value);
+    return Number.isFinite(v) ? Math.max(min, Math.min(max, v)) : fallback;
+  };
+  texturePackSettings = {
+    packing: $("#tpPacking")?.value || "rectangles",
+    rotation: Boolean($("#tpRotation")?.checked),
+    paddingX: Math.round(num("#tpPaddingX", 2, 0, 64)),
+    paddingY: Math.round(num("#tpPaddingY", 2, 0, 64)),
+    edgePadding: Boolean($("#tpEdgePadding")?.checked),
+    duplicatePadding: Boolean($("#tpDuplicatePadding")?.checked),
+    stripWhitespaceX: Boolean($("#tpStripX")?.checked),
+    stripWhitespaceY: Boolean($("#tpStripY")?.checked),
+    alphaThreshold: Math.round(num("#tpAlphaThreshold", 0, 0, 255)),
+    alias: Boolean($("#tpAlias")?.checked),
+    ignoreBlankImages: Boolean($("#tpIgnoreBlank")?.checked),
+    fast: Boolean($("#tpFast")?.checked),
+    minWidth: Math.round(num("#tpMinWidth", 16, 16, 8192)),
+    minHeight: Math.round(num("#tpMinHeight", 16, 16, 8192)),
+    maxWidth: Math.round(num("#tpMaxWidth", 2048, 16, 8192)),
+    maxHeight: Math.round(num("#tpMaxHeight", 2048, 16, 8192)),
+    pot: Boolean($("#tpPot")?.checked),
+    multipleOfFour: Boolean($("#tpMultipleOfFour")?.checked),
+    square: Boolean($("#tpSquare")?.checked),
+    outputFormat: $("#tpFormat")?.value || "RGBA8888",
+    scale: num("#tpScale", 1, 0.05, 8),
+    scaleSuffix: ($("#tpScaleSuffix")?.value || "").trim(),
+    scaleResampling: $("#tpResampling")?.value || "bicubic",
+    filterMin: $("#tpFilterMin")?.value || "Linear",
+    filterMag: $("#tpFilterMag")?.value || "Linear",
+    wrapX: $("#tpWrapX")?.value || "ClampToEdge",
+    wrapY: $("#tpWrapY")?.value || "ClampToEdge",
+    premultiplyAlpha: Boolean($("#tpPma")?.checked),
+    bleed: Boolean($("#tpBleed")?.checked),
+    bleedIterations: Math.round(num("#tpBleedIters", 2, 1, 8)),
+    atlasExtension: ($("#tpAtlasExt")?.value || ".atlas").trim() || ".atlas",
+    flattenPaths: Boolean($("#tpFlattenPaths")?.checked),
+    combineSubdirectories: Boolean($("#tpCombineSubdirs")?.checked),
+    useIndexes: Boolean($("#tpUseIndexes")?.checked),
+    debug: Boolean($("#tpDebug")?.checked),
+    repack: Boolean($("#tpRepack")?.checked),
+  };
+  saveTexturePackSettings();
+}
+function openPackSettingsModal(standalone = false) {
+  closeHeaderPopovers();
+  syncTexturePackModalUi();
+  $("#tpStandaloneSection")?.classList.toggle("hidden", !standalone);
+  $("#tpStatusMsg")?.classList.add("hidden");
+  if (standalone) {
+    if ($("#tpInputPath") && !$("#tpInputPath").value && selectedAtlas()) {
+      $("#tpInputPath").value = selectedAtlas();
+    }
+    if ($("#tpOutputDir") && !$("#tpOutputDir").value) {
+      $("#tpOutputDir").value = $("#exportOutputFolder")?.value || "";
+    }
+  }
+  $("#packSettingsModal")?.classList.remove("hidden");
+  packSettingsModalOpen = true;
+}
+function closePackSettingsModal() {
+  readTexturePackModalUi();
+  $("#packSettingsModal")?.classList.add("hidden");
+  packSettingsModalOpen = false;
+}
+
+$("#menuTexturePackerBtn")?.addEventListener("click", () => openPackSettingsModal(true));
+$("#exportPackSettingsBtn")?.addEventListener("click", () => openPackSettingsModal(false));
+$("#tpModalCloseBtn")?.addEventListener("click", closePackSettingsModal);
+$("#tpOkBtn")?.addEventListener("click", closePackSettingsModal);
+$("#packSettingsModal")?.addEventListener("click", event => {
+  if (event.target === $("#packSettingsModal")) closePackSettingsModal();
 });
+$("#tpDefaultsBtn")?.addEventListener("click", () => {
+  texturePackSettings = defaultTexturePackSettings();
+  syncTexturePackModalUi();
+  saveTexturePackSettings();
+});
+$("#tpBrowseInputDirBtn")?.addEventListener("click", async () => {
+  const dir = await open({ directory: true, multiple: false });
+  if (dir && $("#tpInputPath")) $("#tpInputPath").value = dir;
+});
+$("#tpBrowseAtlasFileBtn")?.addEventListener("click", async () => {
+  const file = await open({ multiple: false, filters: [{ name: "Spine Atlas", extensions: ["atlas"] }] });
+  if (file && $("#tpInputPath")) $("#tpInputPath").value = file;
+});
+$("#tpBrowseOutputBtn")?.addEventListener("click", async () => {
+  const dir = await open({ directory: true, multiple: false });
+  if (dir && $("#tpOutputDir")) $("#tpOutputDir").value = dir;
+});
+$("#tpRunPackBtn")?.addEventListener("click", async () => {
+  readTexturePackModalUi();
+  const statusEl = $("#tpStatusMsg");
+  const showTpStatus = (msg, err = false) => {
+    if (!statusEl) return;
+    statusEl.textContent = msg;
+    statusEl.classList.toggle("is-error", err);
+    statusEl.classList.remove("hidden");
+  };
+  const inputDir = $("#tpInputPath")?.value.trim() || "";
+  const outputDir = $("#tpOutputDir")?.value.trim() || "";
+  const atlasName = $("#tpAtlasName")?.value.trim() || "atlas";
+  const spineVersion = $("#tpTargetVersion")?.value || "4.3.26";
+  if (!inputDir || !outputDir) {
+    showTpStatus("Please specify both Input PNG folder and Output folder.", true);
+    return;
+  }
+  try {
+    showTpStatus("Packing texture atlas...");
+    const report = await invoke("pack_texture_atlas", {
+      inputDir,
+      outputDir,
+      atlasName,
+      settings: texturePackSettings,
+      spineVersion,
+    });
+    const dims = (report.pageSizes || []).map(([w, h]) => `${w}x${h}`).join(", ");
+    const msg = `Packed ${report.regionCount} region(s) across ${report.pageCount} page(s) [${dims}]`
+      + (report.aliasedCount ? `, ${report.aliasedCount} aliased` : "")
+      + (report.skippedBlankCount ? `, ${report.skippedBlankCount} blank skipped` : "")
+      + ".";
+    showTpStatus(msg, false);
+    setMessage(msg);
+  } catch (err) {
+    showTpStatus(String(err), true);
+  }
+});
+$("#tpRunUnpackBtn")?.addEventListener("click", async () => {
+  const statusEl = $("#tpStatusMsg");
+  const showTpStatus = (msg, err = false) => {
+    if (!statusEl) return;
+    statusEl.textContent = msg;
+    statusEl.classList.toggle("is-error", err);
+    statusEl.classList.remove("hidden");
+  };
+  const atlasPath = $("#tpInputPath")?.value.trim() || "";
+  const outputDir = $("#tpOutputDir")?.value.trim() || "";
+  if (!atlasPath || !outputDir) {
+    showTpStatus("Please specify both .atlas file path and Output folder.", true);
+    return;
+  }
+  try {
+    showTpStatus("Unpacking atlas regions...");
+    const files = await invoke("unpack_texture_atlas", { atlasPath, outputDir });
+    const msg = `Unpacked ${files.length} PNG region(s) to ${outputDir}.`;
+    showTpStatus(msg, false);
+    setMessage(msg);
+  } catch (err) {
+    showTpStatus(String(err), true);
+  }
+});
+updateExportPackSummaryTag();
 
 $("#exportSavePresetBtn")?.addEventListener("click", async () => {
   const settings = collectExportSettings();
@@ -10189,9 +12317,11 @@ let gifExportPollTimer = 0;
 
 function buildGifBackendOptions(cfg, input) {
   const g = cfg.gif;
+  const exportFormat = isMediaExportType(cfg.type) ? cfg.type : (g.exportFormat || "gif");
   return {
     input,
     atlas: selectedAtlas(),
+    exportFormat,
     animationsMode: g.animationsMode,
     animationName: g.animationName,
     currentAnimation: elements.workspaceAnimation?.value || null,
@@ -10224,6 +12354,12 @@ function buildGifBackendOptions(cfg, input) {
     transparentBg: g.transparentBg,
     backgroundColor: g.backgroundColor,
     quality: g.quality,
+    compression: g.compression ?? 6,
+    mediaQuality: g.mediaQuality ?? 90,
+    videoEncoding: g.videoEncoding || "",
+    psdLayered: g.psdLayered !== false,
+    packAtlas: Boolean(g.packAtlas),
+    packSettings: exportFormat === "png" && g.packAtlas ? { ...texturePackSettings } : null,
     fps: g.fps,
     forever: g.forever,
     includeLastFrame: g.includeLastFrame,
@@ -10232,8 +12368,15 @@ function buildGifBackendOptions(cfg, input) {
 }
 
 function resetGifSettingsToDefaults() {
+  const dtype = currentExportDataType();
+  const meta = getMediaMeta(dtype);
   const keepPath = $("#gifOutputPath")?.value || "";
+  mediaFpsTouched = false;
+  mediaTransparentTouched = false;
+  if (dtype === "avi" || dtype === "mov") mediaEncodingByFormat[dtype] = "png";
+  if (dtype === "mp4") mediaEncodingByFormat.mp4 = "h264";
   applyGifSettings({
+    exportFormat: isMediaExportType(dtype) ? dtype : "gif",
     animationsMode: "current",
     skinsMode: "current",
     outputType: "single_file",
@@ -10255,10 +12398,15 @@ function resetGifSettingsToDefaults() {
     colorDither: 50,
     alphaThreshold: 8,
     alphaDither: 40,
-    transparentBg: false,
+    transparentBg: Boolean(meta.defaultTransparent),
     backgroundColor: "#19e09b",
     quality: 10,
-    fps: 50,
+    compression: 6,
+    mediaQuality: 90,
+    videoEncoding: meta.encodings ? meta.encodings[0].value : "",
+    psdLayered: true,
+    packAtlas: false,
+    fps: meta.defaultFps,
     forever: true,
     includeLastFrame: false,
   });
@@ -10323,11 +12471,14 @@ function formatApproxBytes(bytes) {
 function updateGifPreviewBadge() {
   const badge = $("#gifPreviewMetaBadge");
   if (!badge) return;
+  const dtype = currentExportDataType();
   const vp = gifPreviewEffectiveViewport();
   const { outW, outH } = gifPreviewComputeOutputSize(vp);
   const repeat = Math.max(1, Math.min(10, Math.round(Number($("#gifRepeat")?.value) || 1)));
   const frames = Math.max(1, gifPreviewState.totalFrames || 1);
-  const est = Math.max(512, Math.round(781 + gifPreviewState.bytesPerPixel * outW * outH * frames * repeat * 0.85));
+  const overhead = dtype === "gif" ? 781 : ((dtype === "avi" || dtype === "mov" || dtype === "mp4") ? 4096 : 256);
+  const scale = dtype === "gif" ? 0.85 : 1.0;
+  const est = Math.max(512, Math.round(overhead + gifPreviewState.bytesPerPixel * outW * outH * frames * repeat * scale));
   badge.textContent = `${outW}x${outH}, ${formatApproxBytes(est)}`;
 }
 
@@ -10526,8 +12677,8 @@ function renderGifPreviewCanvas() {
   const boxR = boxL + boxW;
   const boxB = boxT + boxH;
 
-  // 2. Solid background fill inside export box when Transparent is OFF
-  const transparentBg = Boolean($("#gifTransparentBg")?.checked);
+  // 2. Solid background fill inside export box when Transparent is OFF (or format is opaque)
+  const transparentBg = effectiveMediaTransparent();
   if (!transparentBg) {
     ctx.fillStyle = $("#gifBgColor")?.value || "#19e09b";
     ctx.fillRect(boxL, boxT, boxW, boxH);
@@ -10691,7 +12842,7 @@ function startGifPreviewLoop() {
     }
     const dt = Math.min(100, Math.max(0, now - gifPreviewState.lastTick));
     gifPreviewState.lastTick = now;
-    const frameDelayMs = Math.max(10, (gifPreviewState.currentFrame?.delayCs || Math.round(100 / Math.max(24, gifPreviewState.fps))) * 10);
+    const frameDelayMs = Math.max(8, (gifPreviewState.currentFrame?.delayCs || Math.round(100 / Math.max(1, gifPreviewState.fps))) * 10);
     gifPreviewState.accumMs += dt;
     if (gifPreviewState.accumMs >= frameDelayMs) {
       gifPreviewState.accumMs %= frameDelayMs;
@@ -10722,7 +12873,7 @@ async function refreshGifPreview(refitViewport = false) {
     gifPreviewState.hasAutoBounds = true;
     gifPreviewState.totalFrames = Math.max(1, Number(init.totalFrames) || 1);
     gifPreviewState.startFrame = Number(init.startFrame) || 0;
-    gifPreviewState.fps = clampFps(init.fps || $("#gifFps")?.value);
+    gifPreviewState.fps = clampMediaFps(init.fps || $("#gifFps")?.value);
     gifPreviewState.duration = Number(init.duration) || 0;
     gifPreviewState.bytesPerPixel = Number(init.bytesPerPixel) || 0.22;
     gifPreviewState.frameCache.clear();
@@ -10788,7 +12939,7 @@ function onGifSettingChanged(controlId = "") {
 }
 
 function setGifPreviewOpen(open) {
-  const next = Boolean(open) && currentExportDataType() === "gif";
+  const next = Boolean(open) && isMediaExportType(currentExportDataType());
   gifPreviewState.open = next;
   $("#gifPreviewToggleBtn")?.classList.toggle("active", next);
   $("#gifPreviewToggleBtn")?.setAttribute("aria-pressed", String(next));
@@ -10851,7 +13002,7 @@ $("#gifDefaultsBtn")?.addEventListener("click", () => {
 
 $("#gifPreviewToggleBtn")?.addEventListener("click", () => {
   if (!currentSummary || !currentInputPath) {
-    setMessage("Please import Spine data before previewing GIF.", true);
+    setMessage("Please import Spine data before opening preview.", true);
     return;
   }
   setGifPreviewOpen(!gifPreviewState.open);
@@ -10881,14 +13032,17 @@ $("#gifSkinSelect")?.addEventListener("change", () => {
 });
 
 $("#gifOutputType")?.addEventListener("change", () => {
+  const dtype = currentExportDataType();
+  const meta = getMediaMeta(dtype);
   const outInput = $("#gifOutputPath");
   const outType = $("#gifOutputType").value;
+  const knownMediaExtRe = /\.(gif|png|apng|psd|jpe?g|avi|mov|mp4)$/i;
   if (outInput && outInput.value.trim()) {
     const val = outInput.value.trim();
-    if (outType === "single_file" && !/\.gif$/i.test(val)) {
+    if (!meta.sequence && outType === "single_file" && !knownMediaExtRe.test(val)) {
       const stem = (currentSummary?.source || currentInputPath || "export").split(/[\\/]/).pop()?.replace(/\.[^.]+$/, "") || "export";
-      outInput.value = `${val.replace(/[\\/]+$/, "")}\\${stem}.gif`;
-    } else if (outType !== "single_file" && /\.gif$/i.test(val)) {
+      outInput.value = `${val.replace(/[\\/]+$/, "")}\\${stem}.${meta.ext}`;
+    } else if ((meta.sequence || outType !== "single_file") && knownMediaExtRe.test(val)) {
       const idx = Math.max(val.lastIndexOf("\\"), val.lastIndexOf("/"));
       if (idx > 0) outInput.value = val.slice(0, idx);
     }
@@ -10897,13 +13051,15 @@ $("#gifOutputType")?.addEventListener("change", () => {
 });
 
 $("#gifBrowseBtn")?.addEventListener("click", async () => {
+  const dtype = currentExportDataType();
+  const meta = getMediaMeta(dtype);
   const outType = $("#gifOutputType")?.value || "single_file";
   const current = $("#gifOutputPath")?.value.trim() || "";
   let selected = null;
-  if (outType === "single_file" && typeof save === "function") {
+  if (!meta.sequence && outType === "single_file" && typeof save === "function") {
     selected = await save({
-      filters: [{ name: "GIF Image", extensions: ["gif"] }],
-      defaultPath: current || "export.gif",
+      filters: [{ name: meta.filterName, extensions: meta.filterExts }],
+      defaultPath: current || `export.${meta.ext}`,
     });
   } else {
     selected = await open({ directory: true, multiple: false });
@@ -10958,9 +13114,22 @@ $("#gifSizeMode")?.addEventListener("change", () => {
 });
 
 $("#gifTransparentBg")?.addEventListener("change", () => {
+  mediaTransparentTouched = true;
   syncGifDynamicLabels();
   onGifSettingChanged("gifTransparentBg");
 });
+$("#mediaEncoding")?.addEventListener("change", () => {
+  const dtype = currentExportDataType();
+  if (dtype === "avi" || dtype === "mov" || dtype === "mp4") {
+    mediaEncodingByFormat[dtype] = $("#mediaEncoding").value;
+  }
+  syncMediaFormatControls(dtype);
+  syncGifDynamicLabels();
+  onGifSettingChanged("mediaEncoding");
+});
+$("#mediaPsdLayered")?.addEventListener("change", () => onGifSettingChanged("mediaPsdLayered"));
+$("#mediaPngPack")?.addEventListener("change", () => onGifSettingChanged("mediaPngPack"));
+$("#mediaPngPackSettingsBtn")?.addEventListener("click", () => openPackSettingsModal(false));
 $("#gifBgColor")?.addEventListener("input", () => {
   syncGifDynamicLabels();
   onGifSettingChanged("gifBgColor");
@@ -11246,10 +13415,11 @@ $("#exportConfirmBtn")?.addEventListener("click", async () => {
     const input = requireInput();
     const cfg = collectExportSettings();
 
-    if (cfg.type === "gif") {
+    if (isMediaExportType(cfg.type)) {
+      const meta = getMediaMeta(cfg.type);
       const g = cfg.gif;
       if (!g.outputPath) {
-        setMessage("Please choose an Output file/folder for GIF.", true);
+        setMessage(`Please choose an Output ${meta.sequence ? "folder" : "file/folder"} for ${meta.name}.`, true);
         $("#gifOutputPath")?.focus();
         return;
       }
@@ -11264,8 +13434,10 @@ $("#exportConfirmBtn")?.addEventListener("click", async () => {
       stopGifPreviewLoop();
 
       const stem = (g.outputPath.split(/[\\/]/).pop() || currentSummary?.source || "export")
-        .replace(/\.gif$/i, "")
+        .replace(/\.(gif|png|apng|psd|jpe?g|avi|mov|mp4)$/i, "")
         .replace(/\.[^.]+$/, "") || "export";
+      const progressTitleEl = $("#gifProgressTitle");
+      if (progressTitleEl) progressTitleEl.textContent = `Exporting ${meta.name}...`;
       showGifProgressModal(stem, 0, Math.max(1, gifPreviewState.totalFrames || 1), 0);
 
       let started;
@@ -11306,7 +13478,7 @@ $("#exportConfirmBtn")?.addEventListener("click", async () => {
                 closeExportModal();
                 const fileCount = prog.files?.length ?? 0;
                 const warnNote = prog.warnings?.length ? ` (${prog.warnings.join(" ")})` : "";
-                setMessage(`Exported ${fileCount} GIF file${fileCount === 1 ? "" : "s"} (${g.fps} FPS) -> ${prog.files?.[0] || g.outputPath}.${warnNote}`);
+                setMessage(`Exported ${fileCount} ${meta.name} file${fileCount === 1 ? "" : "s"} (${g.fps} FPS) -> ${prog.files?.[0] || g.outputPath}.${warnNote}`);
                 resolve();
               }, 220);
               return;
@@ -11317,7 +13489,7 @@ $("#exportConfirmBtn")?.addEventListener("click", async () => {
                 gifPreviewState.playing = true;
                 startGifPreviewLoop();
               }
-              setMessage("GIF export cancelled.");
+              setMessage(`${meta.name} export cancelled.`);
               resolve();
               return;
             }
@@ -11327,7 +13499,7 @@ $("#exportConfirmBtn")?.addEventListener("click", async () => {
                 gifPreviewState.playing = true;
                 startGifPreviewLoop();
               }
-              setMessage(prog.error || "GIF export encountered an unknown error.", true);
+              setMessage(prog.error || `${meta.name} export encountered an unknown error.`, true);
               resolve();
               return;
             }
@@ -11353,7 +13525,7 @@ $("#exportConfirmBtn")?.addEventListener("click", async () => {
       return;
     }
     if (cfg.type !== "json" && cfg.type !== "binary") {
-      setMessage("Currently only JSON, Binary, and GIF export are supported.", true);
+      setMessage("Unsupported export format.", true);
       return;
     }
     setBusy(true);
@@ -11372,6 +13544,8 @@ $("#exportConfirmBtn")?.addEventListener("click", async () => {
       animationCleanup: cfg.animCleanup,
       warnings: cfg.warnings,
       openAfterExport: cfg.openAfter,
+      packMode: $("#exportPackMode")?.value || "attachments",
+      packSettings: texturePackSettings,
     });
     pushRecentFolder("spineToolkitRecentExportFolders", cfg.outputDir);
     try {
@@ -11726,7 +13900,7 @@ window.addEventListener("resize", () => {
   if (getAnimRecycledState().open) positionAnimationRecycledMenu();
 });
 
-// ── Spine Graph Curve Editor (Views > Graph - classic normalized 0..1 curve) ──
+// ── Spine 4.x Value-vs-Time Graph Editor (Views > Graph — spine-graph) ──
 (function initGraphTabController() {
   const CUSTOM_PRESETS_KEY = "spineToolkitGraphCustomPresets";
   const DEFAULT_CURVE_KEY = "spineToolkitGraphDefaultCurve";
@@ -11744,67 +13918,99 @@ window.addEventListener("resize", () => {
     { id: "spring", name: "Spring", curveType: "bezier", c1: 0.35, c2: -0.3, c3: 0.65, c4: 1.3 },
   ];
 
+  const CHANNEL_COLORS = {
+    rotate: "#57d66b",
+    translate: "#ff6e66",
+    translatex: "#ff6e66",
+    translatey: "#57b8ff",
+    scale: "#ffb84d",
+    scalex: "#ffb84d",
+    scaley: "#d288ff",
+    shear: "#ff7eb6",
+    shearx: "#ff7eb6",
+    sheary: "#4de2cf",
+    other: "#9cb4ff",
+  };
+
+  const NON_NUMERIC_PROPS = new Set([
+    "attachment",
+    "color",
+    "rgba",
+    "rgb",
+    "rgba2",
+    "rgb2",
+    "twoColor",
+    "dark",
+    "drawOrder",
+    "events",
+    "deform",
+  ]);
+
+  const ALL_FILTER_CHANNELS = [
+    "rotate", "translatex", "translatey", "scalex", "scaley", "shearx", "sheary", "other",
+  ];
+
   const graphState = {
     lockEnabled: false,
-    lockedKeys: [], // [{ timelineId, animation, path, index }]
-    primaryUid: null,
-    activeChannel: null, // "rotate" | "translate" | "scale" | "shear" | "all"
+    lockedPaths: [], // [{ animation, path }]
+    primaryUid: null, // timeline.id + "\0" + index
+    primaryCurveId: null,
+    activeChannel: "all",
+    hiddenCurveKeys: new Set(), // stable keys `${JSON.stringify(path)}:${field}` hidden via visibility dots
+    collapsedGroups: new Set(), // collapsed bone/group names in Rows sidebar
+    hideToolbar: false,
+    hideRows: false,
+    filtersEnabled: true,
+    enabledFilters: new Set(ALL_FILTER_CHANNELS),
     dirty: false,
     clipboardCurve: null,
     storedCurve: null,
-    autoFit: true,
-    zoomPad: 0.28,
-    draftCurve: null,
-    dragHandle: 0, // 0 = none, 1 = (c1,c2), 2 = (c3,c4)
-    hoverHandle: 0,
-    viewBox: null, // { xMin, xMax, yMin, yMax, left, top, plotW, plotH }
-    secondaryPolylines: [],
+    autoZoom: true,
+    separateHandles: false,
+    showAllHandles: false,
+    autoSegments: new Set(), // keyframeUid(tl, idx) marked Auto
+    view: { frameMin: -2, frameMax: 32, valMin: -50, valMax: 50 },
+    plotRect: null, // { padL, padR, padT, padB, plotW, plotH, cssW, cssH, fps }
+    renderedCurves: [],
+    renderedKeys: [], // hit-testable key nodes
+    renderedHandles: [], // hit-testable handle nodes
+    hoverTarget: null, // { kind: "key"|"handle"|"ruler", ... }
+    interaction: null,
     previewTimer: 0,
     previewInFlight: false,
     pendingPreviewSpec: null,
+    scrubTimer: 0,
+    pendingScrubTime: null,
+    lastAnimKey: "",
   };
+
+  function curveStableKey(curve) {
+    return `${JSON.stringify(curve.timeline.path)}:${curve.field}`;
+  }
+
+  function curveFilterBucket(ch) {
+    return ALL_FILTER_CHANNELS.includes(ch) ? ch : "other";
+  }
+
+  function hasActiveFilterRestriction() {
+    return graphState.enabledFilters.size < ALL_FILTER_CHANNELS.length;
+  }
 
   function isGraphTabVisible() {
     const content = $("#dockGraphContent");
-    const panel = $("#dockedLeftPanel");
-    return Boolean(content?.classList.contains("active") && !panel?.classList.contains("collapsed"));
-  }
-
-  function timelineChannelKey(timeline) {
-    const path = timeline?.path || [];
-    if (path[0] === "bones") {
-      const prop = path.at(-1) || "";
-      if ([
-        "rotate",
-        "translate",
-        "scale",
-        "shear",
-        "translatex",
-        "translatey",
-        "scalex",
-        "scaley",
-        "shearx",
-        "sheary",
-      ].includes(prop)) {
-        return prop;
-      }
+    if (!content || !content.classList.contains("active")) return false;
+    const dockPane = content.closest(".spine-dock-pane, .docked-panel");
+    if (!dockPane) return true;
+    if (dockPane.classList.contains("collapsed") || dockPane.classList.contains("hidden") || dockPane.classList.contains("mode-hidden")) {
+      return false;
     }
-    return path.at(-1) || "other";
+    const rect = content.getBoundingClientRect();
+    return rect.width > 10 && rect.height > 10;
   }
 
-  function channelDisplayLabel(ch) {
-    if (ch === "rotate") return "↻ Rotate";
-    if (ch === "translate") return "✥ Translate";
-    if (ch === "translatex") return "✥ Translate X";
-    if (ch === "translatey") return "✥ Translate Y";
-    if (ch === "scale") return "▧ Scale";
-    if (ch === "scalex") return "▧ Scale X";
-    if (ch === "scaley") return "▧ Scale Y";
-    if (ch === "shear") return "▱ Shear";
-    if (ch === "shearx") return "▱ Shear X";
-    if (ch === "sheary") return "▱ Shear Y";
-    if (ch === "all") return "Chung";
-    return ch;
+  function isSpine4Version() {
+    const v = String(currentSummary?.spine_version || currentSummary?.export_version || "3.8").trim();
+    return !v.startsWith("3.");
   }
 
   function clamp01(v, fallback = 0) {
@@ -11823,40 +14029,244 @@ window.addEventListener("resize", () => {
     return Math.round(v * 10000) / 10000;
   }
 
-  function parseFrameCurve(timeline, index) {
-    const frames = timeline?.frames;
-    if (!Array.isArray(frames) || index < 0 || index >= frames.length) {
-      return { curveType: "none", c1: 0, c2: 0, c3: 1, c4: 1 };
+  function roundVal(v) {
+    return Math.round(v * 100) / 100;
+  }
+
+  function channelDisplayLabel(ch) {
+    if (ch === "all") return "All";
+    if (ch === "rotate") return "↻ Rotate";
+    if (ch === "translate") return "✥ Translate";
+    if (ch === "translatex") return "✥ X";
+    if (ch === "translatey") return "✥ Y";
+    if (ch === "scale") return "▧ Scale";
+    if (ch === "scalex") return "▧ Scale X";
+    if (ch === "scaley") return "▧ Scale Y";
+    if (ch === "shear") return "▱ Shear";
+    if (ch === "shearx") return "▱ Shear X";
+    if (ch === "sheary") return "▱ Shear Y";
+    return ch;
+  }
+
+  function channelColor(ch) {
+    return CHANNEL_COLORS[ch] || CHANNEL_COLORS.other;
+  }
+
+  function isNumericTimeline(tl) {
+    if (!tl || !Array.isArray(tl.frames) || tl.frames.length === 0) return false;
+    const prop = String(tl.path?.at(-1) || "");
+    if (NON_NUMERIC_PROPS.has(prop)) return false;
+    if (tl.path?.[0] === "slots" || tl.path?.[0] === "deform" || tl.path?.[0] === "attachments") return false;
+    if (tl.path?.[0] === "bones") {
+      return [
+        "rotate",
+        "translate",
+        "translatex",
+        "translatey",
+        "scale",
+        "scalex",
+        "scaley",
+        "shear",
+        "shearx",
+        "sheary",
+      ].includes(prop);
     }
-    if (index + 1 >= frames.length) {
-      return { curveType: "last", c1: 0, c2: 0, c3: 1, c4: 1 };
+    // Check if frames carry numeric scalar fields (e.g. ik/transform/path constraint mix/position)
+    const sample = tl.frames.find(f => f && typeof f === "object");
+    if (!sample) return false;
+    return Object.entries(sample).some(
+      ([k, v]) => k !== "time" && k !== "curve" && k !== "c2" && k !== "c3" && k !== "c4" && typeof v === "number",
+    );
+  }
+
+  function defaultValueForProp(prop) {
+    if (prop === "scale" || prop === "scalex" || prop === "scaley") return 1;
+    return 0;
+  }
+
+  function extractTimelineCurveDefs(tl) {
+    const prop = String(tl.path?.at(-1) || "other");
+    const targetName = tl.path?.[1] || tl.label || "Timeline";
+    if (prop === "translate" || prop === "scale" || prop === "shear") {
+      const def = defaultValueForProp(prop);
+      return [
+        {
+          id: `${tl.id}:x`,
+          timeline: tl,
+          axisIdx: 0,
+          field: "x",
+          channel: `${prop}x`,
+          color: channelColor(`${prop}x`),
+          label: `${targetName} · ${prop} X`,
+          defaultVal: def,
+          isTwoAxis: true,
+        },
+        {
+          id: `${tl.id}:y`,
+          timeline: tl,
+          axisIdx: 1,
+          field: "y",
+          channel: `${prop}y`,
+          color: channelColor(`${prop}y`),
+          label: `${targetName} · ${prop} Y`,
+          defaultVal: def,
+          isTwoAxis: true,
+        },
+      ];
+    }
+    if (prop === "rotate") {
+      return [{
+        id: `${tl.id}:rot`,
+        timeline: tl,
+        axisIdx: 0,
+        field: "angle",
+        channel: "rotate",
+        color: channelColor("rotate"),
+        label: `${targetName} · rotate`,
+        defaultVal: 0,
+        isTwoAxis: false,
+      }];
+    }
+    if (["translatex", "translatey", "scalex", "scaley", "shearx", "sheary"].includes(prop)) {
+      return [{
+        id: `${tl.id}:val`,
+        timeline: tl,
+        axisIdx: 0,
+        field: "value",
+        channel: prop,
+        color: channelColor(prop),
+        label: `${targetName} · ${prop}`,
+        defaultVal: defaultValueForProp(prop),
+        isTwoAxis: false,
+      }];
+    }
+    // Generic numeric constraint timeline
+    const sample = tl.frames.find(f => f && typeof f === "object") || {};
+    const numKey = Object.keys(sample).find(
+      k => k !== "time" && k !== "curve" && k !== "c2" && k !== "c3" && k !== "c4" && typeof sample[k] === "number",
+    ) || "value";
+    return [{
+      id: `${tl.id}:${numKey}`,
+      timeline: tl,
+      axisIdx: 0,
+      field: numKey,
+      channel: prop,
+      color: channelColor("other"),
+      label: `${targetName} · ${prop}`,
+      defaultVal: 0,
+      isTwoAxis: false,
+    }];
+  }
+
+  function readFrameAxisValue(frame, def) {
+    if (!frame || typeof frame !== "object") return def.defaultVal;
+    if (def.channel === "rotate") {
+      if (typeof frame.angle === "number" && Number.isFinite(frame.angle)) return frame.angle;
+      if (typeof frame.value === "number" && Number.isFinite(frame.value)) return frame.value;
+      return 0;
+    }
+    const raw = frame[def.field];
+    if (typeof raw === "number" && Number.isFinite(raw)) return raw;
+    if (def.field === "value") {
+      if (typeof frame.x === "number" && Number.isFinite(frame.x)) return frame.x;
+      if (typeof frame.y === "number" && Number.isFinite(frame.y)) return frame.y;
+    }
+    return def.defaultVal;
+  }
+
+  // Parse segment curve into BOTH normalized [c1,c2,c3,c4] and world-space (t,v) control points!
+  function parseSegmentCurve(timeline, index, axisIdx, t0, v0, t1, v1) {
+    const frames = timeline?.frames;
+    const dt = Math.max(1e-5, t1 - t0);
+    const dv = v1 - v0;
+    if (!Array.isArray(frames) || index < 0 || index + 1 >= frames.length) {
+      return {
+        curveType: "last",
+        c1: 0, c2: 0, c3: 1, c4: 1,
+        cx1: t0, cy1: v0, cx2: t1, cy2: v1,
+      };
     }
     const f = frames[index];
     if (!f || f.curve === undefined || f.curve === null) {
-      return { curveType: "linear", c1: 0, c2: 0, c3: 1, c4: 1 };
+      return {
+        curveType: "linear",
+        c1: 0, c2: 0, c3: 1, c4: 1,
+        cx1: t0 + dt * 0.25, cy1: v0 + dv * 0.25,
+        cx2: t0 + dt * 0.75, cy2: v0 + dv * 0.75,
+      };
     }
     if (f.curve === "stepped") {
-      return { curveType: "stepped", c1: 0, c2: 0, c3: 1, c4: 1 };
+      return {
+        curveType: "stepped",
+        c1: 0, c2: 0, c3: 1, c4: 1,
+        cx1: t0, cy1: v0, cx2: t1, cy2: v0,
+      };
     }
     if (Array.isArray(f.curve) && f.curve.length >= 4) {
-      return {
-        curveType: "bezier",
-        c1: clamp01(f.curve[0], 0),
-        c2: clampY(f.curve[1], 0),
-        c3: clamp01(f.curve[2], 1),
-        c4: clampY(f.curve[3], 1),
-      };
+      if (isSpine4Version()) {
+        const off = f.curve.length >= 8 && axisIdx === 1 ? 4 : 0;
+        const cx1 = Number(f.curve[off]);
+        const cy1 = Number(f.curve[off + 1]);
+        const cx2 = Number(f.curve[off + 2]);
+        const cy2 = Number(f.curve[off + 3]);
+        if ([cx1, cy1, cx2, cy2].every(Number.isFinite)) {
+          const c1 = clamp01((cx1 - t0) / dt, 0.25);
+          const c2 = Math.abs(dv) > 1e-4 ? clampY((cy1 - v0) / dv, 0) : 0;
+          const c3 = clamp01((cx2 - t0) / dt, 0.75);
+          const c4 = Math.abs(dv) > 1e-4 ? clampY((cy2 - v0) / dv, 1) : 1;
+          return { curveType: "bezier", c1, c2, c3, c4, cx1, cy1, cx2, cy2 };
+        }
+      } else {
+        const c1 = clamp01(f.curve[0], 0);
+        const c2 = clampY(f.curve[1], 0);
+        const c3 = clamp01(f.curve[2], 1);
+        const c4 = clampY(f.curve[3], 1);
+        return {
+          curveType: "bezier",
+          c1, c2, c3, c4,
+          cx1: t0 + c1 * dt, cy1: v0 + c2 * dv,
+          cx2: t0 + c3 * dt, cy2: v0 + c4 * dv,
+        };
+      }
     }
     if (typeof f.curve === "number" && Number.isFinite(f.curve)) {
+      const c1 = clamp01(f.curve, 0);
+      const c2 = clampY(f.c2, 0);
+      const c3 = clamp01(f.c3, 1);
+      const c4 = clampY(f.c4, 1);
       return {
         curveType: "bezier",
-        c1: clamp01(f.curve, 0),
-        c2: clampY(f.c2, 0),
-        c3: clamp01(f.c3, 1),
-        c4: clampY(f.c4, 1),
+        c1, c2, c3, c4,
+        cx1: t0 + c1 * dt, cy1: v0 + c2 * dv,
+        cx2: t0 + c3 * dt, cy2: v0 + c4 * dv,
       };
     }
-    return { curveType: "linear", c1: 0, c2: 0, c3: 1, c4: 1 };
+    return {
+      curveType: "linear",
+      c1: 0, c2: 0, c3: 1, c4: 1,
+      cx1: t0 + dt * 0.25, cy1: v0 + dv * 0.25,
+      cx2: t0 + dt * 0.75, cy2: v0 + dv * 0.75,
+    };
+  }
+
+  function normalizedFromWorldHandles(t0, v0, t1, v1, cx1, cy1, cx2, cy2) {
+    const dt = Math.max(1e-5, t1 - t0);
+    const dv = v1 - v0;
+    const c1 = clamp01((cx1 - t0) / dt, 0.25);
+    const c3 = clamp01((cx2 - t0) / dt, 0.75);
+    const c2 = Math.abs(dv) > 1e-4 ? clampY((cy1 - v0) / dv, 0) : 0;
+    const c4 = Math.abs(dv) > 1e-4 ? clampY((cy2 - v0) / dv, 1) : 1;
+    return {
+      curveType: "bezier",
+      c1: roundCoord(c1),
+      c2: roundCoord(c2),
+      c3: roundCoord(c3),
+      c4: roundCoord(c4),
+      cx1: t0 + c1 * dt,
+      cy1: Math.abs(dv) > 1e-4 ? v0 + c2 * dv : v0,
+      cx2: t0 + c3 * dt,
+      cy2: Math.abs(dv) > 1e-4 ? v0 + c4 * dv : v1,
+    };
   }
 
   function curvesClose(a, b) {
@@ -11879,18 +14289,77 @@ window.addEventListener("resize", () => {
     return { x, y };
   }
 
-  function sampleCurveYAtX(curve, targetX) {
-    if (!curve || curve.curveType === "linear") return clamp01(targetX, 0);
-    if (curve.curveType === "stepped") return targetX >= 1 ? 1 : 0;
-    let lo = 0;
-    let hi = 1;
-    for (let i = 0; i < 14; i += 1) {
-      const mid = (lo + hi) * 0.5;
-      const pt = evalCubicBezierPoint(curve.c1, curve.c2, curve.c3, curve.c4, mid);
-      if (pt.x < targetX) lo = mid;
-      else hi = mid;
+  function evalWorldBezier(t0, v0, cx1, cy1, cx2, cy2, t1, v1, s) {
+    const u = 1 - s;
+    const u2 = u * u;
+    const s2 = s * s;
+    const t = u2 * u * t0 + 3 * u2 * s * cx1 + 3 * u * s2 * cx2 + s2 * s * t1;
+    const v = u2 * u * v0 + 3 * u2 * s * cy1 + 3 * u * s2 * cy2 + s2 * s * v1;
+    return { t, v };
+  }
+
+  function evalCurveValueAtTime(points, targetTime) {
+    if (!points.length) return 0;
+    if (targetTime <= points[0].time) return points[0].value;
+    const last = points[points.length - 1];
+    if (targetTime >= last.time) return last.value;
+    for (let i = 0; i + 1 < points.length; i += 1) {
+      const a = points[i];
+      const b = points[i + 1];
+      if (targetTime < a.time || targetTime > b.time) continue;
+      const seg = a.seg;
+      const dt = Math.max(1e-6, b.time - a.time);
+      if (seg.curveType === "stepped") return targetTime >= b.time ? b.value : a.value;
+      if (seg.curveType !== "bezier") {
+        const ratio = (targetTime - a.time) / dt;
+        return a.value + (b.value - a.value) * ratio;
+      }
+      let lo = 0;
+      let hi = 1;
+      for (let k = 0; k < 14; k += 1) {
+        const mid = (lo + hi) * 0.5;
+        const p = evalWorldBezier(a.time, a.value, seg.cx1, seg.cy1, seg.cx2, seg.cy2, b.time, b.value, mid);
+        if (p.t < targetTime) lo = mid;
+        else hi = mid;
+      }
+      return evalWorldBezier(a.time, a.value, seg.cx1, seg.cy1, seg.cx2, seg.cy2, b.time, b.value, (lo + hi) * 0.5).v;
     }
-    return evalCubicBezierPoint(curve.c1, curve.c2, curve.c3, curve.c4, (lo + hi) * 0.5).y;
+    return last.value;
+  }
+
+  function computeAutoSlope(points, idx) {
+    if (idx <= 0 || idx >= points.length - 1) return 0;
+    const prev = points[idx - 1];
+    const cur = points[idx];
+    const next = points[idx + 1];
+    const dPrev = cur.value - prev.value;
+    const dNext = next.value - cur.value;
+    // Spine Auto rule: zero slope at local extrema to avoid overshoot
+    if (dPrev * dNext <= 0) return 0;
+    const dtPrev = Math.max(1e-4, cur.time - prev.time);
+    const dtNext = Math.max(1e-4, next.time - cur.time);
+    let slope = (next.value - prev.value) / (dtPrev + dtNext);
+    // Clamp so 1/3-handle never exceeds neighbor values
+    const maxSlopePrev = Math.abs(dPrev) * 2.5 / dtPrev;
+    const maxSlopeNext = Math.abs(dNext) * 2.5 / dtNext;
+    const maxSlope = Math.min(maxSlopePrev, maxSlopeNext);
+    if (Math.abs(slope) > maxSlope) {
+      slope = Math.sign(slope) * maxSlope;
+    }
+    return slope;
+  }
+
+  function computeAutoSegmentSpec(points, segIdx) {
+    const a = points[segIdx];
+    const b = points[segIdx + 1];
+    const dt = Math.max(1e-5, b.time - a.time);
+    const mA = computeAutoSlope(points, segIdx);
+    const mB = computeAutoSlope(points, segIdx + 1);
+    const cx1 = a.time + dt / 3;
+    const cy1 = a.value + (mA * dt) / 3;
+    const cx2 = b.time - dt / 3;
+    const cy2 = b.value - (mB * dt) / 3;
+    return normalizedFromWorldHandles(a.time, a.value, b.time, b.value, cx1, cy1, cx2, cy2);
   }
 
   function loadCustomPresets() {
@@ -11908,9 +14377,7 @@ window.addEventListener("resize", () => {
   function saveCustomPresets(list) {
     try {
       localStorage.setItem(CUSTOM_PRESETS_KEY, JSON.stringify(list.slice(0, 24)));
-    } catch {
-      // ignore storage limits
-    }
+    } catch {}
   }
 
   function buildPresetSvgMarkup(preset) {
@@ -11934,201 +14401,400 @@ window.addEventListener("resize", () => {
     </svg>`;
   }
 
+  function niceStep(range, targetTicks = 6) {
+    if (!Number.isFinite(range) || range <= 0) return 1;
+    const rough = range / Math.max(2, targetTicks);
+    const pow10 = 10 ** Math.floor(Math.log10(rough));
+    const norm = rough / pow10;
+    const mult = norm <= 1.5 ? 1 : norm <= 3.5 ? 2 : norm <= 7.5 ? 5 : 10;
+    return mult * pow10;
+  }
+
   function resolveGraphContext() {
     const activeAnim = elements.workspaceAnimation?.value || "";
-    const timelines = (currentSummary?.timelines ?? []).filter(t => t.animation === activeAnim);
-    let sourceEntries = selectedKeyframes;
+    const { fps } = timelineMetrics(activeAnim);
+    const allAnimTimelines = (currentSummary?.timelines ?? []).filter(t => t.animation === activeAnim);
+    const numericTimelines = allAnimTimelines.filter(isNumericTimeline);
 
-    if (graphState.lockEnabled && graphState.lockedKeys.length > 0) {
-      const reconciled = [];
-      for (const ref of graphState.lockedKeys) {
-        if (ref.animation !== activeAnim) continue;
-        const tl = timelines.find(t => JSON.stringify(t.path) === JSON.stringify(ref.path));
-        if (!tl || ref.index < 0 || ref.index >= tl.keyframe_count) continue;
-        const f = tl.frames[ref.index];
-        reconciled.push({ timeline: tl, frame: f, index: ref.index, time: Number(f?.time) || 0 });
-      }
-      if (reconciled.length > 0) {
-        sourceEntries = reconciled;
-      } else {
+    let scopedTimelines = [];
+    if (graphState.lockEnabled && graphState.lockedPaths.length > 0) {
+      const lockedSet = new Set(
+        graphState.lockedPaths
+          .filter(lp => lp.animation === activeAnim)
+          .map(lp => JSON.stringify(lp.path)),
+      );
+      scopedTimelines = numericTimelines.filter(t => lockedSet.has(JSON.stringify(t.path)));
+      if (!scopedTimelines.length) {
         graphState.lockEnabled = false;
-        graphState.lockedKeys = [];
+        graphState.lockedPaths = [];
       }
     }
 
-    const allEditable = sourceEntries.filter(
-      it => it?.timeline && Number.isInteger(it.index) && it.index >= 0 && it.index + 1 < it.timeline.keyframe_count,
-    );
-    const rawChannels = new Map();
-    for (const entry of allEditable) {
-      const ch = timelineChannelKey(entry.timeline);
-      if (!rawChannels.has(ch)) rawChannels.set(ch, []);
-      rawChannels.get(ch).push(entry);
+    if (!scopedTimelines.length) {
+      const selTlIds = new Set(selectedKeyframes.map(k => k?.timeline?.id).filter(Boolean));
+      const hasBoneSel = selectedBoneNames.size > 0;
+      if (hasBoneSel || selTlIds.size > 0) {
+        scopedTimelines = numericTimelines.filter(t => {
+          if (selTlIds.has(t.id)) return true;
+          if (hasBoneSel && t.path?.[0] === "bones" && selectedBoneNames.has(t.path[1])) return true;
+          return false;
+        });
+      }
+      if (!scopedTimelines.length) {
+        scopedTimelines = numericTimelines;
+      }
     }
 
-    const focusEntry = allEditable.find(it => keyframeUid(it.timeline, it.index) === graphState.primaryUid)
-      ?? allEditable[allEditable.length - 1]
-      ?? sourceEntries[sourceEntries.length - 1]
-      ?? null;
-    const siblingMap = new Map();
-    if (focusEntry?.timeline?.path?.[0] === "bones") {
-      const boneName = focusEntry.timeline.path[1];
-      const { fps } = timelineMetrics(activeAnim);
-      const focusFrame = Math.round((Number(focusEntry.time) || 0) * fps);
-      for (const tl of timelines) {
-        if (tl.path[0] !== "bones" || tl.path[1] !== boneName || tl.keyframe_count < 2) continue;
-        const ch = timelineChannelKey(tl);
-        if (rawChannels.has(ch) || siblingMap.has(ch)) continue;
-        const matchIdx = tl.frames.findIndex((fr, idx) =>
-          idx + 1 < tl.keyframe_count && Math.round((Number(fr?.time) || 0) * fps) === focusFrame,
-        );
-        if (matchIdx >= 0) {
-          const fr = tl.frames[matchIdx];
-          siblingMap.set(ch, { timeline: tl, frame: fr, index: matchIdx, time: Number(fr?.time) || 0 });
+    // Build Curve models (with live drag overrides applied if active)
+    const keyDrag = graphState.interaction?.kind === "drag-keys" ? graphState.interaction : null;
+    const handleDrag = graphState.interaction?.kind === "drag-handle" ? graphState.interaction : null;
+
+    const allCurves = [];
+    for (const tl of scopedTimelines) {
+      const defs = extractTimelineCurveDefs(tl);
+      for (const def of defs) {
+        const points = tl.frames.map((fr, idx) => {
+          const uid = keyframeUid(tl, idx);
+          let time = Number(fr?.time) || 0;
+          let value = readFrameAxisValue(fr, def);
+          const dragKey = keyDrag?.overrides?.get(`${def.id}\u0000${idx}`)
+            ?? keyDrag?.timeOverrides?.get(uid);
+          if (dragKey) {
+            if (typeof dragKey.time === "number") time = dragKey.time;
+            if (typeof dragKey.value === "number" && dragKey.curveId === def.id) value = dragKey.value;
+          }
+          return {
+            index: idx,
+            uid,
+            time,
+            frame: time * fps,
+            value,
+            selected: isKeyframeSelected(tl, idx),
+            seg: null,
+          };
+        });
+        for (let i = 0; i < points.length; i += 1) {
+          if (i + 1 < points.length) {
+            const p0 = points[i];
+            const p1 = points[i + 1];
+            const draftSeg = handleDrag?.draftSegments?.get(p0.uid);
+            if (draftSeg) {
+              const dt = Math.max(1e-5, p1.time - p0.time);
+              const dv = p1.value - p0.value;
+              p0.seg = {
+                ...draftSeg,
+                cx1: p0.time + draftSeg.c1 * dt,
+                cy1: p0.value + draftSeg.c2 * dv,
+                cx2: p0.time + draftSeg.c3 * dt,
+                cy2: p0.value + draftSeg.c4 * dv,
+              };
+            } else {
+              p0.seg = parseSegmentCurve(tl, i, def.axisIdx, p0.time, p0.value, p1.time, p1.value);
+            }
+          } else {
+            points[i].seg = {
+              curveType: "last",
+              c1: 0, c2: 0, c3: 1, c4: 1,
+              cx1: points[i].time, cy1: points[i].value,
+              cx2: points[i].time, cy2: points[i].value,
+            };
+          }
+        }
+        allCurves.push({ ...def, points });
+      }
+    }
+
+    const orderedChannels = [
+      "rotate", "translatex", "translatey", "scalex", "scaley", "shearx", "sheary",
+    ];
+    const presentChannels = [...new Set(allCurves.map(c => c.channel))];
+    const channelKeys = [
+      ...orderedChannels.filter(ch => presentChannels.includes(ch)),
+      ...presentChannels.filter(ch => !orderedChannels.includes(ch)),
+    ];
+
+    // Apply Spine Graph Property Type Filter first (determines which rows appear!)
+    const rowCurves = graphState.filtersEnabled
+      ? allCurves.filter(c => graphState.enabledFilters.has(curveFilterBucket(c.channel)))
+      : allCurves;
+
+    // Apply per-row Visibility Dots to determine curves plotted in the canvas!
+    const visibleCurves = rowCurves.filter(c => !graphState.hiddenCurveKeys.has(curveStableKey(c)));
+
+    // Selected entries mapped to visible curves
+    const selectedEntries = [];
+    const editableEntries = [];
+    const seenEditable = new Set();
+    for (const c of visibleCurves) {
+      for (const p of c.points) {
+        if (!p.selected) continue;
+        selectedEntries.push({ curve: c, point: p, timeline: c.timeline, index: p.index, time: p.time, frame: c.timeline.frames[p.index] });
+        if (p.index + 1 < c.points.length && !seenEditable.has(p.uid)) {
+          seenEditable.add(p.uid);
+          editableEntries.push({ curve: c, point: p, timeline: c.timeline, index: p.index, time: p.time, frame: c.timeline.frames[p.index] });
         }
       }
     }
 
-    const orderedKeys = ["rotate", "translate", "scale", "shear"];
-    const allChannelKeys = [...new Set([
-      ...orderedKeys.filter(k => rawChannels.has(k) || siblingMap.has(k)),
-      ...[...rawChannels.keys(), ...siblingMap.keys()],
-    ])];
+    let primarySel = selectedEntries.find(e =>
+      e.point.uid === graphState.primaryUid && (!graphState.primaryCurveId || e.curve.id === graphState.primaryCurveId),
+    )
+      ?? selectedEntries.find(e => e.point.uid === graphState.primaryUid)
+      ?? selectedEntries[selectedEntries.length - 1]
+      ?? null;
 
-    let effectiveChannel = graphState.activeChannel;
-    if (effectiveChannel === "all") {
-      if (rawChannels.size <= 1) {
-        effectiveChannel = allChannelKeys[0] ?? null;
-        graphState.activeChannel = effectiveChannel;
-      }
-    } else if (!effectiveChannel || !rawChannels.has(effectiveChannel)) {
-      if (rawChannels.size === 1) {
-        effectiveChannel = [...rawChannels.keys()][0];
-      } else if (rawChannels.size > 1) {
-        effectiveChannel = orderedKeys.find(k => rawChannels.has(k)) ?? [...rawChannels.keys()][0];
-      } else {
-        effectiveChannel = null;
-      }
-      graphState.activeChannel = effectiveChannel;
-    }
-
-    const editableEntries = effectiveChannel === "all" || !effectiveChannel
-      ? allEditable
-      : (rawChannels.get(effectiveChannel) ?? allEditable);
-
-    const editableSet = new Set(editableEntries.map(e => keyframeUid(e.timeline, e.index)));
-    const secondaryEntries = [
-      ...allEditable.filter(it => !editableSet.has(keyframeUid(it.timeline, it.index))),
-      ...[...siblingMap.values()],
-    ];
-
-    let primary = editableEntries.find(it => keyframeUid(it.timeline, it.index) === graphState.primaryUid)
+    let primaryEditable = editableEntries.find(e => e.point.uid === graphState.primaryUid)
+      ?? (primarySel && primarySel.point.index + 1 < primarySel.curve.points.length ? primarySel : null)
       ?? editableEntries[editableEntries.length - 1]
       ?? null;
-    if (primary) {
-      graphState.primaryUid = keyframeUid(primary.timeline, primary.index);
+
+    if (primarySel) {
+      graphState.primaryUid = primarySel.point.uid;
+      graphState.primaryCurveId = primarySel.curve.id;
     }
+
     return {
       activeAnim,
-      timelines,
-      sourceEntries,
-      allEditable,
+      fps,
+      allAnimTimelines,
+      allCurves,
+      rowCurves,
+      visibleCurves,
+      channelKeys,
+      selectedEntries,
       editableEntries,
-      secondaryEntries,
-      rawChannels,
-      siblingMap,
-      allChannelKeys,
-      effectiveChannel,
-      primary,
+      primarySel,
+      primaryEditable,
     };
   }
 
-  function selectGraphChannel(channel, ctx = null, preferredUid = null) {
-    const resolved = ctx ?? resolveGraphContext();
-    if (channel === "all") {
-      graphState.activeChannel = "all";
-      if (preferredUid) graphState.primaryUid = preferredUid;
-      renderGraphView(false);
-      return;
-    }
-    if (resolved.rawChannels.has(channel)) {
-      const list = resolved.rawChannels.get(channel);
-      graphState.activeChannel = channel;
-      if (preferredUid && list?.some(e => keyframeUid(e.timeline, e.index) === preferredUid)) {
-        graphState.primaryUid = preferredUid;
-      } else if (list?.length) {
-        graphState.primaryUid = keyframeUid(list[list.length - 1].timeline, list[list.length - 1].index);
-      }
-      renderGraphView(false);
-      return;
-    }
-    const sib = resolved.siblingMap.get(channel);
-    if (sib) {
-      graphState.activeChannel = channel;
-      graphState.primaryUid = keyframeUid(sib.timeline, sib.index);
-      if (graphState.lockEnabled) {
-        graphState.lockedKeys = [{
-          timelineId: sib.timeline.id,
-          animation: sib.timeline.animation,
-          path: [...sib.timeline.path],
-          index: sib.index,
-        }];
-        renderGraphView(false);
-      } else {
-        setSelectedKeyframes([sib], { seek: false, syncInspector: true });
-      }
-    }
-  }
+  function computeFitBounds(curves, onlySelected = false) {
+    let fMin = Infinity;
+    let fMax = -Infinity;
+    let vMin = Infinity;
+    let vMax = -Infinity;
+    let count = 0;
 
-  function renderChannelTabs(ctx) {
-    const bar = $("#graphChannelTabs");
-    if (!bar) return;
-    const channels = ctx.allChannelKeys || [];
-    if (channels.length <= 1 && !ctx.effectiveChannel) {
-      bar.classList.add("hidden");
-      bar.replaceChildren();
-      return;
-    }
-    const keys = channels.length > 0 ? [...channels] : [];
-    if (ctx.rawChannels.size > 1) keys.push("all");
-    bar.classList.toggle("hidden", keys.length <= 1);
-    if (keys.length <= 1) {
-      bar.replaceChildren();
-      return;
-    }
-    bar.replaceChildren();
-    for (const ch of keys) {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = `graph-channel-pill ch-${ch}`;
-      if (ctx.effectiveChannel === ch) btn.classList.add("active");
-      const lbl = document.createElement("span");
-      lbl.textContent = channelDisplayLabel(ch);
-      btn.append(lbl);
-      if (ch !== "all") {
-        const sample = ctx.rawChannels.get(ch)?.[0] ?? ctx.siblingMap.get(ch);
-        const curve = sample ? parseFrameCurve(sample.timeline, sample.index) : null;
-        if (curve && (curve.curveType === "bezier" || curve.curveType === "stepped")) {
-          const badge = document.createElement("span");
-          badge.className = "graph-channel-badge";
-          badge.textContent = curve.curveType === "bezier" ? "〜" : "⊓";
-          btn.append(badge);
+    for (const c of curves) {
+      for (let i = 0; i < c.points.length; i += 1) {
+        const p = c.points[i];
+        if (onlySelected && !p.selected) continue;
+        count += 1;
+        fMin = Math.min(fMin, p.frame);
+        fMax = Math.max(fMax, p.frame);
+        vMin = Math.min(vMin, p.value);
+        vMax = Math.max(vMax, p.value);
+        if (p.seg?.curveType === "bezier" && i + 1 < c.points.length && !onlySelected) {
+          vMin = Math.min(vMin, p.seg.cy1, p.seg.cy2);
+          vMax = Math.max(vMax, p.seg.cy1, p.seg.cy2);
         }
       }
-      btn.addEventListener("click", () => selectGraphChannel(ch));
-      bar.append(btn);
+    }
+    if (count === 0) {
+      return { frameMin: -2, frameMax: 32, valMin: -20, valMax: 20 };
+    }
+    const fSpan = Math.max(6, fMax - fMin);
+    const fPad = Math.max(1.5, fSpan * 0.12);
+    const isScaleOnly = curves.length > 0 && curves.every(c => c.channel.startsWith("scale"));
+    const minVSpan = isScaleOnly ? 0.6 : 12;
+    const vSpan = Math.max(minVSpan, vMax - vMin);
+    const vPad = vSpan * 0.18;
+    const vMid = (vMin + vMax) * 0.5;
+    const halfV = Math.max(minVSpan * 0.5, (vMax - vMin) * 0.5) + vPad;
+    return {
+      frameMin: fMin - fPad,
+      frameMax: fMax + fPad,
+      valMin: vMid - halfV,
+      valMax: vMid + halfV,
+    };
+  }
+
+  function frameToX(frame, pr) {
+    return pr.padL + ((frame - graphState.view.frameMin) / Math.max(1e-4, graphState.view.frameMax - graphState.view.frameMin)) * pr.plotW;
+  }
+  function xToFrame(x, pr) {
+    return graphState.view.frameMin + ((x - pr.padL) / Math.max(1, pr.plotW)) * (graphState.view.frameMax - graphState.view.frameMin);
+  }
+  function valToY(val, pr) {
+    return pr.padT + ((graphState.view.valMax - val) / Math.max(1e-4, graphState.view.valMax - graphState.view.valMin)) * pr.plotH;
+  }
+  function yToVal(y, pr) {
+    return graphState.view.valMax - ((y - pr.padT) / Math.max(1, pr.plotH)) * (graphState.view.valMax - graphState.view.valMin);
+  }
+
+  function renderGraphRows(ctx) {
+    const list = $("#graphRowsList");
+    const ovName = $("#graphOverviewName");
+    const ovDot = $("#graphOverviewDot");
+    if (ovName) ovName.textContent = ctx.activeAnim || "Animation";
+
+    const rowCurves = ctx.rowCurves || [];
+    const allKeys = rowCurves.map(curveStableKey);
+    const visCount = allKeys.filter(k => !graphState.hiddenCurveKeys.has(k)).length;
+    if (ovDot) {
+      ovDot.classList.toggle("active", allKeys.length > 0 && visCount === allKeys.length);
+      ovDot.classList.toggle("partial", visCount > 0 && visCount < allKeys.length);
+      ovDot.setAttribute("aria-pressed", String(visCount > 0));
+    }
+
+    if (!list) return;
+    list.replaceChildren();
+    if (!rowCurves.length) {
+      const empty = document.createElement("div");
+      empty.style.cssText = "padding:8px;font-size:10px;color:#7a859c;";
+      empty.textContent = poseMode === "animate" ? "No rows match." : "Switch to Animate mode.";
+      list.append(empty);
+      return;
+    }
+
+    // Group rows by bone / target (exact Spine Graph layout)
+    const groups = new Map();
+    for (const curve of rowCurves) {
+      const kind = curve.timeline.path?.[0] || "other";
+      const target = curve.timeline.path?.[1] || curve.timeline.label || "Target";
+      const gKey = `${kind}:${target}`;
+      if (!groups.has(gKey)) groups.set(gKey, { key: gKey, kind, target, curves: [] });
+      groups.get(gKey).curves.push(curve);
+    }
+
+    const soloOrToggleCurves = (targetKeys, soloMode) => {
+      if (soloMode) {
+        const visibleNow = allKeys.filter(k => !graphState.hiddenCurveKeys.has(k));
+        const isAlreadySolo = visibleNow.length === targetKeys.length
+          && targetKeys.every(k => !graphState.hiddenCurveKeys.has(k));
+        if (isAlreadySolo) {
+          for (const k of allKeys) graphState.hiddenCurveKeys.delete(k);
+        } else {
+          for (const k of allKeys) graphState.hiddenCurveKeys.add(k);
+          for (const k of targetKeys) graphState.hiddenCurveKeys.delete(k);
+        }
+      } else {
+        const anyVisible = targetKeys.some(k => !graphState.hiddenCurveKeys.has(k));
+        for (const k of targetKeys) {
+          if (anyVisible) graphState.hiddenCurveKeys.add(k);
+          else graphState.hiddenCurveKeys.delete(k);
+        }
+      }
+      renderGraphView(false);
+    };
+
+    for (const grp of groups.values()) {
+      const gKeys = grp.curves.map(curveStableKey);
+      const gVis = gKeys.filter(k => !graphState.hiddenCurveKeys.has(k)).length;
+      const collapsed = graphState.collapsedGroups.has(grp.key);
+
+      const boneRow = document.createElement("div");
+      boneRow.className = "graph-row-bone";
+
+      const dot = document.createElement("button");
+      dot.type = "button";
+      dot.className = "graph-vis-dot";
+      dot.style.setProperty("--dot-color", "#9cd9e8");
+      if (gVis === gKeys.length) dot.classList.add("active");
+      else if (gVis > 0) dot.classList.add("partial");
+      dot.title = `Toggle visibility for ${grp.target} (Ctrl+Click or Right-click to solo)`;
+      dot.addEventListener("click", ev => {
+        ev.stopPropagation();
+        soloOrToggleCurves(gKeys, ev.ctrlKey || ev.metaKey);
+      });
+      dot.addEventListener("contextmenu", ev => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        soloOrToggleCurves(gKeys, true);
+      });
+
+      const chev = document.createElement("span");
+      chev.className = "graph-row-chevron";
+      chev.textContent = collapsed ? "▸" : "▾";
+
+      const lbl = document.createElement("span");
+      lbl.className = "graph-row-label";
+      lbl.textContent = grp.kind === "bones" ? `🦴 ${grp.target}` : `⚙ ${grp.target}`;
+
+      boneRow.append(dot, chev, lbl);
+      boneRow.addEventListener("click", () => {
+        if (collapsed) graphState.collapsedGroups.delete(grp.key);
+        else graphState.collapsedGroups.add(grp.key);
+        renderGraphRows(ctx);
+      });
+      list.append(boneRow);
+
+      if (collapsed) continue;
+
+      for (const curve of grp.curves) {
+        const ck = curveStableKey(curve);
+        const isVis = !graphState.hiddenCurveKeys.has(ck);
+        const propRow = document.createElement("div");
+        propRow.className = "graph-row-prop";
+        if (!isVis) propRow.classList.add("is-hidden-curve");
+        if (ctx.primarySel?.curve?.id === curve.id) propRow.classList.add("active");
+
+        const pDot = document.createElement("button");
+        pDot.type = "button";
+        pDot.className = "graph-vis-dot";
+        pDot.style.setProperty("--dot-color", curve.color);
+        if (isVis) pDot.classList.add("active");
+        pDot.title = "Toggle curve visibility (Ctrl+Click or Right-click to solo)";
+        pDot.addEventListener("click", ev => {
+          ev.stopPropagation();
+          soloOrToggleCurves([ck], ev.ctrlKey || ev.metaKey);
+        });
+        pDot.addEventListener("contextmenu", ev => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          soloOrToggleCurves([ck], true);
+        });
+
+        const pLbl = document.createElement("span");
+        pLbl.className = "graph-row-label";
+        pLbl.textContent = channelDisplayLabel(curve.channel);
+
+        const pCount = document.createElement("span");
+        pCount.className = "graph-row-count";
+        pCount.textContent = String(curve.points.length);
+
+        propRow.append(pDot, pLbl, pCount);
+        propRow.addEventListener("click", () => {
+          graphState.hiddenCurveKeys.delete(ck);
+          graphState.primaryCurveId = curve.id;
+          if (curve.points.length > 0) {
+            const p = curve.points[0];
+            graphState.primaryUid = p.uid;
+            setSelectedKeyframes(
+              [{ timeline: curve.timeline, frame: curve.timeline.frames[0], index: 0, time: p.time }],
+              { seek: false, syncInspector: true },
+            );
+          } else {
+            renderGraphView(false);
+          }
+        });
+        list.append(propRow);
+      }
     }
   }
 
-  function activeCurveForContext(ctx) {
-    if (graphState.dragHandle && graphState.draftCurve) {
-      return graphState.draftCurve;
+  function syncGraphLayoutOptions() {
+    $("#graphToolbar")?.classList.toggle("hidden", graphState.hideToolbar);
+    $("#graphRowsPane")?.classList.toggle("hidden", graphState.hideRows);
+    $("#graphRowsResizer")?.classList.toggle("hidden", graphState.hideRows);
+    $("#graphShowToolbarFab")?.classList.toggle("hidden", !graphState.hideToolbar);
+    $("#graphRestoreRowsFab")?.classList.toggle("hidden", !graphState.hideRows);
+    if ($("#graphOptHideToolbar")) $("#graphOptHideToolbar").checked = graphState.hideToolbar;
+    if ($("#graphOptHideRows")) $("#graphOptHideRows").checked = graphState.hideRows;
+    if ($("#graphOptShowAllHandles")) $("#graphOptShowAllHandles").checked = graphState.showAllHandles;
+    if ($("#graphOptSeparateHandles")) $("#graphOptSeparateHandles").checked = graphState.separateHandles;
+
+    const filterBtn = $("#graphFilterBtn");
+    if (filterBtn) {
+      const active = graphState.filtersEnabled && hasActiveFilterRestriction();
+      filterBtn.classList.toggle("filter-active", active);
     }
-    if (!ctx.primary) return null;
-    return parseFrameCurve(ctx.primary.timeline, ctx.primary.index);
+    for (const cb of document.querySelectorAll("[data-graph-filter]")) {
+      cb.checked = graphState.enabledFilters.has(cb.dataset.graphFilter);
+    }
   }
 
-  function renderPresetButtons(activeCurve, canEdit) {
+  function renderPresetButtons(activeSeg, canEdit) {
     const grid = $("#graphPresetsGrid");
     if (!grid) return;
     const customPresets = loadCustomPresets();
@@ -12143,7 +14809,7 @@ window.addEventListener("resize", () => {
       for (let i = 0; i < all.length; i += 1) {
         const card = cards[i];
         const preset = all[i];
-        card.classList.toggle("active", Boolean(activeCurve && curvesClose(activeCurve, preset)));
+        card.classList.toggle("active", Boolean(activeSeg && curvesClose(activeSeg, preset)));
         card.disabled = !canEdit;
       }
       return;
@@ -12155,9 +14821,7 @@ window.addEventListener("resize", () => {
       const card = document.createElement("button");
       card.type = "button";
       card.className = "graph-preset-card";
-      if (activeCurve && curvesClose(activeCurve, preset)) {
-        card.classList.add("active");
-      }
+      if (activeSeg && curvesClose(activeSeg, preset)) card.classList.add("active");
       card.disabled = !canEdit;
       card.title = preset.curveType === "bezier"
         ? `${preset.name} (${preset.c1}, ${preset.c2}, ${preset.c3}, ${preset.c4})`
@@ -12167,9 +14831,7 @@ window.addEventListener("resize", () => {
       lbl.className = "graph-preset-label";
       lbl.textContent = preset.name;
       card.append(lbl);
-      card.addEventListener("click", () => {
-        applyCurveToActiveTargets(preset);
-      });
+      card.addEventListener("click", () => applyCurveToActiveTargets(preset));
       if (preset.custom) {
         const del = document.createElement("button");
         del.type = "button";
@@ -12189,13 +14851,13 @@ window.addEventListener("resize", () => {
     }
   }
 
-  function drawGraphCanvas(ctx, activeCurve) {
+  function drawGraphCanvas(ctx) {
     const canvas = $("#graphCurveCanvas");
     const wrap = $("#graphCanvasWrap");
     if (!canvas || !wrap) return;
     const rect = wrap.getBoundingClientRect();
-    const cssW = Math.max(180, Math.round(rect.width || 280));
-    const cssH = Math.max(160, Math.round(rect.height || 240));
+    const cssW = Math.max(200, Math.round(rect.width || 300));
+    const cssH = Math.max(220, Math.round(rect.height || 290));
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const pxW = Math.round(cssW * dpr);
     const pxH = Math.round(cssH * dpr);
@@ -12204,273 +14866,514 @@ window.addEventListener("resize", () => {
       canvas.height = pxH;
     }
 
+    if (graphState.autoZoom && !graphState.interaction) {
+      graphState.view = computeFitBounds(ctx.visibleCurves, false);
+    }
+
+    const padL = 44;
+    const padR = 12;
+    const padT = 22;
+    const padB = 10;
+    const plotW = Math.max(60, cssW - padL - padR);
+    const plotH = Math.max(60, cssH - padT - padB);
+    const pr = { padL, padR, padT, padB, plotW, plotH, cssW, cssH, fps: ctx.fps };
+    graphState.plotRect = pr;
+    graphState.renderedCurves = ctx.visibleCurves;
+    graphState.renderedKeys = [];
+    graphState.renderedHandles = [];
+
     const g = canvas.getContext("2d");
     if (!g) return;
     g.save();
     g.scale(dpr, dpr);
-    g.clearRect(0, 0, cssW, cssH);
 
-    // Determine Y bounds (with overshoot / anticipation support + Auto fit)
-    let yLo = 0;
-    let yHi = 1;
-    const curvesToMeasure = [];
-    if (activeCurve && activeCurve.curveType === "bezier") curvesToMeasure.push(activeCurve);
-    if (graphState.storedCurve?.curveType === "bezier") curvesToMeasure.push(graphState.storedCurve);
-    for (const c of curvesToMeasure) {
-      yLo = Math.min(yLo, c.c2, c.c4);
-      yHi = Math.max(yHi, c.c2, c.c4);
-      for (let i = 0; i <= 24; i += 1) {
-        const pt = evalCubicBezierPoint(c.c1, c.c2, c.c3, c.c4, i / 24);
-        yLo = Math.min(yLo, pt.y);
-        yHi = Math.max(yHi, pt.y);
-      }
-    }
-    const padRatio = graphState.autoFit ? Math.max(0.22, graphState.zoomPad) : Math.max(0.15, graphState.zoomPad);
-    const yMin = graphState.autoFit
-      ? Math.min(-padRatio, yLo - 0.12)
-      : Math.min(-graphState.zoomPad, 0 - graphState.zoomPad);
-    const yMax = graphState.autoFit
-      ? Math.max(1 + padRatio, yHi + 0.12)
-      : Math.max(1 + graphState.zoomPad, 1 + graphState.zoomPad);
-
-    const padL = 36;
-    const padR = 14;
-    const padT = 14;
-    const padB = 22;
-    const plotW = Math.max(60, cssW - padL - padR);
-    const plotH = Math.max(60, cssH - padT - padB);
-    const xMin = -0.04;
-    const xMax = 1.04;
-
-    const toScreenX = nx => padL + ((nx - xMin) / (xMax - xMin)) * plotW;
-    const toScreenY = ny => padT + ((yMax - ny) / Math.max(0.001, yMax - yMin)) * plotH;
-
-    graphState.viewBox = { xMin, xMax, yMin, yMax, padL, padT, plotW, plotH, cssW, cssH };
-
-    // Grid background
-    g.fillStyle = "#161a23";
+    // Background
+    g.fillStyle = "#181c24";
     g.fillRect(0, 0, cssW, cssH);
 
-    // Normalized 0..1 box subtle fill
-    const bx0 = toScreenX(0);
-    const bx1 = toScreenX(1);
-    const by0 = toScreenY(0);
-    const by1 = toScreenY(1);
-    g.fillStyle = "rgba(255, 255, 255, 0.025)";
-    g.fillRect(bx0, by1, bx1 - bx0, by0 - by1);
+    // Top Frame Ruler bar
+    g.fillStyle = "#222834";
+    g.fillRect(0, 0, cssW, padT);
+    g.strokeStyle = "rgba(255, 255, 255, 0.14)";
+    g.lineWidth = 1;
+    g.beginPath();
+    g.moveTo(0, padT + 0.5);
+    g.lineTo(cssW, padT + 0.5);
+    g.stroke();
 
-    // Grid lines
+    // Left Y-axis gutter
+    g.fillStyle = "#1d222c";
+    g.fillRect(0, padT, padL, cssH - padT);
+    g.beginPath();
+    g.moveTo(padL + 0.5, padT);
+    g.lineTo(padL + 0.5, cssH);
+    g.stroke();
+
+    const { frameMin, frameMax, valMin, valMax } = graphState.view;
+
+    // Horizontal Y grid + labels
+    const yStep = niceStep(valMax - valMin, Math.max(4, Math.floor(plotH / 42)));
+    const yStart = Math.ceil(valMin / yStep) * yStep;
     g.font = "10px Inter, system-ui, sans-serif";
     g.textBaseline = "middle";
-    const yStep = (yMax - yMin) > 3.2 ? 0.5 : 0.25;
-    const yStartTick = Math.ceil(yMin / yStep) * yStep;
-    for (let yv = yStartTick; yv <= yMax + 1e-6; yv += yStep) {
-      const sy = toScreenY(yv);
-      const isZeroOrOne = Math.abs(yv) < 1e-4 || Math.abs(yv - 1) < 1e-4;
-      g.strokeStyle = isZeroOrOne ? "rgba(255, 255, 255, 0.2)" : "rgba(255, 255, 255, 0.06)";
-      g.lineWidth = 1;
+    g.textAlign = "right";
+    for (let v = yStart; v <= valMax + yStep * 0.001; v += yStep) {
+      const sy = valToY(v, pr);
+      if (sy < padT - 1 || sy > cssH - padB + 1) continue;
+      const isZero = Math.abs(v) < yStep * 1e-4;
+      g.strokeStyle = isZero ? "rgba(255, 255, 255, 0.24)" : "rgba(255, 255, 255, 0.06)";
+      g.lineWidth = isZero ? 1.2 : 1;
       g.beginPath();
-      g.moveTo(padL, sy);
-      g.lineTo(cssW - padR, sy);
+      g.moveTo(padL, Math.round(sy) + 0.5);
+      g.lineTo(cssW - padR, Math.round(sy) + 0.5);
       g.stroke();
-      g.fillStyle = isZeroOrOne ? "#b8c4db" : "#6c768e";
-      g.textAlign = "right";
-      g.fillText(`${Math.round(yv * 100)}%`, padL - 5, sy);
+      g.fillStyle = isZero ? "#d6e0f5" : "#7b87a0";
+      const lbl = Math.abs(v) < 1e-6 ? "0" : (Math.abs(v) >= 100 ? String(Math.round(v)) : String(Math.round(v * 100) / 100));
+      g.fillText(lbl, padL - 5, sy);
     }
 
-    g.textBaseline = "top";
+    // Vertical Frame grid + Top Ruler labels
+    const xStep = Math.max(1, Math.round(niceStep(frameMax - frameMin, Math.max(5, Math.floor(plotW / 54)))));
+    const xStart = Math.ceil(frameMin / xStep) * xStep;
+    g.textBaseline = "middle";
     g.textAlign = "center";
-    for (let xv = 0; xv <= 1.001; xv += 0.25) {
-      const sx = toScreenX(xv);
-      const isBound = Math.abs(xv) < 1e-4 || Math.abs(xv - 1) < 1e-4;
-      g.strokeStyle = isBound ? "rgba(255, 255, 255, 0.2)" : "rgba(255, 255, 255, 0.06)";
+    for (let f = xStart; f <= frameMax + 0.001; f += xStep) {
+      const sx = frameToX(f, pr);
+      if (sx < padL || sx > cssW - padR) continue;
+      const isZero = Math.abs(f) < 1e-4;
+      g.strokeStyle = isZero ? "rgba(255, 255, 255, 0.22)" : "rgba(255, 255, 255, 0.06)";
       g.lineWidth = 1;
       g.beginPath();
-      g.moveTo(sx, padT);
-      g.lineTo(sx, cssH - padB);
+      g.moveTo(Math.round(sx) + 0.5, padT);
+      g.lineTo(Math.round(sx) + 0.5, cssH - padB);
       g.stroke();
-      g.fillStyle = isBound ? "#b8c4db" : "#6c768e";
-      g.fillText(`${Math.round(xv * 100)}%`, sx, cssH - padB + 5);
+
+      // Ruler tick & frame number
+      g.strokeStyle = "rgba(255, 255, 255, 0.28)";
+      g.beginPath();
+      g.moveTo(Math.round(sx) + 0.5, padT - 5);
+      g.lineTo(Math.round(sx) + 0.5, padT);
+      g.stroke();
+      g.fillStyle = isZero ? "#e6ecf8" : "#9ba7bf";
+      g.fillText(String(Math.round(f)), sx, padT * 0.45);
     }
 
-    // Diagonal linear guide
+    // Clip to plot area for curves, handles, playhead, keys
     g.save();
-    g.setLineDash([4, 4]);
-    g.strokeStyle = "rgba(255, 255, 255, 0.14)";
     g.beginPath();
-    g.moveTo(bx0, by0);
-    g.lineTo(bx1, by1);
-    g.stroke();
-    g.restore();
+    g.rect(padL, padT, plotW, plotH);
+    g.clip();
 
-    const strokeCurveShape = (c, color, width, dashed = false) => {
-      g.save();
-      if (dashed) g.setLineDash([5, 4]);
-      g.strokeStyle = color;
-      g.lineWidth = width;
-      g.lineCap = "round";
-      g.lineJoin = "round";
-      g.beginPath();
-      if (c.curveType === "stepped") {
-        g.moveTo(bx0, by0);
-        g.lineTo(bx1, by0);
-        g.stroke();
-        g.setLineDash([3, 3]);
+    // Ghost stored curve along active primary segment
+    if (graphState.storedCurve && ctx.primaryEditable) {
+      const c = ctx.primaryEditable.curve;
+      const idx = ctx.primaryEditable.point.index;
+      const p0 = c.points[idx];
+      const p1 = c.points[idx + 1];
+      if (p0 && p1) {
+        const dt = Math.max(1e-5, p1.time - p0.time);
+        const dv = p1.value - p0.value;
+        const sc = graphState.storedCurve;
+        g.save();
+        g.setLineDash([5, 4]);
+        g.strokeStyle = "rgba(110, 188, 255, 0.72)";
+        g.lineWidth = 1.6;
         g.beginPath();
-        g.moveTo(bx1, by0);
-        g.lineTo(bx1, by1);
-        g.stroke();
-      } else if (c.curveType === "bezier") {
-        const steps = 64;
-        for (let i = 0; i <= steps; i += 1) {
-          const pt = evalCubicBezierPoint(c.c1, c.c2, c.c3, c.c4, i / steps);
-          const sx = toScreenX(pt.x);
-          const sy = toScreenY(pt.y);
-          if (i === 0) g.moveTo(sx, sy);
-          else g.lineTo(sx, sy);
+        if (sc.curveType === "stepped") {
+          g.moveTo(frameToX(p0.frame, pr), valToY(p0.value, pr));
+          g.lineTo(frameToX(p1.frame, pr), valToY(p0.value, pr));
+          g.lineTo(frameToX(p1.frame, pr), valToY(p1.value, pr));
+        } else if (sc.curveType === "bezier") {
+          const cx1 = p0.time + sc.c1 * dt;
+          const cy1 = p0.value + sc.c2 * dv;
+          const cx2 = p0.time + sc.c3 * dt;
+          const cy2 = p0.value + sc.c4 * dv;
+          for (let s = 0; s <= 32; s += 1) {
+            const pt = evalWorldBezier(p0.time, p0.value, cx1, cy1, cx2, cy2, p1.time, p1.value, s / 32);
+            const sx = frameToX(pt.t * ctx.fps, pr);
+            const sy = valToY(pt.v, pr);
+            if (s === 0) g.moveTo(sx, sy);
+            else g.lineTo(sx, sy);
+          }
+        } else {
+          g.moveTo(frameToX(p0.frame, pr), valToY(p0.value, pr));
+          g.lineTo(frameToX(p1.frame, pr), valToY(p1.value, pr));
         }
         g.stroke();
-      } else {
-        g.moveTo(bx0, by0);
-        g.lineTo(bx1, by1);
+        g.restore();
+      }
+    }
+
+    // Draw all visible curves
+    for (const curve of ctx.visibleCurves) {
+      const pts = curve.points;
+      if (!pts.length) continue;
+      const isPrimaryCurve = ctx.primarySel?.curve?.id === curve.id;
+      const hasSelOnCurve = pts.some(p => p.selected);
+
+      g.save();
+      g.strokeStyle = curve.color;
+      g.globalAlpha = (ctx.selectedEntries.length === 0 || hasSelOnCurve || isPrimaryCurve) ? 0.95 : 0.45;
+      g.lineWidth = isPrimaryCurve ? 2.4 : hasSelOnCurve ? 2.0 : 1.5;
+      g.lineCap = "round";
+      g.lineJoin = "round";
+
+      // Flat extension before first key and after last key (subtle)
+      const firstX = frameToX(pts[0].frame, pr);
+      const firstY = valToY(pts[0].value, pr);
+      const lastPt = pts[pts.length - 1];
+      const lastX = frameToX(lastPt.frame, pr);
+      const lastY = valToY(lastPt.value, pr);
+      g.save();
+      g.setLineDash([3, 4]);
+      g.globalAlpha *= 0.4;
+      g.beginPath();
+      if (firstX > padL) {
+        g.moveTo(padL, firstY);
+        g.lineTo(firstX, firstY);
+      }
+      if (lastX < cssW - padR) {
+        g.moveTo(lastX, lastY);
+        g.lineTo(cssW - padR, lastY);
+      }
+      g.stroke();
+      g.restore();
+
+      // Segments
+      for (let i = 0; i + 1 < pts.length; i += 1) {
+        const p0 = pts[i];
+        const p1 = pts[i + 1];
+        const x0 = frameToX(p0.frame, pr);
+        const y0 = valToY(p0.value, pr);
+        const x1 = frameToX(p1.frame, pr);
+        const y1 = valToY(p1.value, pr);
+        const seg = p0.seg;
+
+        if (seg.curveType === "stepped") {
+          g.beginPath();
+          g.moveTo(x0, y0);
+          g.lineTo(x1, y0);
+          g.stroke();
+          g.save();
+          g.setLineDash([3, 3]);
+          g.beginPath();
+          g.moveTo(x1, y0);
+          g.lineTo(x1, y1);
+          g.stroke();
+          g.restore();
+        } else if (seg.curveType === "bezier") {
+          g.beginPath();
+          const steps = 36;
+          for (let k = 0; k <= steps; k += 1) {
+            const w = evalWorldBezier(
+              p0.time, p0.value, seg.cx1, seg.cy1, seg.cx2, seg.cy2, p1.time, p1.value, k / steps,
+            );
+            const sx = frameToX(w.t * ctx.fps, pr);
+            const sy = valToY(w.v, pr);
+            if (k === 0) g.moveTo(sx, sy);
+            else g.lineTo(sx, sy);
+          }
+          g.stroke();
+        } else {
+          g.beginPath();
+          g.moveTo(x0, y0);
+          g.lineTo(x1, y1);
+          g.stroke();
+        }
+      }
+      g.restore();
+    }
+
+    // Live Playhead line + intersection dots
+    const playFrame = timelineCurrentTime * ctx.fps;
+    const playX = frameToX(playFrame, pr);
+    if (playX >= padL - 2 && playX <= cssW - padR + 2) {
+      g.save();
+      g.strokeStyle = "rgba(92, 224, 255, 0.72)";
+      g.lineWidth = 1.25;
+      g.beginPath();
+      g.moveTo(Math.round(playX) + 0.5, padT);
+      g.lineTo(Math.round(playX) + 0.5, cssH - padB);
+      g.stroke();
+      for (const curve of ctx.visibleCurves) {
+        const pv = evalCurveValueAtTime(curve.points, timelineCurrentTime);
+        const py = valToY(pv, pr);
+        g.fillStyle = curve.color;
+        g.strokeStyle = "#10151e";
+        g.lineWidth = 1.2;
+        g.beginPath();
+        g.arc(playX, py, 3.2, 0, Math.PI * 2);
+        g.fill();
         g.stroke();
       }
       g.restore();
-    };
-
-    // Stored ghost curve
-    if (graphState.storedCurve) {
-      strokeCurveShape(graphState.storedCurve, "rgba(92, 169, 255, 0.65)", 1.7, true);
     }
 
-    // Secondary / sibling channel curves in grey (Spine multi-key & per-channel distinction)
-    graphState.secondaryPolylines = [];
-    for (const entry of (ctx.secondaryEntries ?? ctx.editableEntries)) {
-      if (ctx.primary && keyframeUid(entry.timeline, entry.index) === keyframeUid(ctx.primary.timeline, ctx.primary.index)) {
-        continue;
-      }
-      const secCurve = parseFrameCurve(entry.timeline, entry.index);
-      strokeCurveShape(secCurve, "rgba(155, 165, 185, 0.45)", 1.5, false);
-      const samples = [];
-      for (let i = 0; i <= 16; i += 1) {
-        const nx = i / 16;
-        const ny = sampleCurveYAtX(secCurve, nx);
-        samples.push({ x: toScreenX(nx), y: toScreenY(ny) });
-      }
-      graphState.secondaryPolylines.push({
-        uid: keyframeUid(entry.timeline, entry.index),
-        channel: timelineChannelKey(entry.timeline),
-        pts: samples,
-      });
-    }
+    // Bezier Handles (for selected keys or all keys if showAllHandles is enabled)
+    for (const curve of ctx.visibleCurves) {
+      const pts = curve.points;
+      for (let i = 0; i + 1 < pts.length; i += 1) {
+        const p0 = pts[i];
+        const p1 = pts[i + 1];
+        const seg = p0.seg;
+        if (!seg || seg.curveType === "stepped") continue;
+        const showSeg = graphState.showAllHandles || p0.selected || p1.selected;
+        if (!showSeg) continue;
+        // For linear segments, only show handles on explicitly selected keys so users can pull out a Bezier
+        const showOut = seg.curveType === "bezier"
+          ? (graphState.showAllHandles || p0.selected || p1.selected)
+          : p0.selected;
+        const showIn = seg.curveType === "bezier"
+          ? (graphState.showAllHandles || p0.selected || p1.selected)
+          : p1.selected;
+        const isAuto = graphState.autoSegments.has(p0.uid);
 
-    // Active orange curve
-    if (activeCurve) {
-      strokeCurveShape(activeCurve, "#ff9b3d", 2.6, false);
+        const drawHandle = (side, ax, ay, hx, hy) => {
+          const isHot = graphState.hoverTarget?.kind === "handle"
+            && graphState.hoverTarget.curveId === curve.id
+            && graphState.hoverTarget.segIdx === i
+            && graphState.hoverTarget.side === side;
+          const isDragging = graphState.interaction?.kind === "drag-handle"
+            && graphState.interaction.curveId === curve.id
+            && graphState.interaction.segIdx === i
+            && graphState.interaction.side === side;
 
-      // Playhead live indicator when timelineCurrentTime lies inside interval
-      if (ctx.primary) {
-        const t0 = Number(ctx.primary.timeline.frames[ctx.primary.index]?.time) || 0;
-        const t1 = Number(ctx.primary.timeline.frames[ctx.primary.index + 1]?.time) || 0;
-        if (t1 > t0 && timelineCurrentTime >= t0 - 1e-4 && timelineCurrentTime <= t1 + 1e-4) {
-          const u = clamp01((timelineCurrentTime - t0) / (t1 - t0), 0);
-          const pyVal = sampleCurveYAtX(activeCurve, u);
-          const px = toScreenX(u);
-          const py = toScreenY(pyVal);
           g.save();
-          g.strokeStyle = "rgba(125, 240, 165, 0.65)";
-          g.lineWidth = 1.2;
+          g.strokeStyle = (isHot || isDragging) ? "#b8ecff" : (seg.curveType === "bezier" ? "rgba(130, 212, 255, 0.85)" : "rgba(190, 200, 220, 0.45)");
+          g.lineWidth = (isHot || isDragging) ? 1.7 : 1.15;
+          if (seg.curveType !== "bezier") g.setLineDash([2, 2]);
           g.beginPath();
-          g.moveTo(px, padT);
-          g.lineTo(px, cssH - padB);
+          g.moveTo(ax, ay);
+          g.lineTo(hx, hy);
           g.stroke();
-          g.fillStyle = "#85f5ac";
-          g.beginPath();
-          g.arc(px, py, 4, 0, Math.PI * 2);
-          g.fill();
-          g.restore();
-        }
-      }
+          g.setLineDash([]);
 
-      // Anchor squares at (0,0) and (1,1)
-      for (const [ax, ay] of [[bx0, by0], [bx1, by1]]) {
-        g.fillStyle = "#ffe6bf";
-        g.strokeStyle = "#ff9b3d";
-        g.lineWidth = 1.5;
-        g.fillRect(ax - 3.5, ay - 3.5, 7, 7);
-        g.strokeRect(ax - 3.5, ay - 3.5, 7, 7);
-      }
-
-      // Bezier handles
-      if (activeCurve.curveType === "bezier") {
-        const handles = [
-          { idx: 1, ax: bx0, ay: by0, hx: toScreenX(activeCurve.c1), hy: toScreenY(activeCurve.c2) },
-          { idx: 2, ax: bx1, ay: by1, hx: toScreenX(activeCurve.c3), hy: toScreenY(activeCurve.c4) },
-        ];
-        for (const h of handles) {
-          const isHot = graphState.dragHandle === h.idx || graphState.hoverHandle === h.idx;
-          g.strokeStyle = isHot ? "#9de1ff" : "#5cc4ff";
-          g.lineWidth = isHot ? 1.8 : 1.3;
-          g.beginPath();
-          g.moveTo(h.ax, h.ay);
-          g.lineTo(h.hx, h.hy);
-          g.stroke();
-
-          if (isHot) {
+          if (isHot || isDragging) {
             g.fillStyle = "rgba(92, 196, 255, 0.25)";
             g.beginPath();
-            g.arc(h.hx, h.hy, 9.5, 0, Math.PI * 2);
+            g.arc(hx, hy, 8.5, 0, Math.PI * 2);
             g.fill();
           }
-          g.fillStyle = isHot ? "#ffffff" : "#5cc4ff";
-          g.strokeStyle = "#122130";
-          g.lineWidth = 1.5;
-          g.beginPath();
-          g.arc(h.hx, h.hy, 5, 0, Math.PI * 2);
-          g.fill();
-          g.stroke();
+
+          g.fillStyle = (isHot || isDragging) ? "#ffffff" : isAuto ? "#ffbe55" : (seg.curveType === "bezier" ? "#5cc4ff" : "#93a0b8");
+          g.strokeStyle = "#101824";
+          g.lineWidth = 1.3;
+          if (isAuto && seg.curveType === "bezier") {
+            // Spine Auto handle = triangle
+            g.beginPath();
+            g.moveTo(hx, hy - 4.8);
+            g.lineTo(hx + 4.4, hy + 3.6);
+            g.lineTo(hx - 4.4, hy + 3.6);
+            g.closePath();
+            g.fill();
+            g.stroke();
+          } else {
+            g.beginPath();
+            g.arc(hx, hy, seg.curveType === "bezier" ? 4.2 : 3.4, 0, Math.PI * 2);
+            g.fill();
+            g.stroke();
+          }
+          g.restore();
+
+          graphState.renderedHandles.push({
+            curve,
+            curveId: curve.id,
+            segIdx: i,
+            side, // 1 = outgoing from p0, 2 = incoming to p1
+            hx,
+            hy,
+            ax,
+            ay,
+          });
+        };
+
+        if (showOut) {
+          drawHandle(
+            1,
+            frameToX(p0.frame, pr),
+            valToY(p0.value, pr),
+            frameToX(seg.cx1 * ctx.fps, pr),
+            valToY(seg.cy1, pr),
+          );
         }
+        if (showIn) {
+          drawHandle(
+            2,
+            frameToX(p1.frame, pr),
+            valToY(p1.value, pr),
+            frameToX(seg.cx2 * ctx.fps, pr),
+            valToY(seg.cy2, pr),
+          );
+        }
+      }
+    }
+
+    // Draw Keyframe Diamonds on top
+    for (const curve of ctx.visibleCurves) {
+      for (const p of curve.points) {
+        const kx = frameToX(p.frame, pr);
+        const ky = valToY(p.value, pr);
+        const isPrimary = ctx.primarySel?.curve?.id === curve.id && ctx.primarySel?.point?.index === p.index;
+        const isHover = graphState.hoverTarget?.kind === "key"
+          && graphState.hoverTarget.curveId === curve.id
+          && graphState.hoverTarget.index === p.index;
+        const r = p.selected ? 5.2 : isHover ? 4.8 : 4.0;
+
+        g.save();
+        g.translate(kx, ky);
+        g.rotate(Math.PI / 4);
+        g.fillStyle = isPrimary ? "#ffffff" : p.selected ? "#ffcf5a" : curve.color;
+        g.strokeStyle = p.selected ? "#ff9524" : "#111620";
+        g.lineWidth = p.selected ? 1.7 : 1.2;
+        g.fillRect(-r, -r, r * 2, r * 2);
+        g.strokeRect(-r, -r, r * 2, r * 2);
+        g.restore();
+
+        graphState.renderedKeys.push({ curve, curveId: curve.id, point: p, index: p.index, x: kx, y: ky });
+      }
+    }
+
+    // Box selection marquee
+    if (graphState.interaction?.kind === "box-select") {
+      const b = graphState.interaction;
+      const bx = Math.min(b.startX, b.curX);
+      const by = Math.min(b.startY, b.curY);
+      const bw = Math.abs(b.curX - b.startX);
+      const bh = Math.abs(b.curY - b.startY);
+      g.save();
+      g.fillStyle = "rgba(92, 184, 255, 0.16)";
+      g.strokeStyle = "rgba(118, 200, 255, 0.85)";
+      g.lineWidth = 1;
+      g.setLineDash([4, 3]);
+      g.fillRect(bx, by, bw, bh);
+      g.strokeRect(bx, by, bw, bh);
+      g.restore();
+    }
+
+    g.restore(); // end plot clip
+
+    // Playhead cap triangle in Top Ruler
+    if (playX >= padL - 6 && playX <= cssW - padR + 6) {
+      g.fillStyle = "#5ce0ff";
+      g.beginPath();
+      g.moveTo(playX, padT);
+      g.lineTo(playX - 5, padT - 8);
+      g.lineTo(playX + 5, padT - 8);
+      g.closePath();
+      g.fill();
+    }
+
+    // Compact Curve Legend (top-right inside plot when <= 6 curves)
+    if (ctx.visibleCurves.length > 0 && ctx.visibleCurves.length <= 6) {
+      let ly = padT + 10;
+      g.font = "10px Inter, system-ui, sans-serif";
+      g.textAlign = "right";
+      g.textBaseline = "middle";
+      for (const c of ctx.visibleCurves) {
+        const text = c.label.length > 26 ? `${c.label.slice(0, 25)}…` : c.label;
+        const tw = g.measureText(text).width;
+        g.fillStyle = "rgba(18, 22, 30, 0.65)";
+        g.fillRect(cssW - padR - tw - 18, ly - 7, tw + 15, 14);
+        g.fillStyle = c.color;
+        g.beginPath();
+        g.arc(cssW - padR - tw - 11, ly, 3, 0, Math.PI * 2);
+        g.fill();
+        g.fillStyle = "#cdd6e8";
+        g.fillText(text, cssW - padR - 5, ly);
+        ly += 15;
       }
     }
 
     g.restore();
   }
 
-  function syncCoordInputs(activeCurve, canEdit) {
+  function syncCoordInputs(ctx, activeSeg, canEditCurve, canEditKey) {
+    const fInput = $("#graphKeyFrameInput");
+    const vInput = $("#graphKeyValueInput");
+    const pk = ctx.primarySel?.point ?? null;
+    if (fInput) {
+      fInput.disabled = !(canEditKey && pk);
+      if (document.activeElement !== fInput) {
+        fInput.value = pk ? String(roundVal(pk.frame)) : "";
+      }
+    }
+    if (vInput) {
+      vInput.disabled = !(canEditKey && pk);
+      if (document.activeElement !== vInput) {
+        vInput.value = pk ? String(roundVal(pk.value)) : "";
+      }
+    }
+
     const inputs = [
-      [$("#graphC1Input"), activeCurve?.c1 ?? 0],
-      [$("#graphC2Input"), activeCurve?.c2 ?? 0],
-      [$("#graphC3Input"), activeCurve?.c3 ?? 1],
-      [$("#graphC4Input"), activeCurve?.c4 ?? 1],
+      [$("#graphC1Input"), activeSeg?.c1 ?? 0],
+      [$("#graphC2Input"), activeSeg?.c2 ?? 0],
+      [$("#graphC3Input"), activeSeg?.c3 ?? 1],
+      [$("#graphC4Input"), activeSeg?.c4 ?? 1],
     ];
-    const hasCurve = Boolean(activeCurve && activeCurve.curveType !== "none" && activeCurve.curveType !== "last");
+    const hasSeg = Boolean(activeSeg && activeSeg.curveType !== "none" && activeSeg.curveType !== "last");
     for (const [el, val] of inputs) {
       if (!el) continue;
-      el.disabled = !(canEdit && hasCurve);
+      el.disabled = !(canEditCurve && hasSeg);
       if (document.activeElement !== el) {
-        el.value = hasCurve ? String(roundCoord(val)) : "";
+        el.value = hasSeg ? String(roundCoord(val)) : "";
       }
     }
   }
 
-  async function commitGraphCurveChange(editableEntries, curveSpec) {
-    if (!currentSummary?.editable || !editableEntries.length) return;
-    const animation = editableEntries[0].timeline.animation;
+  async function restoreSummaryAndSelection(summary, animation, preservedBones, preservedPrimaryBone, nextSelectionRefs, savedTime, wasPlaying) {
+    renderSummary(summary);
+    if (preservedBones.length) {
+      restoreBoneSelection(preservedBones, preservedPrimaryBone);
+    }
+    const updatedTimelines = (summary.timelines ?? []).filter(t => t.animation === animation);
+    const nextSel = [];
+    for (const ref of nextSelectionRefs) {
+      const tl = ref.path
+        ? updatedTimelines.find(t => JSON.stringify(t.path) === JSON.stringify(ref.path))
+        : updatedTimelines.find(t => t.id === ref.tlId);
+      if (!tl || !Number.isInteger(ref.index) || ref.index < 0 || ref.index >= tl.keyframe_count) continue;
+      nextSel.push({
+        timeline: tl,
+        frame: tl.frames[ref.index],
+        index: ref.index,
+        time: Number(tl.frames[ref.index]?.time) || 0,
+      });
+    }
+    if (nextSel.length) {
+      setSelectedKeyframes(nextSel, { seek: false, syncInspector: true });
+    }
+    timelineCurrentTime = savedTime;
+    renderWorkspaceTimeline(animation);
+    updateTimelineReadout(animation);
+
+    if (wasPlaying) {
+      await invoke("start_preview", {
+        input: requireInput(),
+        atlas: selectedAtlas(),
+        animation,
+        looping: $("#workspaceLoop")?.checked ?? true,
+        startTime: savedTime,
+        includeTextures: false,
+      });
+      previewing = true;
+      updateKeyButtonsState();
+      previewGeneration += 1;
+      elements.previewToggle.textContent = "Pause";
+      lastPreviewTick = performance.now();
+      animationFrame = requestAnimationFrame(previewTick);
+    } else {
+      await seekTimeline(savedTime);
+    }
+    renderGraphView(false);
+  }
+
+  async function commitCurveItems(animation, payloadItems, markAuto = false) {
+    if (!currentSummary?.editable || !payloadItems.length) return;
     const wasPlaying = previewing;
     const savedTime = timelineCurrentTime;
     const preservedBones = [...selectedBoneNames];
     const preservedPrimaryBone = editorSelection?.type === "bone" ? editorSelection.key : preservedBones.at(-1) ?? null;
-    const preservedUids = selectedKeyframes.map(k => keyframeUid(k.timeline, k.index));
-
-    const payloadItems = editableEntries.map(entry => ({
-      path: entry.timeline.path,
-      frameIndex: entry.index,
-      curveType: curveSpec.curveType,
-      c1: curveSpec.curveType === "bezier" ? roundCoord(clamp01(curveSpec.c1, 0.25)) : null,
-      c2: curveSpec.curveType === "bezier" ? roundCoord(clampY(curveSpec.c2, 0)) : null,
-      c3: curveSpec.curveType === "bezier" ? roundCoord(clamp01(curveSpec.c3, 0.75)) : null,
-      c4: curveSpec.curveType === "bezier" ? roundCoord(clampY(curveSpec.c4, 1)) : null,
-    }));
+    const preservedRefs = selectedKeyframes.map(k => ({ path: [...k.timeline.path], index: k.index }));
 
     try {
       const summary = await invoke("apply_keyframes_curve", {
@@ -12479,49 +15382,16 @@ window.addEventListener("resize", () => {
         animation,
         items: payloadItems,
       });
-      renderSummary(summary);
-      if (preservedBones.length) {
-        restoreBoneSelection(preservedBones, preservedPrimaryBone);
+      // Update autoSegments markers
+      const updatedTls = (summary.timelines ?? []).filter(t => t.animation === animation);
+      for (const it of payloadItems) {
+        const tl = updatedTls.find(t => JSON.stringify(t.path) === JSON.stringify(it.path));
+        if (!tl) continue;
+        const uid = keyframeUid(tl, it.frameIndex);
+        if (markAuto) graphState.autoSegments.add(uid);
+        else graphState.autoSegments.delete(uid);
       }
-      // Restore keyframe selection mapped cleanly to new summary timelines
-      const updatedTimelines = new Map(
-        (summary.timelines ?? []).filter(t => t.animation === animation).map(t => [t.id, t]),
-      );
-      const nextSel = [];
-      for (const uid of preservedUids) {
-        const [tlId, idxStr] = uid.split("\u0000");
-        const tl = updatedTimelines.get(tlId);
-        const idx = Number(idxStr);
-        if (tl && Number.isInteger(idx) && idx >= 0 && idx < tl.keyframe_count) {
-          nextSel.push({ timeline: tl, frame: tl.frames[idx], index: idx, time: Number(tl.frames[idx]?.time) || 0 });
-        }
-      }
-      if (nextSel.length) {
-        setSelectedKeyframes(nextSel, { seek: false, syncInspector: true });
-      }
-      timelineCurrentTime = savedTime;
-      renderWorkspaceTimeline(animation);
-      updateTimelineReadout(animation);
-
-      if (wasPlaying) {
-        await invoke("start_preview", {
-          input: requireInput(),
-          atlas: selectedAtlas(),
-          animation,
-          looping: $("#workspaceLoop")?.checked ?? true,
-          startTime: savedTime,
-          includeTextures: false,
-        });
-        previewing = true;
-        updateKeyButtonsState();
-        previewGeneration += 1;
-        elements.previewToggle.textContent = "Pause";
-        lastPreviewTick = performance.now();
-        animationFrame = requestAnimationFrame(previewTick);
-      } else {
-        await seekTimeline(savedTime);
-      }
-      renderGraphView(false);
+      await restoreSummaryAndSelection(summary, animation, preservedBones, preservedPrimaryBone, preservedRefs, savedTime, wasPlaying);
     } catch (error) {
       setMessage(String(error), true);
     }
@@ -12530,7 +15400,46 @@ window.addEventListener("resize", () => {
   async function applyCurveToActiveTargets(curveSpec) {
     const ctx = resolveGraphContext();
     if (!ctx.editableEntries.length) return;
-    await commitGraphCurveChange(ctx.editableEntries, curveSpec);
+    const animation = ctx.editableEntries[0].timeline.animation;
+    const payloadItems = ctx.editableEntries.map(entry => ({
+      path: entry.timeline.path,
+      frameIndex: entry.index,
+      curveType: curveSpec.curveType,
+      c1: curveSpec.curveType === "bezier" ? roundCoord(clamp01(curveSpec.c1, 0.25)) : null,
+      c2: curveSpec.curveType === "bezier" ? roundCoord(clampY(curveSpec.c2, 0)) : null,
+      c3: curveSpec.curveType === "bezier" ? roundCoord(clamp01(curveSpec.c3, 0.75)) : null,
+      c4: curveSpec.curveType === "bezier" ? roundCoord(clampY(curveSpec.c4, 1)) : null,
+    }));
+    await commitCurveItems(animation, payloadItems, false);
+  }
+
+  async function commitGraphKeyEdits(animation, edits) {
+    if (!currentSummary?.editable || !edits.length) return;
+    const wasPlaying = previewing;
+    const savedTime = timelineCurrentTime;
+    const preservedBones = [...selectedBoneNames];
+    const preservedPrimaryBone = editorSelection?.type === "bone" ? editorSelection.key : preservedBones.at(-1) ?? null;
+
+    try {
+      const resp = await invoke("edit_graph_keyframes", {
+        input: requireInput(),
+        atlas: selectedAtlas(),
+        animation,
+        edits,
+      });
+      const movedRefs = (resp.moved ?? []).map(m => ({ path: m.path, index: m.frame_index }));
+      await restoreSummaryAndSelection(
+        resp.summary,
+        animation,
+        preservedBones,
+        preservedPrimaryBone,
+        movedRefs.length ? movedRefs : selectedKeyframes.map(k => ({ path: [...k.timeline.path], index: k.index })),
+        savedTime,
+        wasPlaying,
+      );
+    } catch (error) {
+      setMessage(String(error), true);
+    }
   }
 
   function flushLiveCurvePreview() {
@@ -12547,34 +15456,18 @@ window.addEventListener("resize", () => {
       .catch(() => {})
       .finally(() => {
         graphState.previewInFlight = false;
-        if (graphState.pendingPreviewSpec) {
-          flushLiveCurvePreview();
-        }
+        if (graphState.pendingPreviewSpec) flushLiveCurvePreview();
       });
   }
 
-  function scheduleGraphLivePreview(ctx, curveSpec) {
-    if (!currentSummary?.editable || !ctx.editableEntries.length || previewing) return;
-    const animation = ctx.editableEntries[0].timeline.animation;
-    const t0 = Number(ctx.primary?.timeline?.frames?.[ctx.primary.index]?.time) || 0;
-    const t1 = Number(ctx.primary?.timeline?.frames?.[ctx.primary.index + 1]?.time) || t0;
-    const evalTime = (timelineCurrentTime >= t0 && timelineCurrentTime <= t1)
-      ? timelineCurrentTime
-      : (t0 + t1) * 0.5;
+  function scheduleLiveCurvePreview(animation, evalTime, items) {
+    if (!currentSummary?.editable || !items.length || previewing) return;
     graphState.pendingPreviewSpec = {
       input: requireInput(),
       atlas: selectedAtlas(),
       animation,
       time: evalTime,
-      items: ctx.editableEntries.map(entry => ({
-        path: entry.timeline.path,
-        frameIndex: entry.index,
-        curveType: curveSpec.curveType,
-        c1: roundCoord(clamp01(curveSpec.c1, 0.25)),
-        c2: roundCoord(clampY(curveSpec.c2, 0)),
-        c3: roundCoord(clamp01(curveSpec.c3, 0.75)),
-        c4: roundCoord(clampY(curveSpec.c4, 1)),
-      })),
+      items,
     };
     if (!graphState.previewTimer) {
       graphState.previewTimer = setTimeout(() => {
@@ -12584,53 +15477,43 @@ window.addEventListener("resize", () => {
     }
   }
 
+  function scheduleGraphScrub(targetTime) {
+    graphState.pendingScrubTime = Math.max(0, targetTime);
+    if (graphState.scrubTimer) return;
+    graphState.scrubTimer = setTimeout(async () => {
+      graphState.scrubTimer = 0;
+      const t = graphState.pendingScrubTime;
+      graphState.pendingScrubTime = null;
+      if (t !== null && !previewing) {
+        await seekTimeline(t);
+        renderGraphView(true);
+      }
+    }, 24);
+  }
+
   function stepGraphKeyframe(dir) {
-    const activeAnim = elements.workspaceAnimation?.value || "";
-    const timelines = (currentSummary?.timelines ?? []).filter(t => t.animation === activeAnim);
-    if (!timelines.length) return;
-
     const ctx = resolveGraphContext();
-    let tl = ctx.primary?.timeline
-      || ctx.sourceEntries[0]?.timeline
-      || timelines.find(t => t.path[0] === "bones" && selectedBoneNames.has(t.path[1]) && t.keyframe_count >= 2)
-      || timelines.find(t => t.keyframe_count >= 2)
-      || timelines[0];
-    if (!tl || tl.keyframe_count === 0) return;
-
-    const curIdx = ctx.primary?.timeline.id === tl.id
-      ? ctx.primary.index
-      : (ctx.sourceEntries.find(it => it.timeline.id === tl.id)?.index ?? -1);
-
+    const curve = ctx.primarySel?.curve || ctx.visibleCurves[0];
+    if (!curve || !curve.points.length) return;
+    const curIdx = ctx.primarySel?.curve?.id === curve.id ? ctx.primarySel.point.index : -1;
     let nextIdx;
     if (curIdx >= 0) {
-      nextIdx = Math.max(0, Math.min(tl.keyframe_count - 1, curIdx + dir));
+      nextIdx = Math.max(0, Math.min(curve.points.length - 1, curIdx + dir));
     } else {
-      const { fps } = timelineMetrics(activeAnim);
-      const curTime = timelineCurrentTime;
-      const idxBefore = tl.frames.reduce((acc, fr, i) => ((Number(fr.time) || 0) <= curTime + 0.5 / fps ? i : acc), 0);
-      nextIdx = dir < 0 ? Math.max(0, idxBefore) : Math.min(tl.keyframe_count - 1, idxBefore);
+      const idxBefore = curve.points.reduce((acc, p, i) => (p.time <= timelineCurrentTime + 0.5 / ctx.fps ? i : acc), 0);
+      nextIdx = Math.max(0, Math.min(curve.points.length - 1, idxBefore));
     }
-
-    // If stepping backwards onto an index >= len - 1 is avoided only when possible
-    if (tl.keyframe_count >= 2 && nextIdx >= tl.keyframe_count - 1 && dir < 0 && curIdx < 0) {
-      nextIdx = tl.keyframe_count - 2;
-    }
-
-    const fr = tl.frames[nextIdx];
-    const t = Number(fr?.time) || 0;
-    if (graphState.lockEnabled) {
-      graphState.lockedKeys = [{
-        timelineId: tl.id,
-        animation: tl.animation,
-        path: [...tl.path],
-        index: nextIdx,
-      }];
-    }
-    if (tl.path[0] === "bones") {
+    const p = curve.points[nextIdx];
+    const tl = curve.timeline;
+    if (tl.path?.[0] === "bones") {
       restoreBoneSelection([tl.path[1]], tl.path[1]);
     }
-    graphState.primaryUid = keyframeUid(tl, nextIdx);
-    setSelectedKeyframes([{ timeline: tl, frame: fr, index: nextIdx, time: t }], { seek: true, syncInspector: true });
+    graphState.primaryUid = p.uid;
+    graphState.primaryCurveId = curve.id;
+    setSelectedKeyframes([{ timeline: tl, frame: tl.frames[nextIdx], index: nextIdx, time: p.time }], {
+      seek: true,
+      syncInspector: true,
+    });
   }
 
   function renderGraphView(timeOnly = false) {
@@ -12642,38 +15525,40 @@ window.addEventListener("resize", () => {
     graphState.dirty = false;
 
     const ctx = resolveGraphContext();
-    const activeCurve = activeCurveForContext(ctx);
-    const isAnimate = poseMode === "animate";
-    const canEdit = Boolean(currentSummary?.editable && isAnimate && ctx.editableEntries.length > 0);
-    const { fps } = timelineMetrics(ctx.activeAnim);
+    if (ctx.activeAnim !== graphState.lastAnimKey) {
+      graphState.lastAnimKey = ctx.activeAnim;
+      graphState.autoZoom = true;
+      $("#graphAutoZoomBtn")?.classList.add("active");
+      $("#graphAutoZoomBtn")?.setAttribute("aria-pressed", "true");
+    }
 
-    if (timeOnly && !wasDirty && activeCurve) {
-      drawGraphCanvas(ctx, activeCurve);
+    const isAnimate = poseMode === "animate";
+    const activeSeg = ctx.primaryEditable?.point?.seg ?? null;
+    const canEditCurve = Boolean(currentSummary?.editable && isAnimate && ctx.editableEntries.length > 0);
+    const canEditKey = Boolean(currentSummary?.editable && isAnimate && ctx.selectedEntries.length > 0);
+
+    if (timeOnly && !wasDirty && !graphState.interaction) {
+      drawGraphCanvas(ctx);
       return;
     }
 
-    renderChannelTabs(ctx);
+    syncGraphLayoutOptions();
+    renderGraphRows(ctx);
 
     const labelEl = $("#graphSelectionLabel");
     if (labelEl) {
       if (!currentSummary) {
         labelEl.textContent = "No Spine data loaded";
       } else if (!isAnimate) {
-        labelEl.textContent = "Setup mode (requires Animate)";
-      } else if (ctx.editableEntries.length > 1) {
-        const f0 = Math.round((Number(ctx.primary.frame?.time) || 0) * fps);
-        const f1 = Math.round((Number(ctx.primary.timeline.frames[ctx.primary.index + 1]?.time) || 0) * fps);
-        labelEl.textContent = `${ctx.primary.timeline.label} (F${f0}→F${f1}) · +${ctx.editableEntries.length - 1} keys`;
-      } else if (ctx.primary) {
-        const f0 = Math.round((Number(ctx.primary.frame?.time) || 0) * fps);
-        const f1 = Math.round((Number(ctx.primary.timeline.frames[ctx.primary.index + 1]?.time) || 0) * fps);
-        labelEl.textContent = `${ctx.primary.timeline.label} · Frame ${f0} → ${f1}`;
-      } else if (ctx.sourceEntries.length > 0) {
-        const last = ctx.sourceEntries[ctx.sourceEntries.length - 1];
-        const fLast = Math.round((Number(last.time) || 0) * fps);
-        labelEl.textContent = `${last.timeline.label} · Frame ${fLast} (Last key)`;
+        labelEl.textContent = "Setup mode (switch to Animate)";
+      } else if (ctx.primarySel) {
+        const p = ctx.primarySel.point;
+        const extra = ctx.selectedEntries.length > 1 ? ` · ${ctx.selectedEntries.length} keys` : "";
+        labelEl.textContent = `${ctx.primarySel.curve.label} · F${roundVal(p.frame)} = ${roundVal(p.value)}${extra}`;
+      } else if (ctx.visibleCurves.length > 0) {
+        labelEl.textContent = `${ctx.visibleCurves.length} curve${ctx.visibleCurves.length === 1 ? "" : "s"} · Select keyframe or drag`;
       } else {
-        labelEl.textContent = "No keyframe selected";
+        labelEl.textContent = "No animated curves in this animation";
       }
     }
 
@@ -12694,13 +15579,15 @@ window.addEventListener("resize", () => {
         switchBtn.classList.add("hidden");
       } else if (!isAnimate) {
         overlay.classList.remove("hidden");
-        overlayText.textContent = "Switch to Animate mode and select a keyframe on the Timeline to edit its curve.";
+        overlayText.textContent = "Switch to Animate mode to view and edit animation curves.";
         switchBtn.classList.remove("hidden");
-      } else if (ctx.editableEntries.length === 0) {
+      } else if (ctx.allCurves.length === 0) {
         overlay.classList.remove("hidden");
-        overlayText.textContent = ctx.sourceEntries.length > 0
-          ? "The last keyframe has no following segment. Press ◀ or select an earlier keyframe to edit its curve."
-          : "Select one or more keyframes on the Timeline (or press ◀ / ▶) to view & edit curves.";
+        overlayText.textContent = "No numeric bone/constraint keyframes in the current animation.";
+        switchBtn.classList.add("hidden");
+      } else if (ctx.visibleCurves.length === 0) {
+        overlay.classList.remove("hidden");
+        overlayText.textContent = "All curves are currently hidden by Row visibility dots or Filter.";
         switchBtn.classList.add("hidden");
       } else {
         overlay.classList.add("hidden");
@@ -12708,192 +15595,684 @@ window.addEventListener("resize", () => {
       }
     }
 
-    const btnLin = $("#graphTypeLinearBtn");
-    const btnStep = $("#graphTypeSteppedBtn");
-    const btnBez = $("#graphTypeBezierBtn");
-    btnLin?.classList.toggle("active", activeCurve?.curveType === "linear");
-    btnStep?.classList.toggle("active", activeCurve?.curveType === "stepped");
-    btnBez?.classList.toggle("active", activeCurve?.curveType === "bezier");
-    if (btnLin) btnLin.disabled = !canEdit;
-    if (btnStep) btnStep.disabled = !canEdit;
-    if (btnBez) btnBez.disabled = !canEdit;
+    const isAutoActive = Boolean(ctx.primaryEditable && graphState.autoSegments.has(ctx.primaryEditable.point.uid));
+    $("#graphTypeLinearBtn")?.classList.toggle("active", activeSeg?.curveType === "linear");
+    $("#graphTypeSteppedBtn")?.classList.toggle("active", activeSeg?.curveType === "stepped");
+    $("#graphTypeBezierBtn")?.classList.toggle("active", activeSeg?.curveType === "bezier" && !isAutoActive);
+    $("#graphTypeAutoBtn")?.classList.toggle("active", isAutoActive);
+    for (const id of ["#graphTypeLinearBtn", "#graphTypeSteppedBtn", "#graphTypeBezierBtn"]) {
+      const el = $(id);
+      if (el) el.disabled = !canEditCurve;
+    }
+    if ($("#graphTypeAutoBtn")) {
+      $("#graphTypeAutoBtn").disabled = !(currentSummary?.editable && isAnimate && (ctx.selectedEntries.length > 0 || ctx.visibleCurves.length > 0));
+    }
 
-    if ($("#graphCopyBtn")) $("#graphCopyBtn").disabled = !activeCurve || ctx.editableEntries.length === 0;
-    if ($("#graphPasteBtn")) $("#graphPasteBtn").disabled = !(canEdit && graphState.clipboardCurve);
-    if ($("#graphFlipBtn")) $("#graphFlipBtn").disabled = !canEdit;
-    if ($("#graphStoreBtn")) $("#graphStoreBtn").disabled = !activeCurve || ctx.editableEntries.length === 0;
-    if ($("#graphSwapBtn")) $("#graphSwapBtn").disabled = !(canEdit && graphState.storedCurve);
-    if ($("#graphFlattenBtn")) $("#graphFlattenBtn").disabled = !canEdit;
-    if ($("#graphSavePresetBtn")) $("#graphSavePresetBtn").disabled = !(activeCurve && activeCurve.curveType === "bezier");
+    $("#graphSeparateBtn")?.classList.toggle("active", graphState.separateHandles);
+    $("#graphSeparateBtn")?.setAttribute("aria-pressed", String(graphState.separateHandles));
+    $("#graphShowHandlesBtn")?.classList.toggle("active", graphState.showAllHandles);
+    $("#graphShowHandlesBtn")?.setAttribute("aria-pressed", String(graphState.showAllHandles));
+    $("#graphAutoZoomBtn")?.classList.toggle("active", graphState.autoZoom);
+    $("#graphAutoZoomBtn")?.setAttribute("aria-pressed", String(graphState.autoZoom));
 
-    const hasAnyTl = ctx.timelines.some(t => t.keyframe_count > 0);
-    if ($("#graphPrevKeyBtn")) $("#graphPrevKeyBtn").disabled = !(isAnimate && hasAnyTl);
-    if ($("#graphNextKeyBtn")) $("#graphNextKeyBtn").disabled = !(isAnimate && hasAnyTl);
+    if ($("#graphCopyBtn")) $("#graphCopyBtn").disabled = !activeSeg || !canEditCurve;
+    if ($("#graphPasteBtn")) $("#graphPasteBtn").disabled = !(canEditCurve && graphState.clipboardCurve);
+    if ($("#graphFlipBtn")) $("#graphFlipBtn").disabled = !canEditCurve;
+    if ($("#graphStoreBtn")) $("#graphStoreBtn").disabled = !activeSeg || !canEditCurve;
+    if ($("#graphSwapBtn")) $("#graphSwapBtn").disabled = !(canEditCurve && graphState.storedCurve);
+    if ($("#graphFlattenBtn")) $("#graphFlattenBtn").disabled = !(currentSummary?.editable && isAnimate && ctx.selectedEntries.length > 0);
+    if ($("#graphSavePresetBtn")) $("#graphSavePresetBtn").disabled = !(activeSeg && activeSeg.curveType === "bezier");
+    if ($("#graphFitBtn")) $("#graphFitBtn").disabled = ctx.visibleCurves.length === 0;
 
-    syncCoordInputs(activeCurve, canEdit);
-    renderPresetButtons(activeCurve, canEdit);
-    drawGraphCanvas(ctx, activeCurve);
+    const hasAnyCurve = ctx.visibleCurves.some(c => c.points.length > 0);
+    if ($("#graphPrevKeyBtn")) $("#graphPrevKeyBtn").disabled = !(isAnimate && hasAnyCurve);
+    if ($("#graphNextKeyBtn")) $("#graphNextKeyBtn").disabled = !(isAnimate && hasAnyCurve);
+
+    syncCoordInputs(ctx, activeSeg, canEditCurve, canEditKey);
+    renderPresetButtons(activeSeg, canEditCurve);
+    drawGraphCanvas(ctx);
   }
 
-  function pointerToGraphNormalized(clientX, clientY) {
+  function pointerLocal(clientX, clientY) {
     const canvas = $("#graphCurveCanvas");
-    const vb = graphState.viewBox;
-    if (!canvas || !vb) return { x: 0, y: 0, lx: 0, ly: 0 };
+    if (!canvas) return { lx: 0, ly: 0 };
     const rect = canvas.getBoundingClientRect();
-    const lx = clientX - rect.left;
-    const ly = clientY - rect.top;
-    const nx = vb.xMin + ((lx - vb.padL) / vb.plotW) * (vb.xMax - vb.xMin);
-    const ny = vb.yMax - ((ly - vb.padT) / vb.plotH) * (vb.yMax - vb.yMin);
-    return { x: nx, y: ny, lx, ly };
+    return { lx: clientX - rect.left, ly: clientY - rect.top };
   }
 
-  function hitTestHandles(lx, ly, activeCurve) {
-    const vb = graphState.viewBox;
-    if (!vb || !activeCurve) return 0;
-    const toScreenX = nx => vb.padL + ((nx - vb.xMin) / (vb.xMax - vb.xMin)) * vb.plotW;
-    const toScreenY = ny => vb.padT + ((vb.yMax - ny) / Math.max(0.001, vb.yMax - vb.yMin)) * vb.plotH;
-    const p1x = activeCurve.curveType === "bezier" ? toScreenX(activeCurve.c1) : toScreenX(0);
-    const p1y = activeCurve.curveType === "bezier" ? toScreenY(activeCurve.c2) : toScreenY(0);
-    const p2x = activeCurve.curveType === "bezier" ? toScreenX(activeCurve.c3) : toScreenX(1);
-    const p2y = activeCurve.curveType === "bezier" ? toScreenY(activeCurve.c4) : toScreenY(1);
-    const d1 = Math.hypot(lx - p1x, ly - p1y);
-    const d2 = Math.hypot(lx - p2x, ly - p2y);
-    if (d1 <= 14 && d1 <= d2) return 1;
-    if (d2 <= 14) return 2;
-    return 0;
+  function hitTestGraph(lx, ly) {
+    const pr = graphState.plotRect;
+    if (!pr) return null;
+    if (ly <= pr.padT && lx >= pr.padL) {
+      return { kind: "ruler" };
+    }
+    // Check handles first (on top of lines, slightly smaller than key)
+    let bestH = null;
+    let bestHDist = 11;
+    for (const h of graphState.renderedHandles) {
+      const d = Math.hypot(lx - h.hx, ly - h.hy);
+      if (d < bestHDist) {
+        bestHDist = d;
+        bestH = h;
+      }
+    }
+    // Check keys (highest priority when overlapping handle)
+    let bestK = null;
+    let bestKDist = 10;
+    for (const k of graphState.renderedKeys) {
+      const d = Math.hypot(lx - k.x, ly - k.y);
+      if (d < bestKDist) {
+        bestKDist = d;
+        bestK = k;
+      }
+    }
+    if (bestK && (!bestH || bestKDist <= bestHDist + 1.5)) {
+      return { kind: "key", ...bestK };
+    }
+    if (bestH) {
+      return { kind: "handle", ...bestH };
+    }
+    return null;
+  }
+
+  function hitTestCurveLine(lx, ly, pr) {
+    let best = null;
+    let bestDist = 7;
+    const targetFrame = xToFrame(lx, pr);
+    const targetTime = targetFrame / pr.fps;
+    for (const c of graphState.renderedCurves) {
+      if (c.points.length < 2) continue;
+      if (targetTime < c.points[0].time || targetTime > c.points[c.points.length - 1].time) continue;
+      const val = evalCurveValueAtTime(c.points, targetTime);
+      const sy = valToY(val, pr);
+      const d = Math.abs(ly - sy);
+      if (d < bestDist) {
+        bestDist = d;
+        best = { curve: c, time: targetTime, frame: targetFrame, value: val };
+      }
+    }
+    return best;
+  }
+
+  function disableAutoZoom() {
+    if (!graphState.autoZoom) return;
+    graphState.autoZoom = false;
+    $("#graphAutoZoomBtn")?.classList.remove("active");
+    $("#graphAutoZoomBtn")?.setAttribute("aria-pressed", "false");
   }
 
   const canvasEl = $("#graphCurveCanvas");
   if (canvasEl) {
-    canvasEl.addEventListener("pointerdown", event => {
-      if (event.button !== 0) return;
-      const ctx = resolveGraphContext();
-      if (!currentSummary?.editable || poseMode !== "animate" || !ctx.editableEntries.length) return;
-      const activeCurve = activeCurveForContext(ctx);
-      if (!activeCurve) return;
+    canvasEl.addEventListener("contextmenu", e => e.preventDefault());
 
-      const pt = pointerToGraphNormalized(event.clientX, event.clientY);
-      const hitH = hitTestHandles(pt.lx, pt.ly, activeCurve);
-      if (hitH) {
-        const init = activeCurve.curveType === "bezier"
-          ? { ...activeCurve }
-          : { curveType: "bezier", c1: 0.25, c2: 0, c3: 0.75, c4: 1 };
-        graphState.dragHandle = hitH;
-        graphState.draftCurve = init;
+    canvasEl.addEventListener("pointerdown", event => {
+      const pr = graphState.plotRect;
+      if (!pr || !currentSummary || poseMode !== "animate") return;
+      const { lx, ly } = pointerLocal(event.clientX, event.clientY);
+
+      // Right-click or Middle-click: Pan (or Alt+Right-drag = Non-Uniform X/Y Zoom!)
+      if (event.button === 2 || event.button === 1) {
+        event.preventDefault();
+        disableAutoZoom();
+        const anchorF = xToFrame(lx, pr);
+        const anchorV = yToVal(ly, pr);
+        graphState.interaction = {
+          kind: (event.button === 2 && event.altKey) ? "xy-zoom" : "pan",
+          startX: lx,
+          startY: ly,
+          origView: { ...graphState.view },
+          anchorF,
+          anchorV,
+        };
+        canvasEl.setPointerCapture?.(event.pointerId);
+        canvasEl.style.cursor = event.altKey ? "nwse-resize" : "grabbing";
+        return;
+      }
+
+      if (event.button !== 0) return;
+
+      const hit = hitTestGraph(lx, ly);
+
+      // Top Frame Ruler Scrub
+      if (hit?.kind === "ruler") {
+        const f = Math.max(0, Math.round(xToFrame(lx, pr)));
+        graphState.interaction = { kind: "scrub-ruler" };
+        canvasEl.setPointerCapture?.(event.pointerId);
+        scheduleGraphScrub(f / pr.fps);
+        return;
+      }
+
+      // Bezier Handle Drag (with Aligned / Separate + Alt live toggle!)
+      if (hit?.kind === "handle" && currentSummary.editable) {
+        const curve = hit.curve;
+        const p0 = curve.points[hit.segIdx];
+        const p1 = curve.points[hit.segIdx + 1];
+        if (!p0 || !p1) return;
+        graphState.primaryUid = p0.uid;
+        graphState.primaryCurveId = curve.id;
+        // Ensure keyframe is selected
+        if (!p0.selected && !p1.selected) {
+          const anchor = hit.side === 1 ? p0 : p1;
+          setSelectedKeyframes(
+            [{ timeline: curve.timeline, frame: curve.timeline.frames[anchor.index], index: anchor.index, time: anchor.time }],
+            { seek: false, syncInspector: true },
+          );
+        }
+        const draftSegments = new Map();
+        const initSeg = p0.seg.curveType === "bezier"
+          ? { ...p0.seg }
+          : { curveType: "bezier", c1: 0.25, c2: 0.25, c3: 0.75, c4: 0.75 };
+        draftSegments.set(p0.uid, initSeg);
+
+        // Identify neighbor segment for Aligned handle mirroring
+        const keyIdx = hit.side === 1 ? hit.segIdx : hit.segIdx + 1;
+        const adjSegIdx = hit.side === 1 ? keyIdx - 1 : keyIdx;
+        const adjOrigin = (adjSegIdx >= 0 && adjSegIdx + 1 < curve.points.length)
+          ? { ...curve.points[adjSegIdx].seg, uid: curve.points[adjSegIdx].uid, segIdx: adjSegIdx }
+          : null;
+
+        graphState.interaction = {
+          kind: "drag-handle",
+          curveId: curve.id,
+          timeline: curve.timeline,
+          segIdx: hit.segIdx,
+          side: hit.side,
+          keyIdx,
+          adjOrigin,
+          draftSegments,
+          evalTime: (p0.time + p1.time) * 0.5,
+        };
+        canvasEl.setPointerCapture?.(event.pointerId);
+        canvasEl.style.cursor = "grabbing";
+        renderGraphView(false);
+        return;
+      }
+
+      // Keyframe Click / Multi-Select / Drag
+      if (hit?.kind === "key") {
+        const curve = hit.curve;
+        const tl = curve.timeline;
+        const pt = hit.point;
+        const isToggle = event.ctrlKey || event.metaKey || event.shiftKey;
+
+        if (isToggle) {
+          const exists = isKeyframeSelected(tl, pt.index);
+          const next = exists
+            ? selectedKeyframes.filter(k => keyframeUid(k.timeline, k.index) !== pt.uid)
+            : [...selectedKeyframes, { timeline: tl, frame: tl.frames[pt.index], index: pt.index, time: pt.time }];
+          graphState.primaryUid = pt.uid;
+          graphState.primaryCurveId = curve.id;
+          setSelectedKeyframes(next, { seek: false, syncInspector: true });
+        } else if (!pt.selected) {
+          graphState.primaryUid = pt.uid;
+          graphState.primaryCurveId = curve.id;
+          setSelectedKeyframes(
+            [{ timeline: tl, frame: tl.frames[pt.index], index: pt.index, time: pt.time }],
+            { seek: false, syncInspector: true },
+          );
+        } else {
+          graphState.primaryUid = pt.uid;
+          graphState.primaryCurveId = curve.id;
+        }
+
+        if (!currentSummary.editable) {
+          renderGraphView(false);
+          return;
+        }
+
+        // Snapshot all currently selected visible curve points for group dragging
+        const ctxNow = resolveGraphContext();
+        const draggedItems = ctxNow.selectedEntries.map(e => ({
+          curveId: e.curve.id,
+          timeline: e.timeline,
+          field: e.curve.field,
+          index: e.point.index,
+          uid: e.point.uid,
+          origTime: e.point.time,
+          origFrame: e.point.frame,
+          origVal: e.point.value,
+        }));
+
+        graphState.interaction = {
+          kind: "drag-keys",
+          startX: lx,
+          startY: ly,
+          startFrame: xToFrame(lx, pr),
+          startVal: yToVal(ly, pr),
+          moved: false,
+          draggedItems,
+          overrides: new Map(),
+          timeOverrides: new Map(),
+        };
         canvasEl.setPointerCapture?.(event.pointerId);
         renderGraphView(false);
         return;
       }
 
-      // Check clicking a grey secondary / sibling curve to focus its channel
-      for (const sec of graphState.secondaryPolylines) {
-        for (let i = 0; i + 1 < sec.pts.length; i += 1) {
-          if (distanceToSegment({ x: pt.lx, y: pt.ly }, sec.pts[i], sec.pts[i + 1]) <= 6) {
-            if (ctx.effectiveChannel === "all") {
-              selectGraphChannel("all", ctx, sec.uid);
-            } else {
-              selectGraphChannel(sec.channel || "other", ctx, sec.uid);
-            }
-            return;
-          }
-        }
-      }
+      // Empty Canvas: Start Box Selection marquee
+      graphState.interaction = {
+        kind: "box-select",
+        startX: lx,
+        startY: ly,
+        curX: lx,
+        curY: ly,
+        additive: event.ctrlKey || event.metaKey || event.shiftKey,
+      };
+      canvasEl.setPointerCapture?.(event.pointerId);
     });
 
     canvasEl.addEventListener("pointermove", event => {
-      const pt = pointerToGraphNormalized(event.clientX, event.clientY);
-      if (!graphState.dragHandle) {
-        const ctx = resolveGraphContext();
-        const activeCurve = activeCurveForContext(ctx);
-        const h = activeCurve ? hitTestHandles(pt.lx, pt.ly, activeCurve) : 0;
-        if (h !== graphState.hoverHandle) {
-          graphState.hoverHandle = h;
-          canvasEl.style.cursor = h ? "grab" : "crosshair";
-          drawGraphCanvas(ctx, activeCurve);
-        }
+      const pr = graphState.plotRect;
+      if (!pr) return;
+      const { lx, ly } = pointerLocal(event.clientX, event.clientY);
+      const inter = graphState.interaction;
+
+      if (!inter) {
+        const hit = hitTestGraph(lx, ly);
+        const prev = graphState.hoverTarget;
+        const changed = (hit?.kind !== prev?.kind)
+          || (hit?.curveId !== prev?.curveId)
+          || (hit?.index !== prev?.index)
+          || (hit?.segIdx !== prev?.segIdx)
+          || (hit?.side !== prev?.side);
+        graphState.hoverTarget = hit;
+        canvasEl.style.cursor = hit?.kind === "ruler"
+          ? "ew-resize"
+          : (hit?.kind === "key" || hit?.kind === "handle")
+            ? "grab"
+            : "crosshair";
+        if (changed) drawGraphCanvas(resolveGraphContext());
         return;
       }
-      const ctx = resolveGraphContext();
-      const draft = graphState.draftCurve;
-      if (!draft) return;
-      canvasEl.style.cursor = "grabbing";
 
-      let nx = clamp01(pt.x, 0);
-      let ny = clampY(pt.y, 0);
-      if (event.shiftKey) {
-        nx = Math.round(nx * 20) / 20;
-        ny = Math.abs(ny) < 0.06 ? 0 : Math.abs(ny - 1) < 0.06 ? 1 : Math.round(ny * 20) / 20;
+      if (inter.kind === "scrub-ruler") {
+        const f = Math.max(0, Math.round(xToFrame(lx, pr)));
+        scheduleGraphScrub(f / pr.fps);
+        return;
       }
-      if (graphState.dragHandle === 1) {
-        draft.c1 = roundCoord(nx);
-        draft.c2 = roundCoord(ny);
-      } else {
-        draft.c3 = roundCoord(nx);
-        draft.c4 = roundCoord(ny);
+
+      if (inter.kind === "pan") {
+        const dxF = ((lx - inter.startX) / pr.plotW) * (inter.origView.frameMax - inter.origView.frameMin);
+        const dyV = ((ly - inter.startY) / pr.plotH) * (inter.origView.valMax - inter.origView.valMin);
+        graphState.view = {
+          frameMin: inter.origView.frameMin - dxF,
+          frameMax: inter.origView.frameMax - dxF,
+          valMin: inter.origView.valMin + dyV,
+          valMax: inter.origView.valMax + dyV,
+        };
+        drawGraphCanvas(resolveGraphContext());
+        return;
       }
-      syncCoordInputs(draft, true);
-      drawGraphCanvas(ctx, draft);
-      scheduleGraphLivePreview(ctx, draft);
+
+      if (inter.kind === "xy-zoom") {
+        const scaleX = Math.max(0.1, Math.min(10, Math.exp(-(lx - inter.startX) * 0.008)));
+        const scaleY = Math.max(0.1, Math.min(10, Math.exp((ly - inter.startY) * 0.008)));
+        const o = inter.origView;
+        graphState.view = {
+          frameMin: inter.anchorF - (inter.anchorF - o.frameMin) * scaleX,
+          frameMax: inter.anchorF + (o.frameMax - inter.anchorF) * scaleX,
+          valMin: inter.anchorV - (inter.anchorV - o.valMin) * scaleY,
+          valMax: inter.anchorV + (o.valMax - inter.anchorV) * scaleY,
+        };
+        drawGraphCanvas(resolveGraphContext());
+        return;
+      }
+
+      if (inter.kind === "box-select") {
+        inter.curX = lx;
+        inter.curY = ly;
+        drawGraphCanvas(resolveGraphContext());
+        return;
+      }
+
+      if (inter.kind === "drag-keys") {
+        const dxPx = lx - inter.startX;
+        const dyPx = ly - inter.startY;
+        if (!inter.moved && Math.hypot(dxPx, dyPx) < 3) return;
+        inter.moved = true;
+        canvasEl.style.cursor = "grabbing";
+
+        let dFrame = xToFrame(lx, pr) - inter.startFrame;
+        let dVal = yToVal(ly, pr) - inter.startVal;
+        if (event.shiftKey) {
+          if (Math.abs(dxPx) >= Math.abs(dyPx)) dVal = 0;
+          else dFrame = 0;
+        }
+        inter.overrides.clear();
+        inter.timeOverrides.clear();
+        for (const item of inter.draggedItems) {
+          let nextFrame = Math.max(0, item.origFrame + dFrame);
+          if (!event.altKey) nextFrame = Math.round(nextFrame);
+          const nextTime = roundCoord(nextFrame / pr.fps);
+          const nextVal = roundVal(item.origVal + dVal);
+          inter.overrides.set(`${item.curveId}\u0000${item.index}`, {
+            curveId: item.curveId,
+            time: nextTime,
+            value: nextVal,
+          });
+          inter.timeOverrides.set(item.uid, { time: nextTime });
+        }
+        const ctxLive = resolveGraphContext();
+        syncCoordInputs(ctxLive, ctxLive.primaryEditable?.point?.seg ?? null, true, true);
+        drawGraphCanvas(ctxLive);
+        return;
+      }
+
+      if (inter.kind === "drag-handle") {
+        const ctxNow = resolveGraphContext();
+        const curve = ctxNow.visibleCurves.find(c => c.id === inter.curveId);
+        if (!curve) return;
+        const p0 = curve.points[inter.segIdx];
+        const p1 = curve.points[inter.segIdx + 1];
+        if (!p0 || !p1) return;
+
+        const targetTime = Math.max(p0.time, Math.min(p1.time, xToFrame(lx, pr) / pr.fps));
+        const targetVal = yToVal(ly, pr);
+        const curSeg = inter.draftSegments.get(p0.uid) || p0.seg;
+        const dt = Math.max(1e-5, p1.time - p0.time);
+        const dv = p1.value - p0.value;
+
+        let cx1 = p0.time + curSeg.c1 * dt;
+        let cy1 = p0.value + curSeg.c2 * dv;
+        let cx2 = p0.time + curSeg.c3 * dt;
+        let cy2 = p0.value + curSeg.c4 * dv;
+
+        if (inter.side === 1) {
+          cx1 = targetTime;
+          cy1 = event.shiftKey ? p0.value : targetVal;
+        } else {
+          cx2 = targetTime;
+          cy2 = event.shiftKey ? p1.value : targetVal;
+        }
+
+        const updatedMain = normalizedFromWorldHandles(p0.time, p0.value, p1.time, p1.value, cx1, cy1, cx2, cy2);
+        inter.draftSegments.set(p0.uid, updatedMain);
+
+        // Aligned vs Separate handles (Alt live toggles!)
+        const isAligned = graphState.separateHandles ? event.altKey : !event.altKey;
+        if (inter.adjOrigin) {
+          const adjIdx = inter.adjOrigin.segIdx;
+          const a0 = curve.points[adjIdx];
+          const a1 = curve.points[adjIdx + 1];
+          if (isAligned && a0 && a1 && inter.adjOrigin.curveType !== "stepped") {
+            const keyPt = curve.points[inter.keyIdx];
+            const hDt = inter.side === 1 ? (cx1 - keyPt.time) : (cx2 - keyPt.time);
+            const hDv = inter.side === 1 ? (cy1 - keyPt.value) : (cy2 - keyPt.value);
+            const slope = Math.abs(hDt) > 1e-4 ? (hDv / hDt) : 0;
+            const adjDt = Math.max(1e-5, a1.time - a0.time);
+            const adjDv = a1.value - a0.value;
+            const baseAdj = inter.adjOrigin.curveType === "bezier"
+              ? inter.adjOrigin
+              : { curveType: "bezier", c1: 1 / 3, c2: 1 / 3, c3: 2 / 3, c4: 2 / 3 };
+            let acx1 = a0.time + baseAdj.c1 * adjDt;
+            let acy1 = a0.value + baseAdj.c2 * adjDv;
+            let acx2 = a0.time + baseAdj.c3 * adjDt;
+            let acy2 = a0.value + baseAdj.c4 * adjDv;
+            if (inter.side === 1) {
+              // Main dragged handle is outgoing from keyIdx -> align incoming handle (cx2, cy2) of prev segment (adjIdx)
+              const oppLen = Math.max(adjDt * 0.08, a1.time - acx2);
+              acx2 = Math.max(a0.time, a1.time - oppLen);
+              acy2 = a1.value - slope * (a1.time - acx2);
+            } else {
+              // Main dragged handle is incoming to keyIdx -> align outgoing handle (cx1, cy1) of next segment (adjIdx)
+              const oppLen = Math.max(adjDt * 0.08, acx1 - a0.time);
+              acx1 = Math.min(a1.time, a0.time + oppLen);
+              acy1 = a0.value + slope * (acx1 - a0.time);
+            }
+            inter.draftSegments.set(
+              a0.uid,
+              normalizedFromWorldHandles(a0.time, a0.value, a1.time, a1.value, acx1, acy1, acx2, acy2),
+            );
+          } else {
+            inter.draftSegments.delete(inter.adjOrigin.uid);
+          }
+        }
+
+        const previewItems = [];
+        for (const [uid, segSpec] of inter.draftSegments.entries()) {
+          const idx = Number(uid.split("\u0000")[1]);
+          previewItems.push({
+            path: inter.timeline.path,
+            frameIndex: idx,
+            curveType: "bezier",
+            c1: segSpec.c1,
+            c2: segSpec.c2,
+            c3: segSpec.c3,
+            c4: segSpec.c4,
+          });
+        }
+        const evalTime = (timelineCurrentTime >= p0.time && timelineCurrentTime <= p1.time)
+          ? timelineCurrentTime
+          : inter.evalTime;
+        syncCoordInputs(ctxNow, updatedMain, true, true);
+        drawGraphCanvas(resolveGraphContext());
+        scheduleLiveCurvePreview(inter.timeline.animation, evalTime, previewItems);
+      }
     });
 
-    const finishDrag = async event => {
-      if (!graphState.dragHandle) return;
+    const finishInteraction = async event => {
+      const inter = graphState.interaction;
+      if (!inter) return;
       try { canvasEl.releasePointerCapture?.(event.pointerId); } catch {}
-      const finalCurve = graphState.draftCurve;
-      graphState.dragHandle = 0;
-      graphState.draftCurve = null;
+      graphState.interaction = null;
       canvasEl.style.cursor = "crosshair";
-      clearTimeout(graphState.previewTimer);
-      graphState.previewTimer = 0;
-      graphState.pendingPreviewSpec = null;
-      if (finalCurve) {
-        const ctx = resolveGraphContext();
-        await commitGraphCurveChange(ctx.editableEntries, finalCurve);
+
+      if (inter.kind === "box-select") {
+        const minX = Math.min(inter.startX, inter.curX);
+        const maxX = Math.max(inter.startX, inter.curX);
+        const minY = Math.min(inter.startY, inter.curY);
+        const maxY = Math.max(inter.startY, inter.curY);
+        const dragged = Math.hypot(maxX - minX, maxY - minY) >= 4;
+        const picked = new Map();
+        if (inter.additive) {
+          for (const k of selectedKeyframes) picked.set(keyframeUid(k.timeline, k.index), k);
+        }
+        if (dragged) {
+          for (const rk of graphState.renderedKeys) {
+            if (rk.x >= minX && rk.x <= maxX && rk.y >= minY && rk.y <= maxY) {
+              const tl = rk.curve.timeline;
+              picked.set(rk.point.uid, {
+                timeline: tl,
+                frame: tl.frames[rk.index],
+                index: rk.index,
+                time: rk.point.time,
+              });
+              graphState.primaryUid = rk.point.uid;
+              graphState.primaryCurveId = rk.curve.id;
+            }
+          }
+          setSelectedKeyframes([...picked.values()], { seek: false, syncInspector: true });
+        } else if (!inter.additive) {
+          setSelectedKeyframes([], { seek: false, syncInspector: true });
+        }
+        renderGraphView(false);
+        return;
       }
+
+      if (inter.kind === "drag-keys" && inter.moved) {
+        const animation = inter.draggedItems[0]?.timeline?.animation;
+        if (animation) {
+          const edits = [];
+          for (const item of inter.draggedItems) {
+            const ov = inter.overrides.get(`${item.curveId}\u0000${item.index}`);
+            if (!ov) continue;
+            edits.push({
+              path: item.timeline.path,
+              frameIndex: item.index,
+              newTime: ov.time,
+              field: item.field,
+              newValue: ov.value,
+            });
+          }
+          if (edits.length) {
+            await commitGraphKeyEdits(animation, edits);
+            return;
+          }
+        }
+        renderGraphView(false);
+        return;
+      }
+
+      if (inter.kind === "drag-handle") {
+        clearTimeout(graphState.previewTimer);
+        graphState.previewTimer = 0;
+        graphState.pendingPreviewSpec = null;
+        const items = [];
+        for (const [uid, segSpec] of inter.draftSegments.entries()) {
+          const idx = Number(uid.split("\u0000")[1]);
+          items.push({
+            path: inter.timeline.path,
+            frameIndex: idx,
+            curveType: "bezier",
+            c1: segSpec.c1,
+            c2: segSpec.c2,
+            c3: segSpec.c3,
+            c4: segSpec.c4,
+          });
+        }
+        if (items.length) {
+          await commitCurveItems(inter.timeline.animation, items, false);
+          return;
+        }
+      }
+
+      renderGraphView(false);
     };
 
-    canvasEl.addEventListener("pointerup", finishDrag);
-    canvasEl.addEventListener("pointercancel", finishDrag);
+    canvasEl.addEventListener("pointerup", finishInteraction);
+    canvasEl.addEventListener("pointercancel", finishInteraction);
 
     canvasEl.addEventListener("wheel", event => {
+      const pr = graphState.plotRect;
+      if (!pr) return;
       event.preventDefault();
-      graphState.autoFit = false;
-      $("#graphAutoFitBtn")?.classList.remove("active");
-      $("#graphAutoFitBtn")?.setAttribute("aria-pressed", "false");
-      const factor = event.deltaY > 0 ? 1.18 : 0.85;
-      graphState.zoomPad = Math.max(0.12, Math.min(3.5, graphState.zoomPad * factor));
-      renderGraphView(true);
+      disableAutoZoom();
+      const { lx, ly } = pointerLocal(event.clientX, event.clientY);
+      const factor = event.deltaY > 0 ? 1.16 : 0.86;
+      const zoomX = event.shiftKey ? 1 : factor;
+      const zoomY = (event.ctrlKey || event.metaKey) ? 1 : factor;
+      const anchorF = xToFrame(lx, pr);
+      const anchorV = yToVal(ly, pr);
+      const v = graphState.view;
+      const nextFMin = anchorF - (anchorF - v.frameMin) * zoomX;
+      const nextFMax = anchorF + (v.frameMax - anchorF) * zoomX;
+      const nextVMin = anchorV - (anchorV - v.valMin) * zoomY;
+      const nextVMax = anchorV + (v.valMax - anchorV) * zoomY;
+      if (nextFMax - nextFMin >= 1 && nextFMax - nextFMin <= 50000) {
+        v.frameMin = nextFMin;
+        v.frameMax = nextFMax;
+      }
+      if (nextVMax - nextVMin >= 0.05 && nextVMax - nextVMin <= 1000000) {
+        v.valMin = nextVMin;
+        v.valMax = nextVMax;
+      }
+      drawGraphCanvas(resolveGraphContext());
     }, { passive: false });
 
-    canvasEl.addEventListener("dblclick", event => {
-      const ctx = resolveGraphContext();
-      const activeCurve = activeCurveForContext(ctx);
-      if (!activeCurve || activeCurve.curveType !== "bezier" || !ctx.editableEntries.length) return;
-      const pt = pointerToGraphNormalized(event.clientX, event.clientY);
-      const hitH = hitTestHandles(pt.lx, pt.ly, activeCurve);
-      if (hitH === 1) {
-        applyCurveToActiveTargets({ ...activeCurve, c2: 0 });
-      } else if (hitH === 2) {
-        applyCurveToActiveTargets({ ...activeCurve, c4: 1 });
+    canvasEl.addEventListener("dblclick", async event => {
+      const pr = graphState.plotRect;
+      if (!pr || !currentSummary?.editable || poseMode !== "animate") return;
+      const { lx, ly } = pointerLocal(event.clientX, event.clientY);
+      const hit = hitTestGraph(lx, ly);
+
+      // Double-click Bezier handle -> flatten that handle horizontally
+      if (hit?.kind === "handle") {
+        const p0 = hit.curve.points[hit.segIdx];
+        if (!p0?.seg) return;
+        const base = p0.seg.curveType === "bezier"
+          ? { ...p0.seg }
+          : { curveType: "bezier", c1: 0.25, c2: 0, c3: 0.75, c4: 1 };
+        if (hit.side === 1) base.c2 = 0;
+        else base.c4 = 1;
+        await commitCurveItems(hit.curve.timeline.animation, [{
+          path: hit.curve.timeline.path,
+          frameIndex: hit.segIdx,
+          curveType: "bezier",
+          c1: base.c1,
+          c2: base.c2,
+          c3: base.c3,
+          c4: base.c4,
+        }], false);
+        return;
+      }
+
+      // Double-click curve line -> insert keyframe at clicked frame & interpolated value
+      if (!hit) {
+        const lineHit = hitTestCurveLine(lx, ly, pr);
+        if (!lineHit) return;
+        const tl = lineHit.curve.timeline;
+        if (tl.path?.[0] !== "bones") return;
+        const bone = tl.path[1];
+        const prop = tl.path[2];
+        const snappedFrame = Math.max(0, Math.round(lineHit.frame));
+        const targetTime = roundCoord(snappedFrame / pr.fps);
+        const args = {
+          input: requireInput(),
+          atlas: selectedAtlas(),
+          animation: tl.animation,
+          bone,
+          property: prop,
+          time: targetTime,
+          angle: null,
+          x: null,
+          y: null,
+        };
+        if (prop === "rotate") {
+          args.angle = roundVal(lineHit.value);
+        } else if (prop === "translate" || prop === "scale" || prop === "shear") {
+          const allSameTl = graphState.renderedCurves.filter(c => c.timeline.id === tl.id);
+          const xCurve = allSameTl.find(c => c.field === "x");
+          const yCurve = allSameTl.find(c => c.field === "y");
+          args.x = roundVal(xCurve ? evalCurveValueAtTime(xCurve.points, targetTime) : defaultValueForProp(prop));
+          args.y = roundVal(yCurve ? evalCurveValueAtTime(yCurve.points, targetTime) : defaultValueForProp(prop));
+        } else if (prop.endsWith("x")) {
+          args.x = roundVal(lineHit.value);
+        } else if (prop.endsWith("y")) {
+          args.y = roundVal(lineHit.value);
+        }
+        try {
+          const summary = await invoke("upsert_bone_keyframe", args);
+          renderSummary(summary);
+          renderWorkspaceTimeline(tl.animation);
+          renderGraphView(false);
+          setMessage(`Inserted keyframe on ${bone} (${prop}) at frame ${snappedFrame}.`);
+        } catch (err) {
+          setMessage(String(err), true);
+        }
       }
     });
   }
 
-  // Toolbar buttons
+  // Toolbar controls
   $("#graphSwitchAnimateBtn")?.addEventListener("click", () => setPoseMode("animate", true));
+  $("#graphAutoZoomBtn")?.addEventListener("click", () => {
+    graphState.autoZoom = !graphState.autoZoom;
+    if (graphState.autoZoom) {
+      graphState.view = computeFitBounds(resolveGraphContext().visibleCurves, false);
+    }
+    renderGraphView(false);
+  });
+  $("#graphFitBtn")?.addEventListener("click", () => {
+    const ctx = resolveGraphContext();
+    const useSel = ctx.selectedEntries.length >= 2;
+    graphState.view = computeFitBounds(ctx.visibleCurves, useSel);
+    drawGraphCanvas(ctx);
+  });
   $("#graphLockBtn")?.addEventListener("click", () => {
     const ctx = resolveGraphContext();
-    if (!graphState.lockEnabled && ctx.editableEntries.length > 0) {
+    if (!graphState.lockEnabled && ctx.allCurves.length > 0) {
       graphState.lockEnabled = true;
-      graphState.lockedKeys = ctx.editableEntries.map(it => ({
-        timelineId: it.timeline.id,
-        animation: it.timeline.animation,
-        path: [...it.timeline.path],
-        index: it.index,
-      }));
+      const seen = new Set();
+      graphState.lockedPaths = [];
+      for (const c of ctx.allCurves) {
+        const k = JSON.stringify(c.timeline.path);
+        if (seen.has(k)) continue;
+        seen.add(k);
+        graphState.lockedPaths.push({ animation: c.timeline.animation, path: [...c.timeline.path] });
+      }
     } else {
       graphState.lockEnabled = false;
-      graphState.lockedKeys = [];
+      graphState.lockedPaths = [];
     }
     renderGraphView(false);
   });
@@ -12908,18 +16287,86 @@ window.addEventListener("resize", () => {
   });
   $("#graphTypeBezierBtn")?.addEventListener("click", () => {
     const ctx = resolveGraphContext();
-    const cur = activeCurveForContext(ctx);
+    const cur = ctx.primaryEditable?.point?.seg;
     const next = cur?.curveType === "bezier"
-      ? cur
+      ? { curveType: "bezier", c1: cur.c1, c2: cur.c2, c3: cur.c3, c4: cur.c4 }
       : { curveType: "bezier", c1: 0.25, c2: 0, c3: 0.75, c4: 1 };
     applyCurveToActiveTargets(next);
   });
+  $("#graphTypeAutoBtn")?.addEventListener("click", async () => {
+    const ctx = resolveGraphContext();
+    if (!currentSummary?.editable || poseMode !== "animate") return;
+    const targets = new Map();
+    const addSegment = (curve, segIdx) => {
+      if (segIdx < 0 || segIdx + 1 >= curve.points.length) return;
+      const uid = curve.points[segIdx].uid;
+      if (targets.has(uid)) return;
+      const spec = computeAutoSegmentSpec(curve.points, segIdx);
+      targets.set(uid, {
+        path: curve.timeline.path,
+        frameIndex: segIdx,
+        curveType: "bezier",
+        c1: spec.c1,
+        c2: spec.c2,
+        c3: spec.c3,
+        c4: spec.c4,
+      });
+    };
+    if (ctx.selectedEntries.length > 0) {
+      for (const e of ctx.selectedEntries) {
+        addSegment(e.curve, e.point.index);
+        addSegment(e.curve, e.point.index - 1);
+      }
+    } else {
+      for (const c of ctx.visibleCurves) {
+        for (let i = 0; i + 1 < c.points.length; i += 1) addSegment(c, i);
+      }
+    }
+    const items = [...targets.values()];
+    if (items.length) {
+      await commitCurveItems(ctx.activeAnim, items, true);
+    }
+  });
+
+  $("#graphSeparateBtn")?.addEventListener("click", () => {
+    graphState.separateHandles = !graphState.separateHandles;
+    renderGraphView(false);
+  });
+  $("#graphShowHandlesBtn")?.addEventListener("click", () => {
+    graphState.showAllHandles = !graphState.showAllHandles;
+    renderGraphView(false);
+  });
+  $("#graphFlattenBtn")?.addEventListener("click", async () => {
+    const ctx = resolveGraphContext();
+    if (!currentSummary?.editable || !ctx.selectedEntries.length) return;
+    const bySeg = new Map();
+    const getOrCreate = (curve, segIdx) => {
+      const p0 = curve.points[segIdx];
+      if (!bySeg.has(p0.uid)) {
+        const base = p0.seg?.curveType === "bezier"
+          ? { c1: p0.seg.c1, c2: p0.seg.c2, c3: p0.seg.c3, c4: p0.seg.c4 }
+          : { c1: 0.35, c2: 0, c3: 0.65, c4: 1 };
+        bySeg.set(p0.uid, { path: curve.timeline.path, frameIndex: segIdx, curveType: "bezier", ...base });
+      }
+      return bySeg.get(p0.uid);
+    };
+    for (const e of ctx.selectedEntries) {
+      const idx = e.point.index;
+      if (idx + 1 < e.curve.points.length) {
+        getOrCreate(e.curve, idx).c2 = 0;
+      }
+      if (idx > 0) {
+        getOrCreate(e.curve, idx - 1).c4 = 1;
+      }
+    }
+    const items = [...bySeg.values()];
+    if (items.length) await commitCurveItems(ctx.activeAnim, items, false);
+  });
 
   $("#graphCopyBtn")?.addEventListener("click", () => {
-    const ctx = resolveGraphContext();
-    const cur = activeCurveForContext(ctx);
-    if (!cur || cur.curveType === "none" || cur.curveType === "last") return;
-    graphState.clipboardCurve = { ...cur };
+    const seg = resolveGraphContext().primaryEditable?.point?.seg;
+    if (!seg || seg.curveType === "last") return;
+    graphState.clipboardCurve = { curveType: seg.curveType, c1: seg.c1, c2: seg.c2, c3: seg.c3, c4: seg.c4 };
     renderGraphView(false);
     setMessage("Copied curve from Graph.");
   });
@@ -12928,56 +16375,63 @@ window.addEventListener("resize", () => {
     applyCurveToActiveTargets({ ...graphState.clipboardCurve });
   });
   $("#graphFlipBtn")?.addEventListener("click", () => {
-    const ctx = resolveGraphContext();
-    const cur = activeCurveForContext(ctx);
-    if (!cur) return;
-    if (cur.curveType === "bezier") {
+    const seg = resolveGraphContext().primaryEditable?.point?.seg;
+    if (!seg) return;
+    if (seg.curveType === "bezier") {
       applyCurveToActiveTargets({
         curveType: "bezier",
-        c1: roundCoord(1 - cur.c3),
-        c2: roundCoord(1 - cur.c4),
-        c3: roundCoord(1 - cur.c1),
-        c4: roundCoord(1 - cur.c2),
+        c1: roundCoord(1 - seg.c3),
+        c2: roundCoord(1 - seg.c4),
+        c3: roundCoord(1 - seg.c1),
+        c4: roundCoord(1 - seg.c2),
       });
-    } else if (cur.curveType === "linear") {
+    } else if (seg.curveType === "linear") {
       applyCurveToActiveTargets({ curveType: "bezier", c1: 0.5, c2: 0, c3: 1, c4: 1 });
     }
   });
   $("#graphStoreBtn")?.addEventListener("click", () => {
-    const ctx = resolveGraphContext();
-    const cur = activeCurveForContext(ctx);
-    if (!cur || cur.curveType === "none" || cur.curveType === "last") return;
-    graphState.storedCurve = { ...cur };
+    const seg = resolveGraphContext().primaryEditable?.point?.seg;
+    if (!seg || seg.curveType === "last") return;
+    graphState.storedCurve = { curveType: seg.curveType, c1: seg.c1, c2: seg.c2, c3: seg.c3, c4: seg.c4 };
     renderGraphView(false);
     setMessage("Stored reference curve (Ghost) in Graph.");
   });
   $("#graphSwapBtn")?.addEventListener("click", async () => {
     const ctx = resolveGraphContext();
-    const cur = activeCurveForContext(ctx);
-    if (!cur || !graphState.storedCurve || !ctx.editableEntries.length) return;
+    const seg = ctx.primaryEditable?.point?.seg;
+    if (!seg || !graphState.storedCurve || !ctx.editableEntries.length) return;
     const prevStored = { ...graphState.storedCurve };
-    graphState.storedCurve = { ...cur };
-    await commitGraphCurveChange(ctx.editableEntries, prevStored);
-  });
-  $("#graphFlattenBtn")?.addEventListener("click", () => {
-    const ctx = resolveGraphContext();
-    const cur = activeCurveForContext(ctx);
-    if (!cur) return;
-    if (cur.curveType === "bezier") {
-      applyCurveToActiveTargets({ ...cur, c2: 0, c4: 1 });
-    } else {
-      applyCurveToActiveTargets({ curveType: "bezier", c1: 0.35, c2: 0, c3: 0.65, c4: 1 });
-    }
-  });
-  $("#graphAutoFitBtn")?.addEventListener("click", () => {
-    graphState.autoFit = !graphState.autoFit;
-    if (graphState.autoFit) graphState.zoomPad = 0.28;
-    $("#graphAutoFitBtn")?.classList.toggle("active", graphState.autoFit);
-    $("#graphAutoFitBtn")?.setAttribute("aria-pressed", String(graphState.autoFit));
-    renderGraphView(true);
+    graphState.storedCurve = { curveType: seg.curveType, c1: seg.c1, c2: seg.c2, c3: seg.c3, c4: seg.c4 };
+    await applyCurveToActiveTargets(prevStored);
   });
 
-  // Coordinate inputs
+  // Frame & Value numeric inputs
+  $("#graphKeyFrameInput")?.addEventListener("change", () => {
+    const ctx = resolveGraphContext();
+    if (!ctx.primarySel || !currentSummary?.editable) return;
+    const fVal = Number($("#graphKeyFrameInput").value);
+    if (!Number.isFinite(fVal) || fVal < 0) return;
+    const newTime = roundCoord(fVal / ctx.fps);
+    commitGraphKeyEdits(ctx.activeAnim, [{
+      path: ctx.primarySel.timeline.path,
+      frameIndex: ctx.primarySel.point.index,
+      newTime,
+    }]);
+  });
+  $("#graphKeyValueInput")?.addEventListener("change", () => {
+    const ctx = resolveGraphContext();
+    if (!ctx.primarySel || !currentSummary?.editable) return;
+    const val = Number($("#graphKeyValueInput").value);
+    if (!Number.isFinite(val)) return;
+    commitGraphKeyEdits(ctx.activeAnim, [{
+      path: ctx.primarySel.timeline.path,
+      frameIndex: ctx.primarySel.point.index,
+      field: ctx.primarySel.curve.field,
+      newValue: val,
+    }]);
+  });
+
+  // Normalized Bezier coordinate inputs
   for (const [id, key, isX] of [
     ["#graphC1Input", "c1", true],
     ["#graphC2Input", "c2", false],
@@ -12986,12 +16440,12 @@ window.addEventListener("resize", () => {
   ]) {
     $(id)?.addEventListener("change", () => {
       const ctx = resolveGraphContext();
-      const cur = activeCurveForContext(ctx);
+      const cur = ctx.primaryEditable?.point?.seg;
       if (!cur || !ctx.editableEntries.length) return;
       const val = Number($(id).value);
       if (!Number.isFinite(val)) return;
       const base = cur.curveType === "bezier"
-        ? { ...cur }
+        ? { curveType: "bezier", c1: cur.c1, c2: cur.c2, c3: cur.c3, c4: cur.c4 }
         : { curveType: "bezier", c1: 0.25, c2: 0, c3: 0.75, c4: 1 };
       base[key] = roundCoord(isX ? clamp01(val, base[key]) : clampY(val, base[key]));
       applyCurveToActiveTargets(base);
@@ -13000,8 +16454,7 @@ window.addEventListener("resize", () => {
 
   // Save custom preset
   $("#graphSavePresetBtn")?.addEventListener("click", () => {
-    const ctx = resolveGraphContext();
-    const cur = activeCurveForContext(ctx);
+    const cur = resolveGraphContext().primaryEditable?.point?.seg;
     if (!cur || cur.curveType !== "bezier") return;
     const modal = $("#boneCreateModal");
     const label = $("#boneCreateLabel");
@@ -13033,7 +16486,7 @@ window.addEventListener("resize", () => {
     });
   });
 
-  // Default curve for newly created keys
+  // Default curve selector
   const defSelect = $("#graphDefaultCurveSelect");
   if (defSelect) {
     try {
@@ -13043,9 +16496,7 @@ window.addEventListener("resize", () => {
       }
     } catch {}
     defSelect.addEventListener("change", () => {
-      try {
-        localStorage.setItem(DEFAULT_CURVE_KEY, defSelect.value);
-      } catch {}
+      try { localStorage.setItem(DEFAULT_CURVE_KEY, defSelect.value); } catch {}
     });
   }
 
@@ -13055,8 +16506,7 @@ window.addEventListener("resize", () => {
     if (mode === "stepped") return { curveType: "stepped" };
     if (mode === "smooth") return { curveType: "bezier", c1: 0.45, c2: 0, c3: 0.55, c4: 1 };
     if (mode === "graph") {
-      const ctx = resolveGraphContext();
-      const cur = activeCurveForContext(ctx);
+      const cur = resolveGraphContext().primaryEditable?.point?.seg;
       if (cur && ["linear", "stepped", "bezier"].includes(cur.curveType)) {
         return cur.curveType === "bezier"
           ? { curveType: "bezier", c1: cur.c1, c2: cur.c2, c3: cur.c3, c4: cur.c4 }
@@ -13066,13 +16516,141 @@ window.addEventListener("resize", () => {
     return null;
   };
 
+  // Spine Graph Popovers (Presets, Filter, View Settings) + Rows Resizer + Overview Dot
+  const closeGraphPopovers = () => {
+    for (const [popId, btnId] of [
+      ["#graphPresetsPopover", "#graphPresetsToggleBtn"],
+      ["#graphFilterPopover", "#graphFilterBtn"],
+      ["#graphSettingsPopover", "#graphSettingsBtn"],
+    ]) {
+      $(popId)?.classList.add("hidden");
+      $(btnId)?.setAttribute("aria-expanded", "false");
+    }
+  };
+  const toggleGraphPopover = (popId, btnId) => event => {
+    event.stopPropagation();
+    const pop = $(popId);
+    const wasHidden = pop?.classList.contains("hidden");
+    closeGraphPopovers();
+    if (wasHidden && pop) {
+      pop.classList.remove("hidden");
+      $(btnId)?.setAttribute("aria-expanded", "true");
+    }
+  };
+
+  $("#graphPresetsToggleBtn")?.addEventListener("click", toggleGraphPopover("#graphPresetsPopover", "#graphPresetsToggleBtn"));
+  $("#graphFilterBtn")?.addEventListener("click", toggleGraphPopover("#graphFilterPopover", "#graphFilterBtn"));
+  $("#graphFilterBtn")?.addEventListener("contextmenu", event => {
+    event.preventDefault();
+    event.stopPropagation();
+    graphState.filtersEnabled = !graphState.filtersEnabled;
+    renderGraphView(false);
+    setMessage(graphState.filtersEnabled ? "Graph property filters enabled." : "Graph property filters bypassed.");
+  });
+  $("#graphSettingsBtn")?.addEventListener("click", toggleGraphPopover("#graphSettingsPopover", "#graphSettingsBtn"));
+  for (const id of ["#graphPresetsPopover", "#graphFilterPopover", "#graphSettingsPopover"]) {
+    $(id)?.addEventListener("click", ev => ev.stopPropagation());
+  }
+  document.addEventListener("click", closeGraphPopovers);
+
+  for (const cb of document.querySelectorAll("[data-graph-filter]")) {
+    cb.addEventListener("change", () => {
+      const key = cb.dataset.graphFilter;
+      graphState.filtersEnabled = true;
+      if (cb.checked) graphState.enabledFilters.add(key);
+      else graphState.enabledFilters.delete(key);
+      renderGraphView(false);
+    });
+  }
+  $("#graphFilterResetBtn")?.addEventListener("click", () => {
+    graphState.filtersEnabled = true;
+    graphState.enabledFilters = new Set(ALL_FILTER_CHANNELS);
+    renderGraphView(false);
+  });
+
+  $("#graphOptHideToolbar")?.addEventListener("change", ev => {
+    graphState.hideToolbar = Boolean(ev.target.checked);
+    closeGraphPopovers();
+    syncGraphLayoutOptions();
+    requestAnimationFrame(() => renderGraphView(true));
+  });
+  $("#graphShowToolbarFab")?.addEventListener("click", () => {
+    graphState.hideToolbar = false;
+    syncGraphLayoutOptions();
+    requestAnimationFrame(() => renderGraphView(true));
+  });
+  $("#graphOptHideRows")?.addEventListener("change", ev => {
+    graphState.hideRows = Boolean(ev.target.checked);
+    syncGraphLayoutOptions();
+    requestAnimationFrame(() => renderGraphView(true));
+  });
+  $("#graphToggleRowsBtn")?.addEventListener("click", () => {
+    graphState.hideRows = true;
+    syncGraphLayoutOptions();
+    requestAnimationFrame(() => renderGraphView(true));
+  });
+  $("#graphRestoreRowsFab")?.addEventListener("click", () => {
+    graphState.hideRows = false;
+    syncGraphLayoutOptions();
+    requestAnimationFrame(() => renderGraphView(true));
+  });
+  $("#graphOptShowAllHandles")?.addEventListener("change", ev => {
+    graphState.showAllHandles = Boolean(ev.target.checked);
+    renderGraphView(false);
+  });
+  $("#graphOptSeparateHandles")?.addEventListener("change", ev => {
+    graphState.separateHandles = Boolean(ev.target.checked);
+    renderGraphView(false);
+  });
+
+  // Overview row visibility dot toggles ALL visible rows simultaneously
+  $("#graphOverviewDot")?.addEventListener("click", () => {
+    const ctx = resolveGraphContext();
+    const keys = (ctx.rowCurves || []).map(curveStableKey);
+    if (!keys.length) return;
+    const anyVis = keys.some(k => !graphState.hiddenCurveKeys.has(k));
+    for (const k of keys) {
+      if (anyVis) graphState.hiddenCurveKeys.add(k);
+      else graphState.hiddenCurveKeys.delete(k);
+    }
+    renderGraphView(false);
+  });
+
+  // Draggable vertical resizer for Graph Rows sidebar
+  const rowsResizer = $("#graphRowsResizer");
+  const rowsPane = $("#graphRowsPane");
+  if (rowsResizer && rowsPane) {
+    let resizingRows = false;
+    let startX = 0;
+    let startW = 178;
+    rowsResizer.addEventListener("pointerdown", ev => {
+      if (ev.button !== 0) return;
+      resizingRows = true;
+      startX = ev.clientX;
+      startW = rowsPane.getBoundingClientRect().width || 178;
+      rowsResizer.classList.add("resizing");
+      rowsResizer.setPointerCapture?.(ev.pointerId);
+      ev.preventDefault();
+    });
+    document.addEventListener("pointermove", ev => {
+      if (!resizingRows) return;
+      const w = Math.max(110, Math.min(320, startW + (ev.clientX - startX)));
+      rowsPane.style.width = `${Math.round(w)}px`;
+      if (isGraphTabVisible()) renderGraphView(true);
+    });
+    const endRowsResize = () => {
+      if (!resizingRows) return;
+      resizingRows = false;
+      rowsResizer.classList.remove("resizing");
+    };
+    document.addEventListener("pointerup", endRowsResize);
+    document.addEventListener("pointercancel", endRowsResize);
+  }
+
   if (typeof ResizeObserver !== "undefined" && $("#graphCanvasWrap")) {
     new ResizeObserver(() => {
-      if (isGraphTabVisible()) {
-        renderGraphView(true);
-      } else {
-        graphState.dirty = true;
-      }
+      if (isGraphTabVisible()) renderGraphView(true);
+      else graphState.dirty = true;
     }).observe($("#graphCanvasWrap"));
   }
 
@@ -13938,4 +17516,135 @@ syncSettingsModalUi();
   });
 
   syncTreeToolbarUi();
+})();
+
+// ── Draggable Pop-ups Clamped Strictly Inside Main Window ──
+(function initDraggableModals() {
+  let activeDrag = null;
+
+  function getModalCard(modal) {
+    return modal?.querySelector(":scope > .spine-modal-card, :scope > .gif-progress-card") ?? null;
+  }
+
+  function clampModalCardToWindow(card) {
+    if (!card || !card.classList.contains("is-modal-moved")) return;
+    const rect = card.getBoundingClientRect();
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const pad = 4;
+    const minLeft = rect.width + pad * 2 <= vw ? pad : 0;
+    const maxLeft = Math.max(0, vw - rect.width - (rect.width + pad * 2 <= vw ? pad : 0));
+    const minTop = rect.height + pad * 2 <= vh ? pad : 0;
+    const maxTop = Math.max(0, vh - rect.height - (rect.height + pad * 2 <= vh ? pad : 0));
+    const curLeft = Number.parseFloat(card.style.left) || rect.left;
+    const curTop = Number.parseFloat(card.style.top) || rect.top;
+    const clampedLeft = Math.max(minLeft, Math.min(maxLeft, curLeft));
+    const clampedTop = Math.max(minTop, Math.min(maxTop, curTop));
+    card.style.left = `${Math.round(clampedLeft)}px`;
+    card.style.top = `${Math.round(clampedTop)}px`;
+  }
+
+  function resetModalCardPosition(card) {
+    if (!card) return;
+    card.classList.remove("is-modal-moved", "is-modal-dragging");
+    card.style.left = "";
+    card.style.top = "";
+  }
+
+  document.addEventListener("pointerdown", event => {
+    if (event.button !== 0) return;
+    const handle = event.target?.closest?.(".spine-modal .spine-dialog-hdr, .spine-modal .gif-progress-hdr, .spine-modal .spine-modal-card > .spine-modal-prompt");
+    if (!handle) return;
+    // Do not hijack clicks on buttons, inputs, selects, or links inside the header
+    if (event.target.closest("button, input, select, textarea, a")) return;
+    const modal = handle.closest(".spine-modal");
+    const card = getModalCard(modal);
+    if (!card) return;
+
+    const rect = card.getBoundingClientRect();
+    card.classList.add("is-modal-moved", "is-modal-dragging");
+    card.style.left = `${Math.round(rect.left)}px`;
+    card.style.top = `${Math.round(rect.top)}px`;
+
+    activeDrag = {
+      card,
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      origLeft: rect.left,
+      origTop: rect.top,
+    };
+    handle.setPointerCapture?.(event.pointerId);
+    event.preventDefault();
+  });
+
+  document.addEventListener("pointermove", event => {
+    if (!activeDrag) return;
+    const { card, startX, startY, origLeft, origTop } = activeDrag;
+    const rect = card.getBoundingClientRect();
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const pad = 4;
+    const minLeft = rect.width + pad * 2 <= vw ? pad : 0;
+    const maxLeft = Math.max(0, vw - rect.width - (rect.width + pad * 2 <= vw ? pad : 0));
+    const minTop = rect.height + pad * 2 <= vh ? pad : 0;
+    const maxTop = Math.max(0, vh - rect.height - (rect.height + pad * 2 <= vh ? pad : 0));
+
+    const nextLeft = Math.max(minLeft, Math.min(maxLeft, origLeft + (event.clientX - startX)));
+    const nextTop = Math.max(minTop, Math.min(maxTop, origTop + (event.clientY - startY)));
+    card.style.left = `${Math.round(nextLeft)}px`;
+    card.style.top = `${Math.round(nextTop)}px`;
+  });
+
+  const endDrag = () => {
+    if (!activeDrag) return;
+    activeDrag.card.classList.remove("is-modal-dragging");
+    clampModalCardToWindow(activeDrag.card);
+    activeDrag = null;
+  };
+  document.addEventListener("pointerup", endDrag);
+  document.addEventListener("pointercancel", endDrag);
+
+  // Double-click header to re-center modal inside the main window
+  document.addEventListener("dblclick", event => {
+    const handle = event.target?.closest?.(".spine-modal .spine-dialog-hdr, .spine-modal .gif-progress-hdr, .spine-modal .spine-modal-card > .spine-modal-prompt");
+    if (!handle || event.target.closest("button, input, select, textarea, a")) return;
+    const card = getModalCard(handle.closest(".spine-modal"));
+    resetModalCardPosition(card);
+  });
+
+  // Re-clamp all moved modals when window resizes or when a modal card changes size (e.g. GIF preview toggle)
+  window.addEventListener("resize", () => {
+    for (const card of document.querySelectorAll(".spine-modal .is-modal-moved")) {
+      clampModalCardToWindow(card);
+    }
+  });
+
+  if (typeof ResizeObserver !== "undefined") {
+    const ro = new ResizeObserver(entries => {
+      for (const entry of entries) {
+        if (entry.target.classList.contains("is-modal-moved")) {
+          clampModalCardToWindow(entry.target);
+        }
+      }
+    });
+    for (const modal of document.querySelectorAll(".spine-modal")) {
+      const card = getModalCard(modal);
+      if (card) ro.observe(card);
+    }
+  }
+
+  // Reset modal position whenever a closed modal is reopened
+  if (typeof MutationObserver !== "undefined") {
+    for (const modal of document.querySelectorAll(".spine-modal")) {
+      let wasHidden = modal.classList.contains("hidden");
+      new MutationObserver(() => {
+        const isHidden = modal.classList.contains("hidden");
+        if (wasHidden && !isHidden) {
+          resetModalCardPosition(getModalCard(modal));
+        }
+        wasHidden = isHidden;
+      }).observe(modal, { attributes: true, attributeFilter: ["class"] });
+    }
+  }
 })();

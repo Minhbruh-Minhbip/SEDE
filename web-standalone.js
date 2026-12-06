@@ -4035,13 +4035,38 @@
             scale_x: att.scaleX !== undefined ? Number(att.scaleX) : 1,
             scale_y: att.scaleY !== undefined ? Number(att.scaleY) : 1,
           });
-          if (kind === "mesh") {
+          if (kind === "mesh" || kind === "linkedmesh") {
+            const isLinked = kind === "linkedmesh";
             const vc = Array.isArray(att.uvs) ? Math.floor(att.uvs.length / 2) : Math.floor((att.vertices?.length || 0) / 2);
             const raw = att.vertices || [];
-            const editable = !isWeightedMeshObjJs(att) && raw.length > 0 && raw.length === vc * 2;
+            const weightedMesh = !isLinked && isWeightedMeshObjJs(att);
+            const editable = !isLinked && !weightedMesh && raw.length > 0 && raw.length === vc * 2;
             const pairs = [];
             if (editable) {
               for (let i = 0; i + 1 < raw.length; i += 2) pairs.push([raw[i], raw[i + 1]]);
+            }
+            const uvPairs = [];
+            if (Array.isArray(att.uvs)) {
+              for (let i = 0; i + 1 < att.uvs.length; i += 2) uvPairs.push([att.uvs[i], att.uvs[i + 1]]);
+            }
+            const hull = Math.min(Number(att.hull) || vc, vc);
+            const userEdges = [];
+            if (Array.isArray(att.edges)) {
+              const seenE = new Set();
+              for (let i = 0; i + 1 < att.edges.length; i += 2) {
+                const a = Math.floor(Number(att.edges[i]) / 2);
+                const b = Math.floor(Number(att.edges[i + 1]) / 2);
+                const isHull = hull >= 3 && a < hull && b < hull && ((a + 1) % hull === b || (b + 1) % hull === a);
+                if (a < vc && b < vc && a !== b && !isHull) {
+                  const u = Math.min(a, b);
+                  const v = Math.max(a, b);
+                  const k = `${u}:${v}`;
+                  if (!seenE.has(k)) {
+                    seenE.add(k);
+                    userEdges.push([u, v]);
+                  }
+                }
+              }
             }
             meshes.push({
               id: `${sk.name}::${slotName}::${attName}`,
@@ -4051,6 +4076,15 @@
               vertex_count: vc,
               editable,
               vertices: pairs,
+              uvs: uvPairs,
+              triangles: Array.isArray(att.triangles) ? att.triangles.map(Number) : [],
+              hull,
+              edges: userEdges,
+              width: Number(att.width || 0),
+              height: Number(att.height || 0),
+              is_linked: isLinked,
+              parent_mesh: isLinked ? (att.parent || null) : null,
+              weighted: weightedMesh,
               x: Number(att.x || 0),
               y: Number(att.y || 0),
               rotation: Number(att.rotation || 0),
@@ -5325,6 +5359,67 @@
           moves: [{ path: args.path, frame_index: args.frameIndex ?? args.frame_index ?? 0, new_time: args.newTime ?? args.new_time ?? 0 }],
         });
 
+      case "edit_graph_keyframes": {
+        const s = requireSession();
+        const moved = [];
+        mutateSource(s, (doc, ver) => {
+          const anim = doc.animations?.[args.animation];
+          if (!anim) throw new Error(`Animation "${args.animation}" not found.`);
+          const byPath = new Map();
+          for (const e of args.edits || []) {
+            const realPath = resolveTimelinePathJs(anim, e.path, ver);
+            if (!realPath) continue;
+            const key = realPath.join("\u0000");
+            if (!byPath.has(key)) byPath.set(key, { uiPath: e.path, realPath, idxMap: new Map() });
+            const idx = e.frameIndex ?? e.frame_index ?? 0;
+            if (!byPath.get(key).idxMap.has(idx)) byPath.get(key).idxMap.set(idx, { newTime: null, fields: [] });
+            const rec = byPath.get(key).idxMap.get(idx);
+            const nt = e.newTime ?? e.new_time;
+            if (typeof nt === "number" && Number.isFinite(nt)) rec.newTime = Math.round(nt * 1e4) / 1e4;
+            const nv = e.newValue ?? e.new_value;
+            if (typeof e.field === "string" && typeof nv === "number" && Number.isFinite(nv)) {
+              const prop = realPath.at(-1) || "";
+              let fld = e.field;
+              if (ver === "3.8" && prop === "rotate" && fld === "value") fld = "angle";
+              if (ver !== "3.8" && prop === "rotate" && fld === "angle") fld = "value";
+              rec.fields.push([fld, Math.round(nv * 1e4) / 1e4]);
+            }
+          }
+          for (const { uiPath, realPath, idxMap } of byPath.values()) {
+            let cur = anim;
+            for (const p of realPath) cur = cur?.[p];
+            if (!Array.isArray(cur)) continue;
+            const indicesDesc = [...idxMap.keys()].sort((a, b) => b - a);
+            const extracted = [];
+            for (const idx of indicesDesc) {
+              if (idx < 0 || idx >= cur.length) continue;
+              const rec = idxMap.get(idx);
+              const [obj] = cur.splice(idx, 1);
+              const targetTime = rec.newTime !== null ? rec.newTime : Number(obj.time || 0);
+              if (rec.newTime !== null) obj.time = targetTime;
+              for (const [k, v] of rec.fields) obj[k] = v;
+              extracted.push({ targetTime, obj });
+            }
+            extracted.reverse();
+            const targetTimes = [];
+            for (const { targetTime, obj } of extracted) {
+              for (let i = cur.length - 1; i >= 0; i--) {
+                if (Math.abs(Number(cur[i]?.time || 0) - targetTime) <= 0.0005) cur.splice(i, 1);
+              }
+              const ins = cur.findIndex(f => Number(f?.time || 0) > targetTime);
+              if (ins < 0) cur.push(obj);
+              else cur.splice(ins, 0, obj);
+              if (!targetTimes.some(t => Math.abs(t - targetTime) <= 0.0005)) targetTimes.push(targetTime);
+            }
+            for (const targetTime of targetTimes) {
+              const finalIdx = cur.findIndex(f => Math.abs(Number(f?.time || 0) - targetTime) <= 0.0005);
+              if (finalIdx >= 0) moved.push({ path: uiPath, time: targetTime, frame_index: finalIdx });
+            }
+          }
+        });
+        return { summary: buildSummary(s), moved };
+      }
+
       case "move_keyframes": {
         const s = requireSession();
         const moved = [];
@@ -5626,6 +5721,257 @@
         return buildSummary(s);
       }
 
+      case "edit_mesh_topology": {
+        const s = requireSession();
+        const op = String(args.operation || "").trim().toLowerCase();
+        const p = args.params || {};
+        mutateSource(s, (doc, ver) => {
+          const atts = findSkinAttachments(doc, args.skin);
+          const slotObj = atts?.[args.slot];
+          const att = slotObj?.[args.attachment];
+          if (!att) throw new Error(`Attachment "${args.attachment}" not found.`);
+          if (op === "create_linked_mesh") {
+            const newName = String(p.newName || p.new_name || "").trim();
+            if (!newName) throw new Error("Please enter a name for the new Linked Mesh.");
+            const targetSkin = String(p.targetSkin || p.target_skin || args.skin).trim() || args.skin;
+            const targetAtts = findSkinAttachments(doc, targetSkin);
+            if (!targetAtts) throw new Error(`Skin "${targetSkin}" not found.`);
+            if (!targetAtts[args.slot]) targetAtts[args.slot] = {};
+            if (targetAtts[args.slot][newName]) throw new Error(`Attachment "${newName}" already exists.`);
+            const parentName = att.type === "linkedmesh" ? (att.parent || args.attachment) : args.attachment;
+            const parentSkin = att.type === "linkedmesh" ? (att.skin || args.skin) : args.skin;
+            const linked = { type: "linkedmesh", parent: parentName };
+            if (parentSkin !== targetSkin) linked.skin = parentSkin;
+            if (p.inheritDeform === false || p.inherit_deform === false) linked.deform = false;
+            const explicitPath = p.path && String(p.path).trim() ? String(p.path).trim() : null;
+            const parentRegion = att.path || att.name || args.attachment;
+            if (explicitPath) linked.path = explicitPath;
+            else if (parentRegion && parentRegion !== newName) linked.path = parentRegion;
+            targetAtts[args.slot][newName] = linked;
+            return;
+          }
+          if (isWeightedMeshObjJs(att) || att.type === "linkedmesh") {
+            throw new Error("Topology editing is only supported on unweighted mesh attachments.");
+          }
+          const verts = [];
+          const uvs = [];
+          for (let i = 0; i + 1 < (att.vertices?.length || 0); i += 2) verts.push([Number(att.vertices[i]), Number(att.vertices[i + 1])]);
+          for (let i = 0; i + 1 < (att.uvs?.length || 0); i += 2) uvs.push([Number(att.uvs[i]), Number(att.uvs[i + 1])]);
+          let hull = Math.max(3, Math.min(Number(att.hull) || verts.length, verts.length));
+          const isHull = (a, b, h) => h >= 3 && a < h && b < h && ((a + 1) % h === b || (b + 1) % h === a);
+          let userEdges = [];
+          if (Array.isArray(att.edges)) {
+            const seen = new Set();
+            for (let i = 0; i + 1 < att.edges.length; i += 2) {
+              const a = Math.floor(Number(att.edges[i]) / 2);
+              const b = Math.floor(Number(att.edges[i + 1]) / 2);
+              if (a < verts.length && b < verts.length && a !== b && !isHull(a, b, hull)) {
+                const u = Math.min(a, b), v = Math.max(a, b), k = `${u}:${v}`;
+                if (!seen.has(k)) { seen.add(k); userEdges.push([u, v]); }
+              }
+            }
+          }
+          // Least-squares affine local->uv mapping
+          const fitUv = (vs, us) => {
+            if (vs.length < 3 || vs.length !== us.length) return null;
+            const solve3 = (m, r) => {
+              const a = m.map(row => [...row]), b = [...r];
+              for (let c = 0; c < 3; c++) {
+                let piv = c;
+                for (let row = c + 1; row < 3; row++) if (Math.abs(a[row][c]) > Math.abs(a[piv][c])) piv = row;
+                if (Math.abs(a[piv][c]) < 1e-12) return null;
+                [a[c], a[piv]] = [a[piv], a[c]]; [b[c], b[piv]] = [b[piv], b[c]];
+                for (let row = c + 1; row < 3; row++) {
+                  const f = a[row][c] / a[c][c];
+                  for (let k = c; k < 3; k++) a[row][k] -= f * a[c][k];
+                  b[row] -= f * b[c];
+                }
+              }
+              const x = [0, 0, 0];
+              for (let row = 2; row >= 0; row--) {
+                let sum = b[row];
+                for (let k = row + 1; k < 3; k++) sum -= a[row][k] * x[k];
+                x[row] = sum / a[row][row];
+              }
+              return x;
+            };
+            const ata = [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
+            const au = [0, 0, 0], av = [0, 0, 0];
+            for (let i = 0; i < vs.length; i++) {
+              const row = [1, vs[i][0], vs[i][1]];
+              for (let r = 0; r < 3; r++) {
+                au[r] += row[r] * us[i][0];
+                av[r] += row[r] * us[i][1];
+                for (let c = 0; c < 3; c++) ata[r][c] += row[r] * row[c];
+              }
+            }
+            const cu = solve3(ata, au), cv = solve3(ata, av);
+            return (cu && cv) ? (x, y) => [Math.round((cu[0] + cu[1] * x + cu[2] * y) * 1e5) / 1e5, Math.round((cv[0] + cv[1] * x + cv[2] * y) * 1e5) / 1e5] : null;
+          };
+          const uvMapper = fitUv(verts, uvs);
+          const commitTopo = (retri) => {
+            att.vertices = verts.flatMap(v => [Math.round(v[0] * 100) / 100, Math.round(v[1] * 100) / 100]);
+            att.uvs = uvs.flatMap(u => [Math.round(u[0] * 1e5) / 1e5, Math.round(u[1] * 1e5) / 1e5]);
+            att.hull = hull;
+            if (retri && typeof delaunayTriangulateJs === "function") {
+              const tris = delaunayTriangulateJs(verts);
+              const hullPoly = verts.slice(0, hull);
+              const valid = [];
+              for (const [i0, i1, i2] of tris) {
+                const cx = (verts[i0][0] + verts[i1][0] + verts[i2][0]) / 3;
+                const cy = (verts[i0][1] + verts[i1][1] + verts[i2][1]) / 3;
+                if (typeof pointInPolygonJs !== "function" || pointInPolygonJs([cx, cy], hullPoly)) {
+                  valid.push(i0, i1, i2);
+                }
+              }
+              att.triangles = valid.length ? valid : tris.flat();
+            }
+            const edgesOut = [];
+            for (let i = 0; i < hull; i++) edgesOut.push(i * 2, ((i + 1) % hull) * 2);
+            for (const [a, b] of userEdges) edgesOut.push(a * 2, b * 2);
+            att.edges = edgesOut;
+          };
+
+          if (op === "modify_vertices") {
+            const deformed = Boolean(p.deformed);
+            for (const m of p.moves || []) {
+              if (m.index >= 0 && m.index < verts.length) {
+                verts[m.index] = [Number(m.x), Number(m.y)];
+                if (!deformed && uvMapper) uvs[m.index] = uvMapper(Number(m.x), Number(m.y));
+              }
+            }
+            commitTopo(!deformed);
+          } else if (op === "create_vertex") {
+            const x = Number(p.x), y = Number(p.y);
+            const nuv = uvMapper ? uvMapper(x, y) : [0.5, 0.5];
+            const hIdx = p.hullEdgeIndex ?? p.hull_edge_index;
+            if (Number.isInteger(hIdx)) {
+              const ins = (hIdx % hull) + 1;
+              verts.splice(ins, 0, [x, y]);
+              uvs.splice(ins, 0, nuv);
+              hull += 1;
+              userEdges = userEdges.map(([a, b]) => [a >= ins ? a + 1 : a, b >= ins ? b + 1 : b]);
+            } else {
+              const ni = verts.length;
+              verts.push([x, y]);
+              uvs.push(nuv);
+              const cf = p.connectFrom ?? p.connect_from;
+              if (Number.isInteger(cf) && cf >= 0 && cf < ni) userEdges.push([Math.min(cf, ni), Math.max(cf, ni)]);
+            }
+            commitTopo(true);
+          } else if (op === "create_edge") {
+            const v0 = Number(p.v0), v1 = Number(p.v1);
+            if (v0 !== v1 && !isHull(v0, v1, hull)) {
+              const u = Math.min(v0, v1), v = Math.max(v0, v1);
+              if (!userEdges.some(([a, b]) => a === u && b === v)) userEdges.push([u, v]);
+            }
+            commitTopo(true);
+          } else if (op === "delete_edge") {
+            const u = Math.min(Number(p.v0), Number(p.v1)), v = Math.max(Number(p.v0), Number(p.v1));
+            userEdges = userEdges.filter(([a, b]) => !(Math.min(a, b) === u && Math.max(a, b) === v));
+            commitTopo(true);
+          } else if (op === "delete_vertices") {
+            const del = new Set((p.indices || []).filter(i => i >= 0 && i < verts.length));
+            const remHull = [...del].filter(i => i < hull).length;
+            if (hull - remHull < 3) throw new Error("A mesh hull must retain at least 3 vertices.");
+            const map = new Map();
+            const nv = [], nu = [];
+            for (let i = 0; i < verts.length; i++) {
+              if (!del.has(i)) { map.set(i, nv.length); nv.push(verts[i]); nu.push(uvs[i]); }
+            }
+            hull -= remHull;
+            verts.length = 0; verts.push(...nv);
+            uvs.length = 0; uvs.push(...nu);
+            userEdges = userEdges
+              .filter(([a, b]) => map.has(a) && map.has(b))
+              .map(([a, b]) => [Math.min(map.get(a), map.get(b)), Math.max(map.get(a), map.get(b))])
+              .filter(([a, b]) => a !== b && !isHull(a, b, hull));
+            commitTopo(true);
+          } else if (op === "generate_grid") {
+            const density = Math.max(5, Math.min(100, Number(p.density || 50)));
+            const hullPoly = verts.slice(0, hull);
+            verts.length = hull;
+            uvs.length = hull;
+            userEdges = userEdges.filter(([a, b]) => a < hull && b < hull);
+            let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+            for (const [x, y] of hullPoly) { minX = Math.min(minX, x); minY = Math.min(minY, y); maxX = Math.max(maxX, x); maxY = Math.max(maxY, y); }
+            const cols = Math.round(2 + (density / 100) * 8);
+            const sx = Math.max(1, maxX - minX) / (cols + 1);
+            const sy = Math.max(1, maxY - minY) / (cols + 1);
+            for (let y = minY + sy; y < maxY - sy * 0.25; y += sy) {
+              for (let x = minX + sx; x < maxX - sx * 0.25; x += sx) {
+                if (typeof pointInPolygonJs !== "function" || pointInPolygonJs([x, y], hullPoly)) {
+                  verts.push([x, y]);
+                  uvs.push(uvMapper ? uvMapper(x, y) : [0.5, 0.5]);
+                }
+              }
+            }
+            commitTopo(true);
+          } else if (op === "reset_quad") {
+            const w = Number(att.width || 100), h = Number(att.height || 100);
+            att.uvs = [1, 1, 0, 1, 0, 0, 1, 0];
+            att.vertices = [w / 2, -h / 2, -w / 2, -h / 2, -w / 2, h / 2, w / 2, h / 2];
+            att.triangles = [1, 2, 3, 1, 3, 0];
+            att.hull = 4;
+            att.edges = [0, 2, 2, 4, 4, 6, 6, 0];
+          }
+          void ver;
+        });
+        return buildSummary(s);
+      }
+
+      case "upsert_deform_keyframe": {
+        const s = requireSession();
+        mutateSource(s, (doc, ver) => {
+          const atts = findSkinAttachments(doc, args.skin);
+          const att = atts?.[args.slot]?.[args.attachment];
+          if (!att?.vertices) throw new Error(`Mesh "${args.attachment}" not found.`);
+          const setup = att.vertices;
+          const cur = args.vertices || [];
+          if (setup.length !== cur.length * 2) throw new Error("Deform vertex count mismatch.");
+          const deltas = [];
+          for (let i = 0; i < cur.length; i++) {
+            const dx = Math.round((cur[i][0] - setup[i * 2]) * 100) / 100;
+            const dy = Math.round((cur[i][1] - setup[i * 2 + 1]) * 100) / 100;
+            deltas.push(Math.abs(dx) < 1e-4 ? 0 : dx, Math.abs(dy) < 1e-4 ? 0 : dy);
+          }
+          const firstNz = deltas.findIndex(d => Math.abs(d) >= 1e-4);
+          let lastNz = -1;
+          for (let i = deltas.length - 1; i >= 0; i--) if (Math.abs(deltas[i]) >= 1e-4) { lastNz = i; break; }
+          const t = Math.round(Number(args.time || 0) * 1e4) / 1e4;
+          const kf = { time: t };
+          if (firstNz >= 0 && lastNz >= firstNz) {
+            if (firstNz > 0) kf.offset = firstNz;
+            kf.vertices = deltas.slice(firstNz, lastNz + 1);
+          }
+          if (!doc.animations) doc.animations = {};
+          if (!doc.animations[args.animation]) doc.animations[args.animation] = {};
+          const anim = doc.animations[args.animation];
+          let arr;
+          if (ver === "3.8") {
+            anim.deform = anim.deform || {};
+            anim.deform[args.skin] = anim.deform[args.skin] || {};
+            anim.deform[args.skin][args.slot] = anim.deform[args.skin][args.slot] || {};
+            anim.deform[args.skin][args.slot][args.attachment] = anim.deform[args.skin][args.slot][args.attachment] || [];
+            arr = anim.deform[args.skin][args.slot][args.attachment];
+          } else {
+            anim.attachments = anim.attachments || {};
+            anim.attachments[args.skin] = anim.attachments[args.skin] || {};
+            anim.attachments[args.skin][args.slot] = anim.attachments[args.skin][args.slot] || {};
+            anim.attachments[args.skin][args.slot][args.attachment] = anim.attachments[args.skin][args.slot][args.attachment] || {};
+            anim.attachments[args.skin][args.slot][args.attachment].deform = anim.attachments[args.skin][args.slot][args.attachment].deform || [];
+            arr = anim.attachments[args.skin][args.slot][args.attachment].deform;
+          }
+          for (let i = arr.length - 1; i >= 0; i--) {
+            if (Math.abs(Number(arr[i]?.time || 0) - t) <= 0.0005) arr.splice(i, 1);
+          }
+          const ins = arr.findIndex(f => Number(f?.time || 0) > t);
+          if (ins < 0) arr.push(kf);
+          else arr.splice(ins, 0, kf);
+        });
+        return buildSummary(s);
+      }
+
       case "apply_mesh_vertex_transform": {
         const s = requireSession();
         mutateSource(s, doc => {
@@ -5880,7 +6226,11 @@
       case "gif_preview_init": {
         const s = requireSession();
         const opts = args.options || args || {};
-        const fps = Math.max(24, Math.min(90, Math.round(Number(opts.fps) || 50)));
+        const fmt = String(opts.exportFormat || opts.export_format || "gif").toLowerCase();
+        const minFps = fmt === "gif" ? 24 : 1;
+        const maxFps = fmt === "gif" ? 90 : 120;
+        const defFps = fmt === "gif" ? 50 : 30;
+        const fps = Math.max(minFps, Math.min(maxFps, Math.round(Number(opts.fps) || defFps)));
         const animNames = Object.keys(s.sourceJson?.animations || {});
         const mode = String(opts.animationsMode || "current").toLowerCase();
         const pickedAnim = mode === "single" && opts.animationName
@@ -5969,7 +6319,11 @@
       case "start_gif_export":
       case "get_gif_export_progress":
       case "cancel_gif_export":
-        throw new Error("GIF export requires the Rust backend (run the Desktop GUI or `spine_toolkit_web`).");
+        throw new Error("Image/Video export (GIF, PNG, APNG, PSD, JPEG, AVI, MOV, MP4) requires the Rust backend (run the Desktop GUI or `spine_toolkit_web`).");
+
+      case "pack_texture_atlas":
+      case "unpack_texture_atlas":
+        throw new Error("Standalone Texture Packer / Unpacker requires filesystem access (run the Desktop GUI or `spine_toolkit_web`).");
 
       case "export_spine": {
         const s = requireSession();
