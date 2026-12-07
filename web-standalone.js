@@ -11,6 +11,7 @@
 
   const vfsFolders = new Map(); // folderKey -> { name, dirHandle, files: Map<relPath, FileEntry> }
   const dirHandlesByPath = new Map(); // folderKey -> FileSystemDirectoryHandle
+  const fileHandlesByPath = new Map(); // fileKey -> FileSystemFileHandle
   let activeSession = null;
 
   function normPath(p) {
@@ -221,7 +222,35 @@
   }
 
   async function dialogSave(opts = {}) {
-    return `preset-save://${opts.defaultPath || "export.json"}`;
+    const rawDefault = String(opts.defaultPath || "export.json").split(/[\\/]/).pop() || "export.json";
+    if (typeof global.showSaveFilePicker === "function") {
+      try {
+        const types = (opts.filters || []).map(f => ({
+          description: f.name || "File",
+          accept: { "application/octet-stream": (f.extensions || []).map(e => `.${String(e).replace(/^\./, "")}`) },
+        })).filter(t => t.accept["application/octet-stream"].length > 0);
+        const handle = await global.showSaveFilePicker({
+          suggestedName: rawDefault,
+          ...(types.length ? { types } : {}),
+        });
+        const key = `mem-file://${handle.name}`;
+        fileHandlesByPath.set(key, handle);
+        return key;
+      } catch (err) {
+        if (err?.name === "AbortError") return null;
+      }
+    }
+    return `download://${rawDefault}`;
+  }
+
+  let _lastDownloadTs = 0;
+  async function triggerBrowserDownloadStaggered(filename, bytes, mime = "application/octet-stream") {
+    if (typeof document === "undefined") return;
+    const now = Date.now();
+    const wait = Math.max(0, 140 - (now - _lastDownloadTs));
+    if (wait > 0) await new Promise(r => setTimeout(r, wait));
+    _lastDownloadTs = Date.now();
+    triggerBrowserDownload(filename, bytes, mime);
   }
 
   function triggerBrowserDownload(filename, bytes, mime = "application/octet-stream") {
@@ -2405,17 +2434,19 @@
     };
 
     const evNames = [];
+    const evHasAudio = [];
     const events = {};
     if (r.pos < r.b.length) {
       const evc = r.varint(true);
       for (let i = 0; i < evc; i++) {
-        const name = r.str() || "";
+        const name = r.strRef() || "";
         evNames.push(name);
         const iv = r.varint(false), fv = r.f32(), sv = r.str(), au = r.str();
         const ev = {};
         if (iv) ev.int = iv;
         if (Math.abs(fv) > 1e-6) ev.float = roundF(fv);
         if (sv) ev.string = sv;
+        evHasAudio.push(Boolean(au));
         if (au) { ev.audio = au; ev.volume = roundF(r.f32()); ev.balance = roundF(r.f32()); }
         events[name] = ev;
       }
@@ -2448,7 +2479,7 @@
                 anim.slots[sname].color = frames;
               } else if (tt === 2) {
                 for (let f = 0; f < fc; f++) {
-                  const fr = { time: roundF(r.f32()), light: r.rgbaHex(), dark: r.rgbaHex().slice(0, 6) };
+                  const fr = { time: roundF(r.f32()), light: r.rgbaHex(), dark: r.rgbaHex().slice(2, 8) };
                   if (f < fc - 1) read38Curve(fr);
                   frames.push(fr);
                 }
@@ -2561,7 +2592,7 @@
           anim.drawOrder = [];
           for (let i = 0; i < dc; i++) {
             const t = roundF(r.f32()), oc = r.varint(true), offsets = [];
-            for (let o = 0; o < oc; o++) offsets.push({ slot: slotNames[r.varint(true)], offset: r.varint(true) });
+            for (let o = 0; o < oc; o++) offsets.push({ slot: slotNames[r.varint(true)], offset: r.varint(true) | 0 });
             anim.drawOrder.push(offsets.length ? { time: t, offsets } : { time: t });
           }
         }
@@ -2569,12 +2600,17 @@
         if (ec > 0) {
           anim.events = [];
           for (let i = 0; i < ec; i++) {
-            const t = roundF(r.f32()), evn = evNames[r.varint(true)];
+            const t = roundF(r.f32()), eIdx = r.varint(true), evn = evNames[eIdx];
             const iv = r.varint(false), fv = r.f32(), sv = r.bool() ? r.str() : null;
             const fr = { time: t, name: evn };
             if (iv) fr.int = iv;
             if (Math.abs(fv) > 1e-6) fr.float = roundF(fv);
             if (sv) fr.string = sv;
+            if (evHasAudio[eIdx]) {
+              const vol = roundF(r.f32()), bal = roundF(r.f32());
+              if (Math.abs(vol - 1) > 1e-6) fr.volume = vol;
+              if (Math.abs(bal) > 1e-6) fr.balance = bal;
+            }
             anim.events.push(fr);
           }
         }
@@ -5095,6 +5131,556 @@
     return combined;
   }
 
+  // Write Spine 3.8 binary .skel from parsed JSON document (faithful to SpineBinaryWriter in src/spine_wrapper.cpp)
+  function encode38SkelFromJson(doc, noness = true) {
+    const body = new BinWriter();
+    const bones = doc.bones || [];
+    const boneIdx = new Map(bones.map((b, i) => [b.name, i]));
+    body.varint(bones.length, true);
+    for (let i = 0; i < bones.length; i++) {
+      const b = bones[i];
+      body.str(b.name || "");
+      if (i > 0) body.varint(boneIdx.get(b.parent) ?? 0, true);
+      body.f32(b.rotation || 0);
+      body.f32(b.x || 0);
+      body.f32(b.y || 0);
+      body.f32(b.scaleX ?? 1);
+      body.f32(b.scaleY ?? 1);
+      body.f32(b.shearX || 0);
+      body.f32(b.shearY || 0);
+      body.f32(b.length || 0);
+      const tm = INHERIT_NAMES.indexOf(b.transform || b.inherit || "normal");
+      body.varint(tm >= 0 ? tm : 0, true);
+      body.bool(Boolean(b.skin));
+      if (noness) body.rgba(b.color, "9b9b9bff");
+    }
+
+    const slots = doc.slots || [];
+    const slotIdx = new Map(slots.map((s, i) => [s.name, i]));
+    body.varint(slots.length, true);
+    for (const sl of slots) {
+      body.str(sl.name || "");
+      body.varint(boneIdx.get(sl.bone) ?? 0, true);
+      body.rgba(sl.color, "ffffffff");
+      if (sl.dark) {
+        const dk = String(sl.dark).replace(/^#/, "").padEnd(6, "0");
+        body.u8(parseInt(dk.slice(0, 2), 16) || 0);
+        body.u8(parseInt(dk.slice(2, 4), 16) || 0);
+        body.u8(parseInt(dk.slice(4, 6), 16) || 0);
+        body.u8(0);
+      } else {
+        body.u8(0xff); body.u8(0xff); body.u8(0xff); body.u8(0xff);
+      }
+      body.strRef(sl.attachment ?? null);
+      const bi = BLEND_NAMES.indexOf(sl.blend || "normal");
+      body.varint(bi >= 0 ? bi : 0, true);
+    }
+
+    const iks = doc.ik || [];
+    const ikIdx = new Map(iks.map((c, i) => [c.name, i]));
+    body.varint(iks.length, true);
+    for (const c of iks) {
+      body.str(c.name || "");
+      body.varint(c.order ?? 0, true);
+      body.bool(Boolean(c.skin));
+      const bs = c.bones || [];
+      body.varint(bs.length, true);
+      for (const b of bs) body.varint(boneIdx.get(b) ?? 0, true);
+      body.varint(boneIdx.get(c.target) ?? 0, true);
+      body.f32(c.mix ?? 1);
+      body.f32(c.softness ?? 0);
+      body.s8(c.bendPositive === false ? -1 : 1);
+      body.bool(Boolean(c.compress));
+      body.bool(Boolean(c.stretch));
+      body.bool(Boolean(c.uniform));
+    }
+
+    const tfs = doc.transform || [];
+    const tfIdx = new Map(tfs.map((c, i) => [c.name, i]));
+    body.varint(tfs.length, true);
+    for (const c of tfs) {
+      body.str(c.name || "");
+      body.varint(c.order ?? 0, true);
+      body.bool(Boolean(c.skin));
+      const bs = c.bones || [];
+      body.varint(bs.length, true);
+      for (const b of bs) body.varint(boneIdx.get(b) ?? 0, true);
+      body.varint(boneIdx.get(c.target || c.source) ?? 0, true);
+      body.bool(Boolean(c.local));
+      body.bool(Boolean(c.relative));
+      body.f32(c.offsetRotation ?? c.rotation ?? 0);
+      body.f32(c.offsetX ?? c.x ?? 0);
+      body.f32(c.offsetY ?? c.y ?? 0);
+      body.f32(c.offsetScaleX ?? c.scaleX ?? 0);
+      body.f32(c.offsetScaleY ?? c.scaleY ?? 0);
+      body.f32(c.offsetShearY ?? c.shearY ?? 0);
+      body.f32(c.rotateMix ?? c.mixRotate ?? 1);
+      body.f32(c.translateMix ?? c.mixX ?? 1);
+      body.f32(c.scaleMix ?? c.mixScaleX ?? 1);
+      body.f32(c.shearMix ?? c.mixShearY ?? 1);
+    }
+
+    const paths = doc.path || [];
+    const pathIdx = new Map(paths.map((c, i) => [c.name, i]));
+    body.varint(paths.length, true);
+    for (const c of paths) {
+      body.str(c.name || "");
+      body.varint(c.order ?? 0, true);
+      body.bool(Boolean(c.skin));
+      const bs = c.bones || [];
+      body.varint(bs.length, true);
+      for (const b of bs) body.varint(boneIdx.get(b) ?? 0, true);
+      body.varint(slotIdx.get(c.target || c.slot) ?? 0, true);
+      body.varint(Math.max(0, POS_MODES.indexOf(c.positionMode || "percent")), true);
+      const spcName = c.spacingMode === "proportional" ? "percent" : (c.spacingMode || "length");
+      body.varint(Math.max(0, ["length", "fixed", "percent"].indexOf(spcName)), true);
+      body.varint(Math.max(0, ROT_MODES.indexOf(c.rotateMode || "tangent")), true);
+      body.f32(c.offsetRotation ?? c.rotation ?? 0);
+      body.f32(c.position || 0);
+      body.f32(c.spacing || 0);
+      body.f32(c.rotateMix ?? c.mixRotate ?? 1);
+      body.f32(c.translateMix ?? c.mixX ?? 1);
+    }
+
+    const writeVertices38 = (verts, vc) => {
+      const weighted = verts.length > vc * 2;
+      body.bool(weighted);
+      if (!weighted) {
+        for (let i = 0; i < vc * 2; i++) body.f32(verts[i] ?? 0);
+        return;
+      }
+      let p = 0;
+      for (let vi = 0; vi < vc; vi++) {
+        const bc = Math.round(verts[p++] || 0);
+        body.varint(bc, true);
+        for (let j = 0; j < bc; j++) {
+          body.varint(Math.round(verts[p++] || 0), true);
+          body.f32(verts[p++] || 0);
+          body.f32(verts[p++] || 0);
+          body.f32(verts[p++] || 0);
+        }
+      }
+    };
+
+    const writeShortArray38 = (arr) => {
+      const a = arr || [];
+      body.varint(a.length, true);
+      for (let i = 0; i < a.length; i++) body.u16(a[i] & 0xffff);
+    };
+
+    let rawSkins = [];
+    if (Array.isArray(doc.skins)) {
+      rawSkins = doc.skins;
+    } else if (doc.skins && typeof doc.skins === "object") {
+      rawSkins = Object.entries(doc.skins).map(([name, attachments]) => ({ name, attachments }));
+    }
+    const defSkin = rawSkins.find(s => s.name === "default") || { name: "default", attachments: {} };
+    const extraSkins = rawSkins.filter(s => s.name !== "default");
+
+    const skinSlotBuckets = sk => Object.entries(sk?.attachments || {})
+      .filter(([slName, m]) => slotIdx.has(slName) && m && Object.keys(m).length > 0);
+
+    const defBuckets = skinSlotBuckets(defSkin);
+    const skinIdx = new Map();
+    let nextSkinIdx = 0;
+    if (defBuckets.length > 0) skinIdx.set("default", nextSkinIdx++);
+    for (const sk of extraSkins) skinIdx.set(sk.name, nextSkinIdx++);
+
+    const writeSkinAttachments38 = (buckets) => {
+      body.varint(buckets.length, true);
+      for (const [slName, slMap] of buckets) {
+        body.varint(slotIdx.get(slName) ?? 0, true);
+        const attEntries = Object.entries(slMap || {});
+        body.varint(attEntries.length, true);
+        for (const [attKey, att] of attEntries) {
+          body.strRef(attKey);
+          const effName = att.name || attKey;
+          const explicitName = (att.name && att.name !== attKey) ? att.name : null;
+          body.strRef(explicitName);
+          const atype = Math.max(0, ["region", "boundingbox", "mesh", "linkedmesh", "path", "point", "clipping"].indexOf(att.type || "region"));
+          body.u8(atype);
+          if (atype === 0) {
+            const path = (att.path && att.path !== effName) ? att.path : null;
+            body.strRef(path);
+            body.f32(att.rotation || 0);
+            body.f32(att.x || 0);
+            body.f32(att.y || 0);
+            body.f32(att.scaleX ?? 1);
+            body.f32(att.scaleY ?? 1);
+            body.f32(att.width ?? 32);
+            body.f32(att.height ?? 32);
+            body.rgba(att.color, "ffffffff");
+          } else if (atype === 1) {
+            const verts = att.vertices || [];
+            const vc = att.vertexCount ?? Math.floor(verts.length / 2);
+            body.varint(vc, true);
+            writeVertices38(verts, vc);
+            if (noness) body.rgba(att.color, "ffffffff");
+          } else if (atype === 2) {
+            const path = (att.path && att.path !== effName) ? att.path : null;
+            body.strRef(path);
+            body.rgba(att.color, "ffffffff");
+            const uvs = att.uvs || [], verts = att.vertices || [], tris = att.triangles || [];
+            const vc = Math.floor(uvs.length / 2);
+            body.varint(vc, true);
+            for (let i = 0; i < vc * 2; i++) body.f32(uvs[i] ?? 0);
+            writeShortArray38(tris);
+            writeVertices38(verts, vc);
+            const hull = att.hull || 0;
+            body.varint(hull, true);
+            if (noness) {
+              let edges = att.edges || [];
+              if (!edges.length && hull >= 2 && hull <= vc) {
+                edges = [0, (hull - 1) * 2];
+                for (let hi = 0; hi + 1 < hull; hi++) edges.push(hi * 2, (hi + 1) * 2);
+              }
+              writeShortArray38(edges);
+              body.f32(att.width ?? 32);
+              body.f32(att.height ?? 32);
+            }
+          } else if (atype === 3) {
+            const path = (att.path && att.path !== effName) ? att.path : null;
+            body.strRef(path);
+            body.rgba(att.color, "ffffffff");
+            body.strRef(att.skin || null);
+            body.strRef(att.parent || att.source || "");
+            body.bool(att.deform !== false && att.timelines !== false);
+            if (noness) {
+              body.f32(att.width ?? 32);
+              body.f32(att.height ?? 32);
+            }
+          } else if (atype === 4) {
+            const verts = att.vertices || [];
+            const vc = att.vertexCount ?? Math.floor(verts.length / 2);
+            body.bool(Boolean(att.closed));
+            body.bool(att.constantSpeed !== false);
+            body.varint(vc, true);
+            writeVertices38(verts, vc);
+            const ls = att.lengths || [];
+            for (let i = 0; i < Math.floor(vc / 3); i++) body.f32(ls[i] || 0);
+            if (noness) body.rgba(att.color, "ffffffff");
+          } else if (atype === 5) {
+            body.f32(att.rotation || 0);
+            body.f32(att.x || 0);
+            body.f32(att.y || 0);
+            if (noness) body.rgba(att.color, "ffffffff");
+          } else if (atype === 6) {
+            const verts = att.vertices || [];
+            const vc = att.vertexCount ?? Math.floor(verts.length / 2);
+            body.varint(slotIdx.get(att.end) ?? 0, true);
+            body.varint(vc, true);
+            writeVertices38(verts, vc);
+            if (noness) body.rgba(att.color, "ffffffff");
+          }
+        }
+      }
+    };
+
+    writeSkinAttachments38(defBuckets);
+    body.varint(extraSkins.length, true);
+    for (const sk of extraSkins) {
+      body.strRef(sk.name);
+      const bs = (sk.bones || []).filter(b => boneIdx.has(b));
+      body.varint(bs.length, true);
+      for (const b of bs) body.varint(boneIdx.get(b), true);
+      const sik = (sk.ik || []).filter(c => ikIdx.has(c));
+      body.varint(sik.length, true);
+      for (const c of sik) body.varint(ikIdx.get(c), true);
+      const stf = (sk.transform || []).filter(c => tfIdx.has(c));
+      body.varint(stf.length, true);
+      for (const c of stf) body.varint(tfIdx.get(c), true);
+      const spa = (sk.path || []).filter(c => pathIdx.has(c));
+      body.varint(spa.length, true);
+      for (const c of spa) body.varint(pathIdx.get(c), true);
+      writeSkinAttachments38(skinSlotBuckets(sk));
+    }
+
+    const evEntries = Object.entries(doc.events || {});
+    const evIdx = new Map(evEntries.map(([n], i) => [n, i]));
+    body.varint(evEntries.length, true);
+    for (const [name, ev] of evEntries) {
+      body.strRef(name);
+      body.varint(ev.int || 0, false);
+      body.f32(ev.float || 0);
+      body.str(ev.string ?? "");
+      body.str(ev.audio ?? null);
+      if (ev.audio) { body.f32(ev.volume ?? 1); body.f32(ev.balance || 0); }
+    }
+
+    const writeCurve38 = (fr) => {
+      if (fr.curve === "stepped") { body.u8(1); return; }
+      let cx1, cy1, cx2, cy2;
+      if (typeof fr.curve === "number") {
+        cx1 = fr.curve; cy1 = fr.c2 ?? 0; cx2 = fr.c3 ?? 1; cy2 = fr.c4 ?? 1;
+      } else if (Array.isArray(fr.curve) && fr.curve.length >= 4) {
+        [cx1, cy1, cx2, cy2] = fr.curve;
+      } else {
+        body.u8(0);
+        return;
+      }
+      if (!Number.isFinite(cx1) || !Number.isFinite(cy1) || !Number.isFinite(cx2) || !Number.isFinite(cy2)) {
+        body.u8(0);
+        return;
+      }
+      body.u8(2);
+      body.f32(Math.max(0, Math.min(1, cx1)));
+      body.f32(cy1);
+      body.f32(Math.max(0, Math.min(1, cx2)));
+      body.f32(cy2);
+    };
+
+    const animEntries = Object.entries(doc.animations || {});
+    body.varint(animEntries.length, true);
+    for (const [animName, anim] of animEntries) {
+      body.str(animName);
+
+      // 1. Slot timelines
+      const slotTls = Object.entries(anim.slots || {})
+        .filter(([sName]) => slotIdx.has(sName))
+        .map(([sName, sMap]) => [
+          sName,
+          Object.entries(sMap || {}).filter(([tk, fr]) => (tk === "attachment" || tk === "color" || tk === "twoColor") && Array.isArray(fr) && fr.length > 0),
+        ])
+        .filter(([, tracks]) => tracks.length > 0);
+      body.varint(slotTls.length, true);
+      for (const [sName, tracks] of slotTls) {
+        body.varint(slotIdx.get(sName), true);
+        body.varint(tracks.length, true);
+        for (const [tName, frames] of tracks) {
+          const fc = frames.length;
+          if (tName === "attachment") {
+            body.u8(0); body.varint(fc, true);
+            for (const fr of frames) { body.f32(fr.time || 0); body.strRef(fr.name ?? null); }
+          } else if (tName === "color") {
+            body.u8(1); body.varint(fc, true);
+            for (let fi = 0; fi < fc; fi++) {
+              body.f32(frames[fi].time || 0);
+              body.rgba(frames[fi].color, "ffffffff");
+              if (fi + 1 < fc) writeCurve38(frames[fi]);
+            }
+          } else {
+            body.u8(2); body.varint(fc, true);
+            for (let fi = 0; fi < fc; fi++) {
+              body.f32(frames[fi].time || 0);
+              body.rgba(frames[fi].light, "ffffffff");
+              const dk = String(frames[fi].dark || "000000").replace(/^#/, "").padEnd(6, "0");
+              body.u8(0);
+              body.u8(parseInt(dk.slice(0, 2), 16) || 0);
+              body.u8(parseInt(dk.slice(2, 4), 16) || 0);
+              body.u8(parseInt(dk.slice(4, 6), 16) || 0);
+              if (fi + 1 < fc) writeCurve38(frames[fi]);
+            }
+          }
+        }
+      }
+
+      // 2. Bone timelines
+      const boneTls = Object.entries(anim.bones || {})
+        .filter(([bName]) => boneIdx.has(bName))
+        .map(([bName, bMap]) => [
+          bName,
+          Object.entries(bMap || {}).filter(([tk, fr]) => (tk === "rotate" || tk === "translate" || tk === "scale" || tk === "shear") && Array.isArray(fr) && fr.length > 0),
+        ])
+        .filter(([, tracks]) => tracks.length > 0);
+      body.varint(boneTls.length, true);
+      for (const [bName, tracks] of boneTls) {
+        body.varint(boneIdx.get(bName), true);
+        body.varint(tracks.length, true);
+        for (const [tName, frames] of tracks) {
+          const fc = frames.length;
+          if (tName === "rotate") {
+            body.u8(0); body.varint(fc, true);
+            for (let fi = 0; fi < fc; fi++) {
+              body.f32(frames[fi].time || 0);
+              body.f32(frames[fi].angle ?? frames[fi].value ?? 0);
+              if (fi + 1 < fc) writeCurve38(frames[fi]);
+            }
+          } else {
+            const code = tName === "translate" ? 1 : tName === "scale" ? 2 : 3;
+            const defV = tName === "scale" ? 1 : 0;
+            body.u8(code); body.varint(fc, true);
+            for (let fi = 0; fi < fc; fi++) {
+              body.f32(frames[fi].time || 0);
+              body.f32(frames[fi].x ?? defV);
+              body.f32(frames[fi].y ?? defV);
+              if (fi + 1 < fc) writeCurve38(frames[fi]);
+            }
+          }
+        }
+      }
+
+      // 3. IK timelines
+      const ikTls = Object.entries(anim.ik || {})
+        .filter(([cName, fr]) => ikIdx.has(cName) && Array.isArray(fr) && fr.length > 0);
+      body.varint(ikTls.length, true);
+      for (const [cName, frames] of ikTls) {
+        body.varint(ikIdx.get(cName), true);
+        const fc = frames.length;
+        body.varint(fc, true);
+        for (let fi = 0; fi < fc; fi++) {
+          const fr = frames[fi];
+          body.f32(fr.time || 0);
+          body.f32(fr.mix ?? 1);
+          body.f32(fr.softness ?? 0);
+          body.s8(fr.bendPositive === false ? -1 : 1);
+          body.bool(Boolean(fr.compress));
+          body.bool(Boolean(fr.stretch));
+          if (fi + 1 < fc) writeCurve38(fr);
+        }
+      }
+
+      // 4. Transform timelines
+      const tfTls = Object.entries(anim.transform || {})
+        .filter(([cName, fr]) => tfIdx.has(cName) && Array.isArray(fr) && fr.length > 0);
+      body.varint(tfTls.length, true);
+      for (const [cName, frames] of tfTls) {
+        body.varint(tfIdx.get(cName), true);
+        const fc = frames.length;
+        body.varint(fc, true);
+        for (let fi = 0; fi < fc; fi++) {
+          const fr = frames[fi];
+          body.f32(fr.time || 0);
+          body.f32(fr.rotateMix ?? fr.mixRotate ?? 1);
+          body.f32(fr.translateMix ?? fr.mixX ?? 1);
+          body.f32(fr.scaleMix ?? fr.mixScaleX ?? 1);
+          body.f32(fr.shearMix ?? fr.mixShearY ?? 1);
+          if (fi + 1 < fc) writeCurve38(fr);
+        }
+      }
+
+      // 5. Path timelines
+      const pathTls = Object.entries(anim.path || anim.paths || {})
+        .filter(([cName]) => pathIdx.has(cName))
+        .map(([cName, pMap]) => [
+          cName,
+          Object.entries(pMap || {}).filter(([tk, fr]) => (tk === "position" || tk === "spacing" || tk === "mix") && Array.isArray(fr) && fr.length > 0),
+        ])
+        .filter(([, tracks]) => tracks.length > 0);
+      body.varint(pathTls.length, true);
+      for (const [cName, tracks] of pathTls) {
+        body.varint(pathIdx.get(cName), true);
+        body.varint(tracks.length, true);
+        for (const [tName, frames] of tracks) {
+          const fc = frames.length;
+          if (tName === "mix") {
+            body.s8(2); body.varint(fc, true);
+            for (let fi = 0; fi < fc; fi++) {
+              body.f32(frames[fi].time || 0);
+              body.f32(frames[fi].rotateMix ?? frames[fi].mixRotate ?? 1);
+              body.f32(frames[fi].translateMix ?? frames[fi].mixX ?? 1);
+              if (fi + 1 < fc) writeCurve38(frames[fi]);
+            }
+          } else {
+            body.s8(tName === "position" ? 0 : 1); body.varint(fc, true);
+            for (let fi = 0; fi < fc; fi++) {
+              body.f32(frames[fi].time || 0);
+              body.f32(frames[fi][tName] ?? frames[fi].value ?? 0);
+              if (fi + 1 < fc) writeCurve38(frames[fi]);
+            }
+          }
+        }
+      }
+
+      // 6. Deform timelines
+      const defTls = [];
+      for (const [skName, slObj] of Object.entries(anim.deform || {})) {
+        if (!skinIdx.has(skName)) continue;
+        const slotGroups = [];
+        for (const [slName, attObj] of Object.entries(slObj || {})) {
+          if (!slotIdx.has(slName)) continue;
+          const items = Object.entries(attObj || {}).filter(([, fr]) => Array.isArray(fr) && fr.length > 0);
+          if (items.length > 0) slotGroups.push([slName, items]);
+        }
+        if (slotGroups.length > 0) defTls.push([skName, slotGroups]);
+      }
+      body.varint(defTls.length, true);
+      for (const [skName, slotGroups] of defTls) {
+        body.varint(skinIdx.get(skName), true);
+        body.varint(slotGroups.length, true);
+        for (const [slName, items] of slotGroups) {
+          body.varint(slotIdx.get(slName), true);
+          body.varint(items.length, true);
+          for (const [attName, frames] of items) {
+            body.strRef(attName);
+            const fc = frames.length;
+            body.varint(fc, true);
+            for (let fi = 0; fi < fc; fi++) {
+              const fr = frames[fi];
+              body.f32(fr.time || 0);
+              const vs = fr.vertices || [];
+              body.varint(vs.length, true);
+              if (vs.length > 0) {
+                body.varint(fr.offset || 0, true);
+                for (let vi = 0; vi < vs.length; vi++) body.f32(vs[vi]);
+              }
+              if (fi + 1 < fc) writeCurve38(fr);
+            }
+          }
+        }
+      }
+
+      // 7. DrawOrder
+      const drawFrames = Array.isArray(anim.drawOrder) ? anim.drawOrder : [];
+      body.varint(drawFrames.length, true);
+      for (const fr of drawFrames) {
+        body.f32(fr.time || 0);
+        const offs = (fr.offsets || []).filter(o => slotIdx.has(o.slot));
+        body.varint(offs.length, true);
+        for (const o of offs) {
+          body.varint(slotIdx.get(o.slot), true);
+          body.varint(o.offset | 0, true);
+        }
+      }
+
+      // 8. Events
+      const evFrames = (Array.isArray(anim.events) ? anim.events : []).filter(fr => evIdx.has(fr.name));
+      body.varint(evFrames.length, true);
+      for (const fr of evFrames) {
+        body.f32(fr.time || 0);
+        const ei = evIdx.get(fr.name);
+        const defEv = evEntries[ei]?.[1];
+        body.varint(ei, true);
+        body.varint((fr.int ?? defEv?.int) || 0, false);
+        body.f32((fr.float ?? defEv?.float) || 0);
+        const customStr = fr.string !== undefined && fr.string !== (defEv?.string ?? "");
+        body.bool(customStr);
+        if (customStr) body.str(fr.string);
+        if (defEv?.audio) {
+          body.f32(fr.volume ?? defEv.volume ?? 1);
+          body.f32(fr.balance ?? defEv.balance ?? 0);
+        }
+      }
+    }
+
+    const skel = doc.skeleton || {};
+    const hdr = new BinWriter();
+    hdr.str(skel.hash || "spine38web");
+    hdr.str(skel.spine || "3.8.75");
+    hdr.f32(skel.x || 0);
+    hdr.f32(skel.y || 0);
+    hdr.f32(skel.width || 0);
+    hdr.f32(skel.height || 0);
+    hdr.bool(Boolean(noness));
+    if (noness) {
+      hdr.f32(skel.fps ?? 30);
+      hdr.str(skel.images ?? "");
+      hdr.str(skel.audio ?? "");
+    }
+
+    const strTbl = new BinWriter();
+    strTbl.varint(body.strings.length, true);
+    for (const s of body.strings) strTbl.str(s);
+
+    const p1 = hdr.finish();
+    const p2 = strTbl.finish();
+    const p3 = body.finish();
+    const combined = new Uint8Array(p1.length + p2.length + p3.length);
+    combined.set(p1, 0);
+    combined.set(p2, p1.length);
+    combined.set(p3, p1.length + p2.length);
+    return combined;
+  }
+
   // ── Pure-JS Spine Evaluator (Pose, IK, Skins, Batches) ──────────────────────
 
   function parseRgbaFloats(hex, def = [1, 1, 1, 1]) {
@@ -6445,6 +7031,1978 @@
     return ret;
   }
 
+  // ── Pure-JS Media Export: Rasterizer, Image Codecs & ZIP Bundler ────────────
+
+  const CRC32_TABLE = (() => {
+    const t = new Uint32Array(256);
+    for (let i = 0; i < 256; i++) {
+      let c = i;
+      for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+      t[i] = c >>> 0;
+    }
+    return t;
+  })();
+
+  function crc32Bytes(u8) {
+    let c = 0xffffffff;
+    for (let i = 0; i < u8.length; i++) c = CRC32_TABLE[(c ^ u8[i]) & 0xff] ^ (c >>> 8);
+    return (c ^ 0xffffffff) >>> 0;
+  }
+
+  function adler32Bytes(u8) {
+    let a = 1, b = 0;
+    for (let i = 0; i < u8.length; i++) {
+      a = (a + u8[i]) % 65521;
+      b = (b + a) % 65521;
+    }
+    return ((b << 16) | a) >>> 0;
+  }
+
+  function concatU8(chunks) {
+    let total = 0;
+    for (const c of chunks) total += c.length;
+    const out = new Uint8Array(total);
+    let pos = 0;
+    for (const c of chunks) {
+      out.set(c, pos);
+      pos += c.length;
+    }
+    return out;
+  }
+
+  async function zlibCompress(raw) {
+    if (typeof CompressionStream !== "undefined") {
+      try {
+        const cs = new CompressionStream("deflate");
+        const writer = cs.writable.getWriter();
+        const writeDone = writer.write(raw).then(() => writer.close());
+        const reader = cs.readable.getReader();
+        const chunks = [];
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          if (value) chunks.push(value);
+        }
+        await writeDone;
+        return concatU8(chunks);
+      } catch (_) {}
+    }
+    // Uncompressed zlib store-block fallback (100% spec-compliant RFC 1950)
+    const maxBlock = 65535;
+    const blocks = Math.max(1, Math.ceil(raw.length / maxBlock));
+    const out = new Uint8Array(2 + blocks * 5 + raw.length + 4);
+    out[0] = 0x78;
+    out[1] = 0x01;
+    let p = 2;
+    let off = 0;
+    for (let bi = 0; bi < blocks; bi++) {
+      const len = Math.min(maxBlock, raw.length - off);
+      const isLast = bi === blocks - 1 ? 1 : 0;
+      out[p++] = isLast;
+      out[p++] = len & 0xff;
+      out[p++] = (len >>> 8) & 0xff;
+      const nlen = (~len) & 0xffff;
+      out[p++] = nlen & 0xff;
+      out[p++] = (nlen >>> 8) & 0xff;
+      out.set(raw.subarray(off, off + len), p);
+      p += len;
+      off += len;
+    }
+    const adler = adler32Bytes(raw);
+    out[p++] = (adler >>> 24) & 0xff;
+    out[p++] = (adler >>> 16) & 0xff;
+    out[p++] = (adler >>> 8) & 0xff;
+    out[p++] = adler & 0xff;
+    return out;
+  }
+
+  async function zlibDecompress(data) {
+    if (typeof DecompressionStream !== "undefined") {
+      const ds = new DecompressionStream("deflate");
+      const writer = ds.writable.getWriter();
+      const writeDone = writer.write(data).then(() => writer.close());
+      const reader = ds.readable.getReader();
+      const chunks = [];
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        if (value) chunks.push(value);
+      }
+      await writeDone;
+      return concatU8(chunks);
+    }
+    throw new Error("DecompressionStream is not available in this runtime.");
+  }
+
+  function makePngChunk(type4, data) {
+    const out = new Uint8Array(12 + data.length);
+    const dv = new DataView(out.buffer);
+    dv.setUint32(0, data.length, false);
+    for (let i = 0; i < 4; i++) out[4 + i] = type4.charCodeAt(i);
+    out.set(data, 8);
+    const crc = crc32Bytes(out.subarray(4, 8 + data.length));
+    dv.setUint32(8 + data.length, crc, false);
+    return out;
+  }
+
+  async function encodePngBytes(rgba, width, height, transparent = true) {
+    const bpp = transparent ? 4 : 3;
+    const stride = width * bpp;
+    const raw = new Uint8Array((stride + 1) * height);
+    for (let y = 0; y < height; y++) {
+      const rowStart = y * (stride + 1);
+      raw[rowStart] = 1; // Sub filter
+      const srcRow = y * width * 4;
+      for (let x = 0; x < width; x++) {
+        const si = srcRow + x * 4;
+        const di = rowStart + 1 + x * bpp;
+        if (x === 0) {
+          raw[di] = rgba[si];
+          raw[di + 1] = rgba[si + 1];
+          raw[di + 2] = rgba[si + 2];
+          if (transparent) raw[di + 3] = rgba[si + 3];
+        } else {
+          const psi = si - 4;
+          raw[di] = (rgba[si] - rgba[psi]) & 0xff;
+          raw[di + 1] = (rgba[si + 1] - rgba[psi + 1]) & 0xff;
+          raw[di + 2] = (rgba[si + 2] - rgba[psi + 2]) & 0xff;
+          if (transparent) raw[di + 3] = (rgba[si + 3] - rgba[psi + 3]) & 0xff;
+        }
+      }
+    }
+    const zdata = await zlibCompress(raw);
+    const ihdr = new Uint8Array(13);
+    const idv = new DataView(ihdr.buffer);
+    idv.setUint32(0, width, false);
+    idv.setUint32(4, height, false);
+    ihdr[8] = 8; // bit depth
+    ihdr[9] = transparent ? 6 : 2; // RGBA or RGB
+    ihdr[10] = 0;
+    ihdr[11] = 0;
+    ihdr[12] = 0;
+    const sig = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+    return concatU8([
+      sig,
+      makePngChunk("IHDR", ihdr),
+      makePngChunk("IDAT", zdata),
+      makePngChunk("IEND", new Uint8Array(0)),
+    ]);
+  }
+
+  async function decodePngBytesHeadless(bytes) {
+    const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    if (bytes.length < 8 || bytes[0] !== 137 || bytes[1] !== 80 || bytes[2] !== 78 || bytes[3] !== 71) {
+      throw new Error("Invalid PNG signature.");
+    }
+    let pos = 8, width = 0, height = 0, bitDepth = 8, colorType = 6;
+    const idatChunks = [];
+    let plte = null, trns = null;
+    while (pos + 12 <= bytes.length) {
+      const len = dv.getUint32(pos, false);
+      const type = String.fromCharCode(bytes[pos + 4], bytes[pos + 5], bytes[pos + 6], bytes[pos + 7]);
+      const data = bytes.subarray(pos + 8, pos + 8 + len);
+      if (type === "IHDR") {
+        width = dv.getUint32(pos + 8, false);
+        height = dv.getUint32(pos + 12, false);
+        bitDepth = bytes[pos + 16];
+        colorType = bytes[pos + 17];
+      } else if (type === "PLTE") {
+        plte = data;
+      } else if (type === "tRNS") {
+        trns = data;
+      } else if (type === "IDAT") {
+        idatChunks.push(data);
+      } else if (type === "IEND") {
+        break;
+      }
+      pos += 12 + len;
+    }
+    if (!width || !height || bitDepth !== 8) {
+      throw new Error(`Unsupported PNG format (${width}x${height}, bitDepth=${bitDepth}).`);
+    }
+    const raw = await zlibDecompress(concatU8(idatChunks));
+    const channels = colorType === 6 ? 4 : colorType === 2 ? 3 : colorType === 4 ? 2 : 1;
+    const stride = width * channels;
+    const prev = new Uint8Array(stride);
+    const cur = new Uint8Array(stride);
+    const rgba = new Uint8Array(width * height * 4);
+    const paeth = (a, b, c) => {
+      const p = a + b - c;
+      const pa = Math.abs(p - a), pb = Math.abs(p - b), pc = Math.abs(p - c);
+      return pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
+    };
+    let rp = 0;
+    for (let y = 0; y < height; y++) {
+      const filter = raw[rp++];
+      for (let i = 0; i < stride; i++) {
+        const x = raw[rp++];
+        const a = i >= channels ? cur[i - channels] : 0;
+        const b = prev[i];
+        const c = i >= channels ? prev[i - channels] : 0;
+        if (filter === 0) cur[i] = x;
+        else if (filter === 1) cur[i] = (x + a) & 0xff;
+        else if (filter === 2) cur[i] = (x + b) & 0xff;
+        else if (filter === 3) cur[i] = (x + ((a + b) >> 1)) & 0xff;
+        else cur[i] = (x + paeth(a, b, c)) & 0xff;
+      }
+      const dstRow = y * width * 4;
+      for (let x = 0; x < width; x++) {
+        const di = dstRow + x * 4;
+        if (colorType === 6) {
+          const si = x * 4;
+          rgba[di] = cur[si]; rgba[di + 1] = cur[si + 1]; rgba[di + 2] = cur[si + 2]; rgba[di + 3] = cur[si + 3];
+        } else if (colorType === 2) {
+          const si = x * 3;
+          rgba[di] = cur[si]; rgba[di + 1] = cur[si + 1]; rgba[di + 2] = cur[si + 2]; rgba[di + 3] = 255;
+        } else if (colorType === 3 && plte) {
+          const idx = cur[x];
+          rgba[di] = plte[idx * 3] ?? 0;
+          rgba[di + 1] = plte[idx * 3 + 1] ?? 0;
+          rgba[di + 2] = plte[idx * 3 + 2] ?? 0;
+          rgba[di + 3] = trns && idx < trns.length ? trns[idx] : 255;
+        } else if (colorType === 4) {
+          const g = cur[x * 2];
+          rgba[di] = g; rgba[di + 1] = g; rgba[di + 2] = g; rgba[di + 3] = cur[x * 2 + 1];
+        } else {
+          const g = cur[x];
+          rgba[di] = g; rgba[di + 1] = g; rgba[di + 2] = g; rgba[di + 3] = 255;
+        }
+      }
+      prev.set(cur);
+    }
+    return { width, height, rgba };
+  }
+
+  async function loadSessionTexturesRgba(session) {
+    const out = [];
+    for (const tex of session.textures || []) {
+      if (tex._decodedRgba) {
+        out.push(tex._decodedRgba);
+        continue;
+      }
+      let decoded = null;
+      if (typeof createImageBitmap === "function" && tex.bytes) {
+        try {
+          const bmp = await createImageBitmap(new Blob([tex.bytes], { type: "image/png" }));
+          let ctx;
+          if (typeof OffscreenCanvas !== "undefined") {
+            const c = new OffscreenCanvas(bmp.width, bmp.height);
+            ctx = c.getContext("2d");
+          } else if (typeof document !== "undefined") {
+            const c = document.createElement("canvas");
+            c.width = bmp.width; c.height = bmp.height;
+            ctx = c.getContext("2d");
+          }
+          if (ctx) {
+            ctx.drawImage(bmp, 0, 0);
+            const id = ctx.getImageData(0, 0, bmp.width, bmp.height);
+            decoded = { width: bmp.width, height: bmp.height, rgba: new Uint8Array(id.data.buffer, id.data.byteOffset, id.data.byteLength) };
+          }
+          bmp.close?.();
+        } catch (_) {}
+      }
+      if (!decoded && typeof Image !== "undefined" && typeof document !== "undefined" && tex.data_url) {
+        try {
+          const img = await new Promise((resolve, reject) => {
+            const im = new Image();
+            im.onload = () => resolve(im);
+            im.onerror = () => reject(new Error("Image load failed"));
+            im.src = tex.data_url;
+          });
+          const c = document.createElement("canvas");
+          c.width = img.naturalWidth || 1;
+          c.height = img.naturalHeight || 1;
+          const ctx = c.getContext("2d");
+          ctx.drawImage(img, 0, 0);
+          const id = ctx.getImageData(0, 0, c.width, c.height);
+          decoded = { width: c.width, height: c.height, rgba: new Uint8Array(id.data.buffer, id.data.byteOffset, id.data.byteLength) };
+        } catch (_) {}
+      }
+      if (!decoded && tex.bytes?.length) {
+        decoded = await decodePngBytesHeadless(tex.bytes);
+      }
+      if (!decoded) decoded = { width: 1, height: 1, rgba: new Uint8Array([255, 255, 255, 255]) };
+      tex._decodedRgba = decoded;
+      out.push(decoded);
+    }
+    return out;
+  }
+
+  // Compact pure-JS Baseline DCT JPEG encoder (fallback when browser Canvas is unavailable)
+  const JPEG_STD = (() => {
+    const zigzag = [
+      0, 1, 5, 6, 14, 15, 27, 28, 2, 4, 7, 13, 16, 26, 29, 42,
+      3, 8, 12, 17, 25, 30, 41, 43, 9, 11, 18, 24, 31, 40, 44, 53,
+      10, 19, 23, 32, 39, 45, 52, 54, 20, 22, 33, 38, 46, 51, 55, 60,
+      21, 34, 37, 47, 50, 56, 59, 61, 35, 36, 48, 49, 57, 58, 62, 63,
+    ];
+    const qY = [
+      16, 11, 10, 16, 24, 40, 51, 61, 12, 12, 14, 19, 26, 58, 60, 55,
+      14, 13, 16, 24, 40, 57, 69, 56, 14, 17, 22, 29, 51, 87, 80, 62,
+      18, 22, 37, 56, 68, 109, 103, 77, 24, 35, 55, 64, 81, 104, 113, 92,
+      49, 64, 78, 87, 103, 121, 120, 101, 72, 92, 95, 98, 112, 100, 103, 99,
+    ];
+    const qC = [
+      17, 18, 24, 47, 99, 99, 99, 99, 18, 21, 26, 66, 99, 99, 99, 99,
+      24, 26, 56, 99, 99, 99, 99, 99, 47, 66, 99, 99, 99, 99, 99, 99,
+      99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99,
+      99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99,
+    ];
+    const dcYBits = [0, 1, 5, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0];
+    const dcYVals = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
+    const dcCBits = [0, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0];
+    const dcCVals = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
+    const acYBits = [0, 2, 1, 3, 3, 2, 4, 3, 5, 5, 4, 4, 0, 0, 1, 0x7d];
+    const acYVals = [
+      0x01, 0x02, 0x03, 0x00, 0x04, 0x11, 0x05, 0x12, 0x21, 0x31, 0x41, 0x06, 0x13, 0x51, 0x61, 0x07,
+      0x22, 0x71, 0x14, 0x32, 0x81, 0x91, 0xa1, 0x08, 0x23, 0x42, 0xb1, 0xc1, 0x15, 0x52, 0xd1, 0xf0,
+      0x24, 0x33, 0x62, 0x72, 0x82, 0x09, 0x0a, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x25, 0x26, 0x27, 0x28,
+      0x29, 0x2a, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39, 0x3a, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49,
+      0x4a, 0x53, 0x54, 0x55, 0x56, 0x57, 0x58, 0x59, 0x5a, 0x63, 0x64, 0x65, 0x66, 0x67, 0x68, 0x69,
+      0x6a, 0x73, 0x74, 0x75, 0x76, 0x77, 0x78, 0x79, 0x7a, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88, 0x89,
+      0x8a, 0x92, 0x93, 0x94, 0x95, 0x96, 0x97, 0x98, 0x99, 0x9a, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xa7,
+      0xa8, 0xa9, 0xaa, 0xb2, 0xb3, 0xb4, 0xb5, 0xb6, 0xb7, 0xb8, 0xb9, 0xba, 0xc2, 0xc3, 0xc4, 0xc5,
+      0xc6, 0xc7, 0xc8, 0xc9, 0xca, 0xd2, 0xd3, 0xd4, 0xd5, 0xd6, 0xd7, 0xd8, 0xd9, 0xda, 0xe1, 0xe2,
+      0xe3, 0xe4, 0xe5, 0xe6, 0xe7, 0xe8, 0xe9, 0xea, 0xf1, 0xf2, 0xf3, 0xf4, 0xf5, 0xf6, 0xf7, 0xf8,
+      0xf9, 0xfa,
+    ];
+    const acCBits = [0, 2, 1, 2, 4, 4, 3, 4, 7, 5, 4, 4, 0, 1, 2, 0x77];
+    const acCVals = [
+      0x00, 0x01, 0x02, 0x03, 0x11, 0x04, 0x05, 0x21, 0x31, 0x06, 0x12, 0x41, 0x51, 0x07, 0x61, 0x71,
+      0x13, 0x22, 0x32, 0x81, 0x08, 0x14, 0x42, 0x91, 0xa1, 0xb1, 0xc1, 0x09, 0x23, 0x33, 0x52, 0xf0,
+      0x15, 0x62, 0x72, 0xd1, 0x0a, 0x16, 0x24, 0x34, 0xe1, 0x25, 0xf1, 0x17, 0x18, 0x19, 0x1a, 0x26,
+      0x27, 0x28, 0x29, 0x2a, 0x35, 0x36, 0x37, 0x38, 0x39, 0x3a, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48,
+      0x49, 0x4a, 0x53, 0x54, 0x55, 0x56, 0x57, 0x58, 0x59, 0x5a, 0x63, 0x64, 0x65, 0x66, 0x67, 0x68,
+      0x69, 0x6a, 0x73, 0x74, 0x75, 0x76, 0x77, 0x78, 0x79, 0x7a, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87,
+      0x88, 0x89, 0x8a, 0x92, 0x93, 0x94, 0x95, 0x96, 0x97, 0x98, 0x99, 0x9a, 0xa2, 0xa3, 0xa4, 0xa5,
+      0xa6, 0xa7, 0xa8, 0xa9, 0xaa, 0xb2, 0xb3, 0xb4, 0xb5, 0xb6, 0xb7, 0xb8, 0xb9, 0xba, 0xc2, 0xc3,
+      0xc4, 0xc5, 0xc6, 0xc7, 0xc8, 0xc9, 0xca, 0xd2, 0xd3, 0xd4, 0xd5, 0xd6, 0xd7, 0xd8, 0xd9, 0xda,
+      0xe2, 0xe3, 0xe4, 0xe5, 0xe6, 0xe7, 0xe8, 0xe9, 0xea, 0xf2, 0xf3, 0xf4, 0xf5, 0xf6, 0xf7, 0xf8,
+      0xf9, 0xfa,
+    ];
+    const buildHuff = (bits, vals) => {
+      const codes = new Int32Array(256);
+      const lens = new Uint8Array(256);
+      let code = 0, p = 0;
+      for (let len = 1; len <= 16; len++) {
+        for (let j = 0; j < bits[len - 1]; j++) {
+          const sym = vals[p++];
+          codes[sym] = code++;
+          lens[sym] = len;
+        }
+        code <<= 1;
+      }
+      return { codes, lens };
+    };
+    const cosT = new Float64Array(64);
+    for (let u = 0; u < 8; u++) {
+      const au = u === 0 ? Math.SQRT1_2 : 1;
+      for (let x = 0; x < 8; x++) cosT[u * 8 + x] = 0.5 * au * Math.cos(((2 * x + 1) * u * Math.PI) / 16);
+    }
+    return {
+      zigzag, qY, qC, cosT,
+      dcYBits, dcYVals, dcCBits, dcCVals, acYBits, acYVals, acCBits, acCVals,
+      hDcY: buildHuff(dcYBits, dcYVals),
+      hDcC: buildHuff(dcCBits, dcCVals),
+      hAcY: buildHuff(acYBits, acYVals),
+      hAcC: buildHuff(acCBits, acCVals),
+    };
+  })();
+
+  function encodeJpegPureJs(rgba, width, height, quality = 90) {
+    const q = Math.max(1, Math.min(100, Math.round(quality || 90)));
+    const scale = q < 50 ? Math.floor(5000 / q) : 200 - q * 2;
+    const makeQt = base => {
+      const qt = new Uint8Array(64);
+      for (let i = 0; i < 64; i++) {
+        const v = Math.floor((base[i] * scale + 50) / 100);
+        qt[JPEG_STD.zigzag[i]] = Math.max(1, Math.min(255, v));
+      }
+      return qt;
+    };
+    const qtY = makeQt(JPEG_STD.qY);
+    const qtC = makeQt(JPEG_STD.qC);
+    const qtYNatural = new Float64Array(64);
+    const qtCNatural = new Float64Array(64);
+    for (let i = 0; i < 64; i++) {
+      qtYNatural[i] = qtY[JPEG_STD.zigzag[i]];
+      qtCNatural[i] = qtC[JPEG_STD.zigzag[i]];
+    }
+
+    const out = [];
+    const pushU16 = v => { out.push((v >>> 8) & 0xff, v & 0xff); };
+    // SOI + APP0 (JFIF)
+    out.push(0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00);
+    // DQT
+    out.push(0xff, 0xdb, 0x00, 67, 0x00); for (let i = 0; i < 64; i++) out.push(qtY[i]);
+    out.push(0xff, 0xdb, 0x00, 67, 0x01); for (let i = 0; i < 64; i++) out.push(qtC[i]);
+    // SOF0 (4:4:4)
+    out.push(0xff, 0xc0, 0x00, 17, 8);
+    pushU16(height); pushU16(width);
+    out.push(3, 1, 0x11, 0, 2, 0x11, 1, 3, 0x11, 1);
+    // DHT
+    const writeDht = (info, bits, vals) => {
+      out.push(0xff, 0xc4);
+      pushU16(2 + 1 + 16 + vals.length);
+      out.push(info);
+      for (const b of bits) out.push(b);
+      for (const v of vals) out.push(v);
+    };
+    writeDht(0x00, JPEG_STD.dcYBits, JPEG_STD.dcYVals);
+    writeDht(0x10, JPEG_STD.acYBits, JPEG_STD.acYVals);
+    writeDht(0x01, JPEG_STD.dcCBits, JPEG_STD.dcCVals);
+    writeDht(0x11, JPEG_STD.acCBits, JPEG_STD.acCVals);
+    // SOS
+    out.push(0xff, 0xda, 0x00, 12, 3, 1, 0x00, 2, 0x11, 3, 0x11, 0x00, 0x3f, 0x00);
+
+    let bitBuf = 0, bitCnt = 0;
+    const putBits = (val, len) => {
+      for (let i = len - 1; i >= 0; i--) {
+        bitBuf = (bitBuf << 1) | ((val >>> i) & 1);
+        bitCnt++;
+        if (bitCnt === 8) {
+          out.push(bitBuf);
+          if (bitBuf === 0xff) out.push(0x00);
+          bitBuf = 0;
+          bitCnt = 0;
+        }
+      }
+    };
+    const encodeVal = v => {
+      let a = v < 0 ? -v : v;
+      let nbits = 0;
+      while (a > 0) { nbits++; a >>= 1; }
+      return [nbits, v < 0 ? v + ((1 << nbits) - 1) : v];
+    };
+
+    const blkY = new Float64Array(64), blkCb = new Float64Array(64), blkCr = new Float64Array(64);
+    const tmp = new Float64Array(64), zz = new Int32Array(64);
+    const cosT = JPEG_STD.cosT;
+    const processDU = (blk, qtNat, prevDc, hDc, hAc) => {
+      // 2D separable DCT
+      for (let y = 0; y < 8; y++) {
+        const ro = y * 8;
+        for (let u = 0; u < 8; u++) {
+          let s = 0;
+          const co = u * 8;
+          for (let x = 0; x < 8; x++) s += blk[ro + x] * cosT[co + x];
+          tmp[ro + u] = s;
+        }
+      }
+      for (let u = 0; u < 8; u++) {
+        for (let v = 0; v < 8; v++) {
+          let s = 0;
+          const co = v * 8;
+          for (let y = 0; y < 8; y++) s += tmp[y * 8 + u] * cosT[co + y];
+          const idx = v * 8 + u;
+          zz[JPEG_STD.zigzag[idx]] = Math.round(s / qtNat[idx]);
+        }
+      }
+      const dc = zz[0];
+      const diff = dc - prevDc;
+      if (diff === 0) {
+        putBits(hDc.codes[0], hDc.lens[0]);
+      } else {
+        const [nb, bits] = encodeVal(diff);
+        putBits(hDc.codes[nb], hDc.lens[nb]);
+        putBits(bits, nb);
+      }
+      let endPos = 63;
+      while (endPos > 0 && zz[endPos] === 0) endPos--;
+      if (endPos === 0) {
+        putBits(hAc.codes[0x00], hAc.lens[0x00]);
+        return dc;
+      }
+      let i = 1;
+      while (i <= endPos) {
+        let zrun = 0;
+        while (zz[i] === 0 && i <= endPos) { zrun++; i++; }
+        while (zrun >= 16) {
+          putBits(hAc.codes[0xf0], hAc.lens[0xf0]);
+          zrun -= 16;
+        }
+        const [nb, bits] = encodeVal(zz[i]);
+        const sym = (zrun << 4) | nb;
+        putBits(hAc.codes[sym], hAc.lens[sym]);
+        putBits(bits, nb);
+        i++;
+      }
+      if (endPos < 63) putBits(hAc.codes[0x00], hAc.lens[0x00]);
+      return dc;
+    };
+
+    let dcY = 0, dcCb = 0, dcCr = 0;
+    for (let by = 0; by < height; by += 8) {
+      for (let bx = 0; bx < width; bx += 8) {
+        for (let y = 0; y < 8; y++) {
+          const sy = Math.min(height - 1, by + y);
+          for (let x = 0; x < 8; x++) {
+            const sx = Math.min(width - 1, bx + x);
+            const si = (sy * width + sx) * 4;
+            const r = rgba[si], g = rgba[si + 1], b = rgba[si + 2];
+            const k = y * 8 + x;
+            blkY[k] = 0.299 * r + 0.587 * g + 0.114 * b - 128;
+            blkCb[k] = -0.168736 * r - 0.331264 * g + 0.5 * b;
+            blkCr[k] = 0.5 * r - 0.418688 * g - 0.081312 * b;
+          }
+        }
+        dcY = processDU(blkY, qtYNatural, dcY, JPEG_STD.hDcY, JPEG_STD.hAcY);
+        dcCb = processDU(blkCb, qtCNatural, dcCb, JPEG_STD.hDcC, JPEG_STD.hAcC);
+        dcCr = processDU(blkCr, qtCNatural, dcCr, JPEG_STD.hDcC, JPEG_STD.hAcC);
+      }
+    }
+    if (bitCnt > 0) {
+      bitBuf = (bitBuf << (8 - bitCnt)) | ((1 << (8 - bitCnt)) - 1);
+      out.push(bitBuf);
+      if (bitBuf === 0xff) out.push(0x00);
+    }
+    out.push(0xff, 0xd9); // EOI
+    return new Uint8Array(out);
+  }
+
+  async function encodeJpegBytes(rgba, width, height, quality = 90) {
+    const q = Math.max(0.01, Math.min(1, Number(quality || 90) / 100));
+    if (typeof OffscreenCanvas !== "undefined" && typeof ImageData !== "undefined") {
+      try {
+        const c = new OffscreenCanvas(width, height);
+        const ctx = c.getContext("2d");
+        const clamped = new Uint8ClampedArray(rgba.buffer, rgba.byteOffset, rgba.byteLength);
+        ctx.putImageData(new ImageData(clamped, width, height), 0, 0);
+        const blob = await c.convertToBlob({ type: "image/jpeg", quality: q });
+        return new Uint8Array(await blob.arrayBuffer());
+      } catch (_) {}
+    }
+    if (typeof document !== "undefined") {
+      try {
+        const c = document.createElement("canvas");
+        c.width = width; c.height = height;
+        const ctx = c.getContext("2d");
+        const id = ctx.createImageData(width, height);
+        id.data.set(rgba);
+        ctx.putImageData(id, 0, 0);
+        const blob = await new Promise(res => c.toBlob(res, "image/jpeg", q));
+        if (blob) return new Uint8Array(await blob.arrayBuffer());
+      } catch (_) {}
+    }
+    return encodeJpegPureJs(rgba, width, height, quality);
+  }
+
+  // PKZIP store archive builder for bundling multi-file image sequences in browser downloads
+  function buildZipArchive(entries) {
+    const enc = new TextEncoder();
+    const localParts = [];
+    const centralParts = [];
+    let offset = 0;
+    for (const item of entries) {
+      const nameBytes = enc.encode(item.name.replace(/\\/g, "/"));
+      const data = item.bytes;
+      const crc = crc32Bytes(data);
+      const lfh = new Uint8Array(30 + nameBytes.length);
+      const ldv = new DataView(lfh.buffer);
+      ldv.setUint32(0, 0x04034b50, true);
+      ldv.setUint16(4, 20, true); // version needed
+      ldv.setUint16(8, 0, true);  // store
+      ldv.setUint32(14, crc, true);
+      ldv.setUint32(18, data.length, true);
+      ldv.setUint32(22, data.length, true);
+      ldv.setUint16(26, nameBytes.length, true);
+      lfh.set(nameBytes, 30);
+      localParts.push(lfh, data);
+
+      const cdh = new Uint8Array(46 + nameBytes.length);
+      const cdv = new DataView(cdh.buffer);
+      cdv.setUint32(0, 0x02014b50, true);
+      cdv.setUint16(4, 20, true);
+      cdv.setUint16(6, 20, true);
+      cdv.setUint16(10, 0, true);
+      cdv.setUint32(16, crc, true);
+      cdv.setUint32(20, data.length, true);
+      cdv.setUint32(24, data.length, true);
+      cdv.setUint16(28, nameBytes.length, true);
+      cdv.setUint32(42, offset, true);
+      cdh.set(nameBytes, 46);
+      centralParts.push(cdh);
+
+      offset += lfh.length + data.length;
+    }
+    const cdStart = offset;
+    const cdBytes = concatU8(centralParts);
+    const eocd = new Uint8Array(22);
+    const edv = new DataView(eocd.buffer);
+    edv.setUint32(0, 0x06054b50, true);
+    edv.setUint16(8, entries.length, true);
+    edv.setUint16(10, entries.length, true);
+    edv.setUint32(12, cdBytes.length, true);
+    edv.setUint32(16, cdStart, true);
+    return concatU8([...localParts, cdBytes, eocd]);
+  }
+
+  // ── Software Spine Triangle Rasterizer & Overlay Renderer ───────────────────
+
+  function parseHexRgbArr(hex) {
+    const clean = String(hex || "#19e09b").trim().replace(/^#/, "");
+    if (clean.length >= 6) {
+      const r = parseInt(clean.slice(0, 2), 16);
+      const g = parseInt(clean.slice(2, 4), 16);
+      const b = parseInt(clean.slice(4, 6), 16);
+      if (Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b)) return [r, g, b];
+    }
+    return [25, 224, 155];
+  }
+
+  function parseBoneHexRgbaArr(hex) {
+    if (!hex || typeof hex !== "string") return [0.76, 0.80, 0.88, 0.92];
+    const clean = hex.trim().replace(/^#/, "");
+    if (clean.length < 6) return [0.76, 0.80, 0.88, 0.92];
+    const r = (parseInt(clean.slice(0, 2), 16) || 0) / 255;
+    const g = (parseInt(clean.slice(2, 4), 16) || 0) / 255;
+    const b = (parseInt(clean.slice(4, 6), 16) || 0) / 255;
+    const a = clean.length >= 8 ? Math.max(0.35, (parseInt(clean.slice(6, 8), 16) || 235) / 255) : 0.92;
+    return [r, g, b, a];
+  }
+
+  function resolveSsaa(outW, outH, msaa) {
+    let ss = msaa === 2 ? 2 : msaa === 4 ? 3 : msaa === 8 ? 4 : 1;
+    while (ss > 1 && (outW * ss > 2048 || outH * ss > 2048 || outW * ss * outH * ss > 4194304)) {
+      ss -= 1;
+    }
+    return ss;
+  }
+
+  function blendPremulPixelFlat(buf, p4, srIn, sgIn, sbIn, sa, mode) {
+    const sr = srIn * sa, sg = sgIn * sa, sb = sbIn * sa;
+    const invSa = 1 - sa;
+    if (mode === 1) {
+      buf[p4] = Math.min(1, buf[p4] + sr);
+      buf[p4 + 1] = Math.min(1, buf[p4 + 1] + sg);
+      buf[p4 + 2] = Math.min(1, buf[p4 + 2] + sb);
+    } else if (mode === 2) {
+      buf[p4] = Math.max(0, Math.min(1, sr * buf[p4] + buf[p4] * invSa));
+      buf[p4 + 1] = Math.max(0, Math.min(1, sg * buf[p4 + 1] + buf[p4 + 1] * invSa));
+      buf[p4 + 2] = Math.max(0, Math.min(1, sb * buf[p4 + 2] + buf[p4 + 2] * invSa));
+      buf[p4 + 3] = Math.max(0, Math.min(1, sa + buf[p4 + 3] * invSa));
+    } else if (mode === 3) {
+      buf[p4] = Math.max(0, Math.min(1, sr + buf[p4] * (1 - sr)));
+      buf[p4 + 1] = Math.max(0, Math.min(1, sg + buf[p4 + 1] * (1 - sg)));
+      buf[p4 + 2] = Math.max(0, Math.min(1, sb + buf[p4 + 2] * (1 - sb)));
+      buf[p4 + 3] = Math.max(0, Math.min(1, sa + buf[p4 + 3] * invSa));
+    } else {
+      buf[p4] = sr + buf[p4] * invSa;
+      buf[p4 + 1] = sg + buf[p4 + 1] * invSa;
+      buf[p4 + 2] = sb + buf[p4 + 2] * invSa;
+      buf[p4 + 3] = sa + buf[p4 + 3] * invSa;
+    }
+  }
+
+  function rasterizeTexturedTriangleFlat(buf, rw, rh, tex, linear, blendMode, p0x, p0y, p1x, p1y, p2x, p2y, u0, v0, u1, v1, u2, v2, c0, c1, c2) {
+    const area = (p1x - p0x) * (p2y - p0y) - (p1y - p0y) * (p2x - p0x);
+    if (Math.abs(area) < 1e-6) return;
+    const invArea = 1 / area;
+    const minX = Math.max(0, Math.floor(Math.min(p0x, p1x, p2x)));
+    const maxX = Math.min(rw - 1, Math.ceil(Math.max(p0x, p1x, p2x)));
+    const minY = Math.max(0, Math.floor(Math.min(p0y, p1y, p2y)));
+    const maxY = Math.min(rh - 1, Math.ceil(Math.max(p0y, p1y, p2y)));
+    if (minX > maxX || minY > maxY) return;
+
+    const uniform =
+      Math.abs(c0[0] - c1[0]) < 1e-4 && Math.abs(c0[1] - c1[1]) < 1e-4 &&
+      Math.abs(c0[2] - c1[2]) < 1e-4 && Math.abs(c0[3] - c1[3]) < 1e-4 &&
+      Math.abs(c0[0] - c2[0]) < 1e-4 && Math.abs(c0[1] - c2[1]) < 1e-4 &&
+      Math.abs(c0[2] - c2[2]) < 1e-4 && Math.abs(c0[3] - c2[3]) < 1e-4;
+    const tw = tex ? tex.width : 0;
+    const th = tex ? tex.height : 0;
+    const trgb = tex ? tex.rgba : null;
+    const inv255 = 1 / 255;
+
+    for (let py = minY; py <= maxY; py++) {
+      const fy = py + 0.5;
+      const rowOff = py * rw;
+      for (let px = minX; px <= maxX; px++) {
+        const fx = px + 0.5;
+        const w0 = ((p1x - fx) * (p2y - fy) - (p1y - fy) * (p2x - fx)) * invArea;
+        const w1 = ((p2x - fx) * (p0y - fy) - (p2y - fy) * (p0x - fx)) * invArea;
+        const w2 = 1 - w0 - w1;
+        if (w0 < -1e-4 || w1 < -1e-4 || w2 < -1e-4) continue;
+
+        let tr = 1, tg = 1, tb = 1, ta = 1;
+        if (trgb) {
+          const u = w0 * u0 + w1 * u1 + w2 * u2;
+          const v = w0 * v0 + w1 * v1 + w2 * v2;
+          if (linear) {
+            const txF = Math.max(0, Math.min(tw - 1, u * tw - 0.5));
+            const tyF = Math.max(0, Math.min(th - 1, v * th - 0.5));
+            const x0 = txF | 0, y0 = tyF | 0;
+            const x1 = Math.min(tw - 1, x0 + 1), y1 = Math.min(th - 1, y0 + 1);
+            const dx = txF - x0, dy = tyF - y0;
+            const ix = 1 - dx, iy = 1 - dy;
+            const w00 = ix * iy, w10 = dx * iy, w01 = ix * dy, w11 = dx * dy;
+            const i00 = (y0 * tw + x0) * 4, i10 = (y0 * tw + x1) * 4;
+            const i01 = (y1 * tw + x0) * 4, i11 = (y1 * tw + x1) * 4;
+            tr = (trgb[i00] * w00 + trgb[i10] * w10 + trgb[i01] * w01 + trgb[i11] * w11) * inv255;
+            tg = (trgb[i00 + 1] * w00 + trgb[i10 + 1] * w10 + trgb[i01 + 1] * w01 + trgb[i11 + 1] * w11) * inv255;
+            tb = (trgb[i00 + 2] * w00 + trgb[i10 + 2] * w10 + trgb[i01 + 2] * w01 + trgb[i11 + 2] * w11) * inv255;
+            ta = (trgb[i00 + 3] * w00 + trgb[i10 + 3] * w10 + trgb[i01 + 3] * w01 + trgb[i11 + 3] * w11) * inv255;
+          } else {
+            const tx = Math.max(0, Math.min(tw - 1, Math.floor(u * tw)));
+            const ty = Math.max(0, Math.min(th - 1, Math.floor(v * th)));
+            const ti = (ty * tw + tx) * 4;
+            tr = trgb[ti] * inv255; tg = trgb[ti + 1] * inv255; tb = trgb[ti + 2] * inv255; ta = trgb[ti + 3] * inv255;
+          }
+        }
+        const cr = uniform ? c0[0] : (w0 * c0[0] + w1 * c1[0] + w2 * c2[0]);
+        const cg = uniform ? c0[1] : (w0 * c0[1] + w1 * c1[1] + w2 * c2[1]);
+        const cb = uniform ? c0[2] : (w0 * c0[2] + w1 * c1[2] + w2 * c2[2]);
+        const ca = uniform ? c0[3] : (w0 * c0[3] + w1 * c1[3] + w2 * c2[3]);
+        const sa = ta * ca;
+        if (sa <= 1e-4) continue;
+        blendPremulPixelFlat(buf, (rowOff + px) * 4, tr * cr, tg * cg, tb * cb, sa, blendMode);
+      }
+    }
+  }
+
+  function unpackVertexColorArr(c) {
+    const inv = 1 / 255;
+    return [(c & 0xff) * inv, ((c >>> 8) & 0xff) * inv, ((c >>> 16) & 0xff) * inv, ((c >>> 24) & 0xff) * inv];
+  }
+
+  function fillSolidTriFlat(buf, rw, rh, p0x, p0y, p1x, p1y, p2x, p2y, col) {
+    rasterizeTexturedTriangleFlat(buf, rw, rh, null, false, 0, p0x, p0y, p1x, p1y, p2x, p2y, 0, 0, 0, 0, 0, 0, col, col, col);
+  }
+
+  function drawThickLineFlat(buf, rw, rh, x0, y0, x1, y1, halfW, col) {
+    const dx = x1 - x0, dy = y1 - y0;
+    const len = Math.hypot(dx, dy);
+    if (len < 1e-4) return;
+    const nx = (-dy / len) * halfW, ny = (dx / len) * halfW;
+    fillSolidTriFlat(buf, rw, rh, x0 + nx, y0 + ny, x1 + nx, y1 + ny, x1 - nx, y1 - ny, col);
+    fillSolidTriFlat(buf, rw, rh, x0 + nx, y0 + ny, x1 - nx, y1 - ny, x0 - nx, y0 - ny, col);
+  }
+
+  function drawDiscFlat(buf, rw, rh, cx, cy, radius, col) {
+    const r2 = radius * radius;
+    const minX = Math.max(0, Math.floor(cx - radius - 1));
+    const maxX = Math.min(rw - 1, Math.ceil(cx + radius + 1));
+    const minY = Math.max(0, Math.floor(cy - radius - 1));
+    const maxY = Math.min(rh - 1, Math.ceil(cy + radius + 1));
+    for (let py = minY; py <= maxY; py++) {
+      const dy = py + 0.5 - cy;
+      const row = py * rw;
+      for (let px = minX; px <= maxX; px++) {
+        const dx = px + 0.5 - cx;
+        if (dx * dx + dy * dy <= r2) {
+          blendPremulPixelFlat(buf, (row + px) * 4, col[0], col[1], col[2], col[3], 0);
+        }
+      }
+    }
+  }
+
+  function drawOthersOverlayFlat(buf, rw, rh, vp, ss) {
+    const sx = rw / vp.width, sy = rh / vp.height;
+    const ox = (0 - vp.minX) * sx;
+    const oy = (vp.minY + vp.height) * sy;
+    const axisCol = [0.08, 0.09, 0.10, 0.55];
+    if (ox >= 0 && ox <= rw) drawThickLineFlat(buf, rw, rh, ox, 0, ox, rh, 0.55 * ss, axisCol);
+    if (oy >= 0 && oy <= rh) drawThickLineFlat(buf, rw, rh, 0, oy, rw, oy, 0.55 * ss, axisCol);
+  }
+
+  function drawBonesOverlayFlat(buf, rw, rh, bones, vp, ss) {
+    const sx = rw / vp.width, sy = rh / vp.height;
+    const topY = vp.minY + vp.height;
+    const outline = [0.06, 0.07, 0.09, 0.90];
+    const jointBg = [0.08, 0.09, 0.11, 0.92];
+    for (const b of bones || []) {
+      const x0 = (b.world_x - vp.minX) * sx, y0 = (topY - b.world_y) * sy;
+      const x1 = (b.world_x + b.a * b.length - vp.minX) * sx;
+      const y1 = (topY - (b.world_y + b.c * b.length)) * sy;
+      const col = parseBoneHexRgbaArr(b.color);
+      const dx = x1 - x0, dy = y1 - y0;
+      const dist = Math.hypot(dx, dy);
+      const jointR = 3.2 * ss;
+      if (b.length > 0.5 && dist > 2 * ss) {
+        const ux = dx / dist, uy = dy / dist;
+        const px = -uy, py = ux;
+        const halfW = Math.max(1.8 * ss, Math.min(4.5 * ss, dist * 0.2));
+        const baseD = Math.min(jointR * 0.85, dist * 0.25);
+        const shD = Math.min(baseD + halfW * 1.1, baseD + (dist - baseD) * 0.35);
+        const bx = x0 + ux * baseD, by = y0 + uy * baseD;
+        const lx = x0 + ux * shD + px * halfW, ly = y0 + uy * shD + py * halfW;
+        const rx = x0 + ux * shD - px * halfW, ry = y0 + uy * shD - py * halfW;
+        drawThickLineFlat(buf, rw, rh, bx, by, lx, ly, 0.9 * ss, outline);
+        drawThickLineFlat(buf, rw, rh, lx, ly, x1, y1, 0.9 * ss, outline);
+        drawThickLineFlat(buf, rw, rh, x1, y1, rx, ry, 0.9 * ss, outline);
+        drawThickLineFlat(buf, rw, rh, rx, ry, bx, by, 0.9 * ss, outline);
+        if (!b.ik) {
+          fillSolidTriFlat(buf, rw, rh, bx, by, lx, ly, x1, y1, col);
+          fillSolidTriFlat(buf, rw, rh, bx, by, x1, y1, rx, ry, col);
+        } else {
+          drawThickLineFlat(buf, rw, rh, bx, by, lx, ly, 0.7 * ss, col);
+          drawThickLineFlat(buf, rw, rh, lx, ly, x1, y1, 0.7 * ss, col);
+          drawThickLineFlat(buf, rw, rh, x1, y1, rx, ry, 0.7 * ss, col);
+          drawThickLineFlat(buf, rw, rh, rx, ry, bx, by, 0.7 * ss, col);
+        }
+      } else {
+        const cross = 5.5 * ss;
+        drawThickLineFlat(buf, rw, rh, x0 - cross, y0, x0 + cross, y0, 0.8 * ss, col);
+        drawThickLineFlat(buf, rw, rh, x0, y0 - cross, x0, y0 + cross, 0.8 * ss, col);
+      }
+      drawDiscFlat(buf, rw, rh, x0, y0, jointR, jointBg);
+      drawDiscFlat(buf, rw, rh, x0, y0, jointR * 0.65, col);
+    }
+  }
+
+  function rasterizeBatchIntoFlat(buf, rw, rh, batch, textures, vp, linear, forceNormal) {
+    const verts = batch.vertices || [];
+    const inds = batch.indices || [];
+    if (!verts.length || inds.length < 3) return;
+    const sx = rw / vp.width, sy = rh / vp.height;
+    const topY = vp.minY + vp.height;
+    const tex = batch.page_index >= 0 ? textures[batch.page_index] || null : null;
+    const mode = forceNormal ? 0 : Math.max(0, Math.min(3, batch.blend_mode || 0));
+    for (let i = 0; i + 2 < inds.length; i += 3) {
+      const v0 = verts[inds[i]], v1 = verts[inds[i + 1]], v2 = verts[inds[i + 2]];
+      if (!v0 || !v1 || !v2) continue;
+      rasterizeTexturedTriangleFlat(
+        buf, rw, rh, tex, linear, mode,
+        (v0.x - vp.minX) * sx, (topY - v0.y) * sy,
+        (v1.x - vp.minX) * sx, (topY - v1.y) * sy,
+        (v2.x - vp.minX) * sx, (topY - v2.y) * sy,
+        v0.u, v0.v, v1.u, v1.v, v2.u, v2.v,
+        unpackVertexColorArr(v0.color), unpackVertexColorArr(v1.color), unpackVertexColorArr(v2.color),
+      );
+    }
+  }
+
+  function downsamplePremulFlat(buf, outW, outH, ss, transparentBg, bgRgb, zeroEmptyRgb) {
+    const rw = outW * ss;
+    const invSamples = 1 / (ss * ss);
+    const bgR = bgRgb[0] / 255, bgG = bgRgb[1] / 255, bgB = bgRgb[2] / 255;
+    const out = new Uint8Array(outW * outH * 4);
+    for (let y = 0; y < outH; y++) {
+      for (let x = 0; x < outW; x++) {
+        let pr = 0, pg = 0, pb = 0, pa = 0;
+        if (ss === 1) {
+          const idx = (y * rw + x) * 4;
+          pr = buf[idx]; pg = buf[idx + 1]; pb = buf[idx + 2]; pa = buf[idx + 3];
+        } else {
+          const by = y * ss, bx = x * ss;
+          for (let sy = 0; sy < ss; sy++) {
+            const row = (by + sy) * rw + bx;
+            for (let sx = 0; sx < ss; sx++) {
+              const idx = (row + sx) * 4;
+              pr += buf[idx]; pg += buf[idx + 1]; pb += buf[idx + 2]; pa += buf[idx + 3];
+            }
+          }
+          pr *= invSamples; pg *= invSamples; pb *= invSamples; pa *= invSamples;
+        }
+        const dst = (y * outW + x) * 4;
+        if (transparentBg) {
+          const a = Math.max(0, Math.min(1, pa));
+          if (a > 1e-5) {
+            const invA = 1 / a;
+            out[dst] = Math.round(Math.max(0, Math.min(1, pr * invA)) * 255);
+            out[dst + 1] = Math.round(Math.max(0, Math.min(1, pg * invA)) * 255);
+            out[dst + 2] = Math.round(Math.max(0, Math.min(1, pb * invA)) * 255);
+            out[dst + 3] = Math.round(a * 255);
+          } else if (zeroEmptyRgb) {
+            out[dst] = 0; out[dst + 1] = 0; out[dst + 2] = 0; out[dst + 3] = 0;
+          } else {
+            out[dst] = bgRgb[0]; out[dst + 1] = bgRgb[1]; out[dst + 2] = bgRgb[2]; out[dst + 3] = 0;
+          }
+        } else {
+          const invA = Math.max(0, Math.min(1, 1 - pa));
+          out[dst] = Math.round(Math.max(0, Math.min(1, pr + bgR * invA)) * 255);
+          out[dst + 1] = Math.round(Math.max(0, Math.min(1, pg + bgG * invA)) * 255);
+          out[dst + 2] = Math.round(Math.max(0, Math.min(1, pb + bgB * invA)) * 255);
+          out[dst + 3] = 255;
+        }
+      }
+    }
+    return out;
+  }
+
+  function renderStepRgbaModeJs(step, textures, vp, outW, outH, opts, bgRgb, transparentBg, zeroEmptyRgb) {
+    const ss = resolveSsaa(outW, outH, Number(opts.multisampleAa || 1));
+    const rw = outW * ss, rh = outH * ss;
+    const buf = new Float32Array(rw * rh * 4);
+    if (opts.renderOthers) drawOthersOverlayFlat(buf, rw, rh, vp, ss);
+    if (opts.renderImages !== false) {
+      const linear = opts.linearFiltering !== false;
+      for (const batch of step.batches || []) {
+        rasterizeBatchIntoFlat(buf, rw, rh, batch, textures, vp, linear, false);
+      }
+    }
+    if (opts.renderBones && step.bones?.length) drawBonesOverlayFlat(buf, rw, rh, step.bones, vp, ss);
+    return downsamplePremulFlat(buf, outW, outH, ss, transparentBg, bgRgb, zeroEmptyRgb);
+  }
+
+  function makeTrimmedPsdLayerJs(name, blendMode, frameRgba, fw, fh) {
+    let minX = fw, minY = fh, maxX = 0, maxY = 0, any = false;
+    for (let y = 0; y < fh; y++) {
+      const row = y * fw;
+      for (let x = 0; x < fw; x++) {
+        if (frameRgba[(row + x) * 4 + 3] > 0) {
+          any = true;
+          if (x < minX) minX = x;
+          if (x > maxX) maxX = x;
+          if (y < minY) minY = y;
+          if (y > maxY) maxY = y;
+        }
+      }
+    }
+    if (!any) return null;
+    const lw = maxX - minX + 1, lh = maxY - minY + 1;
+    const rgba = new Uint8Array(lw * lh * 4);
+    for (let y = minY; y <= maxY; y++) {
+      const srcOff = (y * fw + minX) * 4;
+      rgba.set(frameRgba.subarray(srcOff, srcOff + lw * 4), (y - minY) * lw * 4);
+    }
+    return { name, blendMode, left: minX, top: minY, width: lw, height: lh, rgba };
+  }
+
+  function renderPsdLayersForStepJs(step, textures, vp, outW, outH, opts, bgRgb, compositeRgba) {
+    if (opts.psdLayered === false) {
+      return [{ name: "Composite", blendMode: 0, left: 0, top: 0, width: outW, height: outH, rgba: compositeRgba }];
+    }
+    const ss = resolveSsaa(outW, outH, Number(opts.multisampleAa || 1));
+    const rw = outW * ss, rh = outH * ss;
+    const buf = new Float32Array(rw * rh * 4);
+    const layers = [];
+    if (!opts.transparentBg) {
+      const bg = new Uint8Array(outW * outH * 4);
+      for (let i = 0; i < bg.length; i += 4) { bg[i] = bgRgb[0]; bg[i + 1] = bgRgb[1]; bg[i + 2] = bgRgb[2]; bg[i + 3] = 255; }
+      layers.push({ name: "Background", blendMode: 0, left: 0, top: 0, width: outW, height: outH, rgba: bg });
+    }
+    if (opts.renderOthers) {
+      buf.fill(0);
+      drawOthersOverlayFlat(buf, rw, rh, vp, ss);
+      const rgba = downsamplePremulFlat(buf, outW, outH, ss, true, bgRgb, true);
+      const layer = makeTrimmedPsdLayerJs("Others", 0, rgba, outW, outH);
+      if (layer) layers.push(layer);
+    }
+    if (opts.renderImages !== false) {
+      const linear = opts.linearFiltering !== false;
+      (step.batches || []).forEach((batch, idx) => {
+        if (!batch.vertices?.length || (batch.indices?.length || 0) < 3) return;
+        buf.fill(0);
+        rasterizeBatchIntoFlat(buf, rw, rh, batch, textures, vp, linear, true);
+        const rgba = downsamplePremulFlat(buf, outW, outH, ss, true, bgRgb, true);
+        const name = batch.slot_name || batch.attachment_name || `Slot ${idx + 1}`;
+        const layer = makeTrimmedPsdLayerJs(name, Math.max(0, Math.min(3, batch.blend_mode || 0)), rgba, outW, outH);
+        if (layer) layers.push(layer);
+      });
+    }
+    if (opts.renderBones && step.bones?.length) {
+      buf.fill(0);
+      drawBonesOverlayFlat(buf, rw, rh, step.bones, vp, ss);
+      const rgba = downsamplePremulFlat(buf, outW, outH, ss, true, bgRgb, true);
+      const layer = makeTrimmedPsdLayerJs("Bones", 0, rgba, outW, outH);
+      if (layer) layers.push(layer);
+    }
+    if (!layers.length) {
+      layers.push({ name: "Layer 1", blendMode: 0, left: 0, top: 0, width: outW, height: outH, rgba: compositeRgba });
+    }
+    return layers;
+  }
+
+  // ── Pure-JS GIF89a, APNG, PSD, AVI, MOV & MP4 Encoders ──────────────────────
+
+  const BAYER_4X4_JS = [
+    [-0.46875, 0.03125, -0.34375, 0.15625],
+    [0.28125, -0.21875, 0.40625, -0.09375],
+    [-0.28125, 0.21875, -0.40625, 0.09375],
+    [0.46875, -0.03125, 0.34375, -0.15625],
+  ];
+
+  function colorDistSqJs(r1, g1, b1, r2, g2, b2) {
+    const rm = (r1 + r2) >> 1;
+    const dr = r1 - r2, dg = g1 - g2, db = b1 - b2;
+    return (((512 + rm) * dr * dr) >> 8) + 4 * dg * dg + (((767 - rm) * db * db) >> 8);
+  }
+
+  function buildGifPaletteJs(framesRgba, maxColors, transparentBg, alphaThreshold, quality) {
+    const clampedMax = Math.max(2, Math.min(256, maxColors | 0));
+    const targetOpaque = transparentBg ? clampedMax - 1 : clampedMax;
+    const shift = quality >= 5 ? 2 : 3;
+    const stridePx = quality <= 1 ? 8 : quality === 2 ? 4 : quality <= 4 ? 2 : 1;
+    const aMin = Math.max(1, alphaThreshold | 0);
+
+    const hist = new Map();
+    for (const rgba of framesRgba) {
+      const len = rgba.length;
+      for (let i = 0; i + 3 < len; i += 4 * stridePx) {
+        if (!transparentBg || rgba[i + 3] >= aMin) {
+          const r = rgba[i], g = rgba[i + 1], b = rgba[i + 2];
+          const key = ((r >> shift) << 16) | ((g >> shift) << 8) | (b >> shift);
+          let entry = hist.get(key);
+          if (!entry) { entry = [0, 0, 0, 0]; hist.set(key, entry); }
+          entry[0] += r; entry[1] += g; entry[2] += b; entry[3] += 1;
+        }
+      }
+    }
+
+    const samples = [];
+    for (const e of hist.values()) {
+      if (e[3] > 0) {
+        samples.push([Math.round(e[0] / e[3]), Math.round(e[1] / e[3]), Math.round(e[2] / e[3]), e[3]]);
+      }
+    }
+    if (!samples.length) {
+      return transparentBg ? { palette: [[0, 0, 0], [0, 0, 0]], transIdx: 1 } : { palette: [[0, 0, 0], [255, 255, 255]], transIdx: null };
+    }
+
+    let palette;
+    if (samples.length <= targetOpaque) {
+      palette = samples.map(s => [s[0], s[1], s[2]]);
+    } else {
+      const boxes = [samples];
+      while (boxes.length < targetOpaque) {
+        let bestIdx = -1, bestScore = 0, bestCh = 0;
+        for (let bi = 0; bi < boxes.length; bi++) {
+          const bx = boxes[bi];
+          if (bx.length <= 1) continue;
+          let r0 = 255, g0 = 255, b0 = 255, r1 = 0, g1 = 0, b1 = 0, tw = 0;
+          for (let k = 0; k < bx.length; k++) {
+            const s = bx[k];
+            if (s[0] < r0) r0 = s[0]; if (s[0] > r1) r1 = s[0];
+            if (s[1] < g0) g0 = s[1]; if (s[1] > g1) g1 = s[1];
+            if (s[2] < b0) b0 = s[2]; if (s[2] > b1) b1 = s[2];
+            tw += s[3];
+          }
+          const rr = (r1 - r0) * 1.414, rg = (g1 - g0) * 2.0, rb = (b1 - b0);
+          let ch = 2, span = rb;
+          if (rg >= rr && rg >= rb) { ch = 1; span = rg; }
+          else if (rr >= rb) { ch = 0; span = rr; }
+          if (span <= 0) continue;
+          const score = span * Math.pow(tw, 0.45);
+          if (score > bestScore) { bestScore = score; bestIdx = bi; bestCh = ch; }
+        }
+        if (bestIdx < 0) break;
+        const bx = boxes.splice(bestIdx, 1)[0];
+        bx.sort((a, b) => a[bestCh] - b[bestCh]);
+        let tw = 0;
+        for (let k = 0; k < bx.length; k++) tw += bx[k][3];
+        const half = tw / 2;
+        let acc = 0, splitAt = 1;
+        for (let k = 0; k < bx.length; k++) {
+          acc += bx[k][3];
+          if (acc >= half) { splitAt = Math.max(1, Math.min(bx.length - 1, k + 1)); break; }
+        }
+        boxes.push(bx.slice(0, splitAt), bx.slice(splitAt));
+      }
+      palette = boxes.map(bx => {
+        let sr = 0, sg = 0, sb = 0, sw = 0;
+        for (const s of bx) { sr += s[0] * s[3]; sg += s[1] * s[3]; sb += s[2] * s[3]; sw += s[3]; }
+        return sw > 0 ? [Math.round(sr / sw), Math.round(sg / sw), Math.round(sb / sw)] : [0, 0, 0];
+      });
+
+      const refineIters = quality <= 3 ? 0 : quality <= 6 ? 1 : quality <= 8 ? 2 : 3;
+      if (refineIters > 0 && samples.length <= 16384) {
+        const kLen = palette.length;
+        const sums = Array.from({ length: kLen }, () => [0, 0, 0, 0]);
+        for (let it = 0; it < refineIters; it++) {
+          for (const s of sums) { s[0] = 0; s[1] = 0; s[2] = 0; s[3] = 0; }
+          for (let si = 0; si < samples.length; si++) {
+            const s = samples[si];
+            let best = 0, bestD = 0x7fffffff;
+            for (let pi = 0; pi < kLen; pi++) {
+              const p = palette[pi];
+              const d = colorDistSqJs(s[0], s[1], s[2], p[0], p[1], p[2]);
+              if (d < bestD) { bestD = d; best = pi; if (d === 0) break; }
+            }
+            const dst = sums[best];
+            dst[0] += s[0] * s[3]; dst[1] += s[1] * s[3]; dst[2] += s[2] * s[3]; dst[3] += s[3];
+          }
+          for (let pi = 0; pi < kLen; pi++) {
+            const s = sums[pi];
+            if (s[3] > 0) palette[pi] = [Math.round(s[0] / s[3]), Math.round(s[1] / s[3]), Math.round(s[2] / s[3])];
+          }
+        }
+      }
+    }
+
+    let transIdx = null;
+    if (transparentBg) {
+      transIdx = Math.min(255, palette.length);
+      if (palette.length < 256) palette.push([0, 0, 0]);
+      else palette[255] = [0, 0, 0];
+    } else if (palette.length < 2) {
+      palette.push([0, 0, 0]);
+    }
+    return { palette, transIdx };
+  }
+
+  class PaletteLookupJs {
+    constructor(palette, transIdx) {
+      this.palette = palette;
+      this.opaqueLen = Math.max(1, Math.min(palette.length, transIdx !== null ? transIdx : palette.length));
+      this.lut = new Uint8Array(32 * 32 * 32);
+      this.lut.fill(255);
+    }
+    nearest(r, g, b) {
+      const key = ((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3);
+      const cached = this.lut[key];
+      if (cached !== 255) return cached;
+      let best = 0, bestD = 0x7fffffff;
+      for (let i = 0; i < this.opaqueLen; i++) {
+        const p = this.palette[i];
+        const d = colorDistSqJs(r, g, b, p[0], p[1], p[2]);
+        if (d < bestD) { bestD = d; best = i; if (d === 0) break; }
+      }
+      if (best !== 255) this.lut[key] = best;
+      return best;
+    }
+  }
+
+  function mapFrameToIndicesJs(rgba, width, height, lookup, transIdx, opts) {
+    const indices = new Uint8Array(width * height);
+    const ditherStr = Math.max(0, Math.min(100, Number(opts.colorDither ?? 50))) * 0.01;
+    const alphaThresh = Math.max(0, Math.min(255, Number(opts.alphaThreshold ?? 8)));
+    const alphaDitherAmp = Math.max(0, Math.min(100, Number(opts.alphaDither ?? 40))) * 0.01 * 255;
+
+    if (ditherStr <= 0.001) {
+      for (let y = 0; y < height; y++) {
+        for (let x = 0; x < width; x++) {
+          const p = y * width + x, off = p * 4;
+          if (transIdx !== null) {
+            const a = rgba[off + 3];
+            const effA = (alphaDitherAmp > 0.5 && a > 0 && a < 255) ? (a + BAYER_4X4_JS[y & 3][x & 3] * alphaDitherAmp) : a;
+            if (effA < alphaThresh) { indices[p] = transIdx; continue; }
+          }
+          indices[p] = lookup.nearest(rgba[off], rgba[off + 1], rgba[off + 2]);
+        }
+      }
+      return indices;
+    }
+
+    let errCur = new Float32Array((width + 2) * 3);
+    let errNxt = new Float32Array((width + 2) * 3);
+    for (let y = 0; y < height; y++) {
+      errNxt.fill(0);
+      for (let x = 0; x < width; x++) {
+        const p = y * width + x, off = p * 4;
+        if (transIdx !== null) {
+          const a = rgba[off + 3];
+          const effA = (alphaDitherAmp > 0.5 && a > 0 && a < 255) ? (a + BAYER_4X4_JS[y & 3][x & 3] * alphaDitherAmp) : a;
+          if (effA < alphaThresh) { indices[p] = transIdx; continue; }
+        }
+        const eOff = (x + 1) * 3;
+        const r = Math.max(0, Math.min(255, rgba[off] + errCur[eOff]));
+        const g = Math.max(0, Math.min(255, rgba[off + 1] + errCur[eOff + 1]));
+        const b = Math.max(0, Math.min(255, rgba[off + 2] + errCur[eOff + 2]));
+        const idx = lookup.nearest(Math.round(r), Math.round(g), Math.round(b));
+        indices[p] = idx;
+        const chosen = lookup.palette[idx];
+        const dr = (r - chosen[0]) * ditherStr;
+        const dg = (g - chosen[1]) * ditherStr;
+        const db = (b - chosen[2]) * ditherStr;
+        const w7 = 7 / 16, w3 = 3 / 16, w5 = 5 / 16, w1 = 1 / 16;
+        const rOff = (x + 2) * 3;
+        errCur[rOff] += dr * w7; errCur[rOff + 1] += dg * w7; errCur[rOff + 2] += db * w7;
+        const dlOff = x * 3;
+        errNxt[dlOff] += dr * w3; errNxt[dlOff + 1] += dg * w3; errNxt[dlOff + 2] += db * w3;
+        errNxt[eOff] += dr * w5; errNxt[eOff + 1] += dg * w5; errNxt[eOff + 2] += db * w5;
+        errNxt[rOff] += dr * w1; errNxt[rOff + 1] += dg * w1; errNxt[rOff + 2] += db * w1;
+      }
+      const swap = errCur; errCur = errNxt; errNxt = swap;
+    }
+    return indices;
+  }
+
+  function encodeLzwFrameJs(out, indices, minCodeSize, table) {
+    const minCs = Math.max(2, Math.min(8, minCodeSize | 0));
+    out.push(minCs);
+    const clearCode = 1 << minCs;
+    const eoiCode = clearCode + 1;
+    const sub = new Uint8Array(255);
+    let subLen = 0, bitBuf = 0, bitCnt = 0;
+    const flushSub = () => {
+      if (subLen > 0) {
+        out.push(subLen);
+        for (let i = 0; i < subLen; i++) out.push(sub[i]);
+        subLen = 0;
+      }
+    };
+    const writeCode = (code, bits) => {
+      bitBuf |= code << bitCnt;
+      bitCnt += bits;
+      while (bitCnt >= 8) {
+        sub[subLen++] = bitBuf & 0xff;
+        if (subLen === 255) flushSub();
+        bitBuf >>>= 8;
+        bitCnt -= 8;
+      }
+    };
+    const clearTable = () => {
+      table.gen = (table.gen + 1) >>> 0;
+      if (table.gen === 0) { table.gens.fill(0); table.gen = 1; }
+    };
+    clearTable();
+    let codeSize = minCs + 1;
+    let nextCode = eoiCode + 1;
+    writeCode(clearCode, codeSize);
+    if (!indices.length) {
+      writeCode(eoiCode, codeSize);
+      if (bitCnt > 0) sub[subLen++] = bitBuf & 0xff;
+      flushSub(); out.push(0);
+      return;
+    }
+    const maskVal = (1 << minCs) - 1;
+    let prefix = indices[0] & maskVal;
+    const keys = table.keys, codes = table.codes, gens = table.gens;
+    for (let i = 1; i < indices.length; i++) {
+      const k = indices[i] & maskVal;
+      const key = (prefix << 8) | k;
+      let slot = (Math.imul(key, 2654435761) >>> 19) & 8191;
+      let found = -1;
+      while (true) {
+        if (gens[slot] !== table.gen) {
+          if (nextCode < 4096) { gens[slot] = table.gen; keys[slot] = key; codes[slot] = nextCode; }
+          break;
+        }
+        if (keys[slot] === key) { found = codes[slot]; break; }
+        slot = (slot + 1) & 8191;
+      }
+      if (found >= 0) {
+        prefix = found;
+      } else {
+        writeCode(prefix, codeSize);
+        if (nextCode < 4096) {
+          const inserted = nextCode++;
+          if (inserted === (1 << codeSize) && codeSize < 12) codeSize++;
+        } else {
+          writeCode(clearCode, codeSize);
+          clearTable();
+          codeSize = minCs + 1;
+          nextCode = eoiCode + 1;
+        }
+        prefix = k;
+      }
+    }
+    writeCode(prefix, codeSize);
+    writeCode(eoiCode, codeSize);
+    if (bitCnt > 0) sub[subLen++] = bitBuf & 0xff;
+    flushSub();
+    out.push(0);
+  }
+
+  function encodeGif89aJs(width, height, palette, transIdx, forever, frames) {
+    const colorCount = Math.max(2, Math.min(256, palette.length));
+    let gctBits = 1;
+    while ((1 << gctBits) < colorCount && gctBits < 8) gctBits++;
+    const gctEntries = 1 << gctBits;
+    const minCodeSize = Math.max(2, gctBits);
+
+    const out = [0x47, 0x49, 0x46, 0x38, 0x39, 0x61]; // GIF89a
+    out.push(width & 0xff, (width >>> 8) & 0xff, height & 0xff, (height >>> 8) & 0xff);
+    out.push(0x80 | (0x07 << 4) | ((gctBits - 1) & 0x07), transIdx ?? 0, 0);
+    for (let i = 0; i < gctEntries; i++) {
+      const c = palette[i] || [0, 0, 0];
+      out.push(c[0], c[1], c[2]);
+    }
+    if (forever && frames.length > 1) {
+      out.push(0x21, 0xff, 0x0b, 0x4e, 0x45, 0x54, 0x53, 0x43, 0x41, 0x50, 0x45, 0x32, 0x2e, 0x30, 0x03, 0x01, 0x00, 0x00, 0x00);
+    }
+    const table = { keys: new Uint32Array(8192), codes: new Uint16Array(8192), gens: new Uint32Array(8192), gen: 1 };
+    const disposalBits = transIdx !== null ? (2 << 2) : (1 << 2);
+    for (const [indices, delayCs] of frames) {
+      out.push(0x21, 0xf9, 0x04, disposalBits | (transIdx !== null ? 1 : 0), delayCs & 0xff, (delayCs >>> 8) & 0xff, transIdx ?? 0, 0);
+      out.push(0x2c, 0, 0, 0, 0, width & 0xff, (width >>> 8) & 0xff, height & 0xff, (height >>> 8) & 0xff, 0);
+      encodeLzwFrameJs(out, indices, minCodeSize, table);
+    }
+    out.push(0x3b);
+    return new Uint8Array(out);
+  }
+
+  function extractPngIhdrIdat(pngBytes) {
+    const dv = new DataView(pngBytes.buffer, pngBytes.byteOffset, pngBytes.byteLength);
+    let pos = 8, ihdr = null;
+    const idats = [];
+    while (pos + 12 <= pngBytes.length) {
+      const len = dv.getUint32(pos, false);
+      const type = String.fromCharCode(pngBytes[pos + 4], pngBytes[pos + 5], pngBytes[pos + 6], pngBytes[pos + 7]);
+      const data = pngBytes.subarray(pos + 8, pos + 8 + len);
+      if (type === "IHDR") ihdr = data;
+      else if (type === "IDAT") idats.push(data);
+      else if (type === "IEND") break;
+      pos += 12 + len;
+    }
+    if (!ihdr) throw new Error("Missing IHDR while building APNG.");
+    return { ihdr, idat: concatU8(idats) };
+  }
+
+  async function encodeApngBytes(frames, width, height, transparent, forever) {
+    if (!frames.length) throw new Error("APNG export requires at least one frame.");
+    if (frames.length === 1) return encodePngBytes(frames[0].rgba, width, height, transparent);
+    const firstPng = await encodePngBytes(frames[0].rgba, width, height, transparent);
+    const { ihdr, idat: firstIdat } = extractPngIhdrIdat(firstPng);
+    const parts = [new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]), makePngChunk("IHDR", ihdr)];
+    const actl = new Uint8Array(8);
+    const adv = new DataView(actl.buffer);
+    adv.setUint32(0, frames.length, false);
+    adv.setUint32(4, forever ? 0 : 1, false);
+    parts.push(makePngChunk("acTL", actl));
+    let seq = 0;
+    const makeFctl = (dNum, dDen) => {
+      const f = new Uint8Array(26);
+      const fdv = new DataView(f.buffer);
+      fdv.setUint32(0, seq++, false);
+      fdv.setUint32(4, width, false);
+      fdv.setUint32(8, height, false);
+      fdv.setUint16(20, dNum, false);
+      fdv.setUint16(22, dDen, false);
+      f[24] = 1; f[25] = 0;
+      return makePngChunk("fcTL", f);
+    };
+    parts.push(makeFctl(frames[0].delayNum, frames[0].delayDen));
+    parts.push(makePngChunk("IDAT", firstIdat));
+    for (let i = 1; i < frames.length; i++) {
+      const png = await encodePngBytes(frames[i].rgba, width, height, transparent);
+      const { idat } = extractPngIhdrIdat(png);
+      parts.push(makeFctl(frames[i].delayNum, frames[i].delayDen));
+      const fdat = new Uint8Array(4 + idat.length);
+      new DataView(fdat.buffer).setUint32(0, seq++, false);
+      fdat.set(idat, 4);
+      parts.push(makePngChunk("fdAT", fdat));
+    }
+    parts.push(makePngChunk("IEND", new Uint8Array(0)));
+    return concatU8(parts);
+  }
+
+  function packbitsEncodeRowJs(src, start, len, dst) {
+    let i = 0;
+    while (i < len) {
+      let run = 1;
+      while (i + run < len && run < 128 && src[start + i + run] === src[start + i]) run++;
+      if (run >= 3) {
+        dst.push((257 - run) & 0xff, src[start + i]);
+        i += run;
+        continue;
+      }
+      const litStart = i;
+      let lit = 0;
+      while (i < len && lit < 128) {
+        let nr = 1;
+        while (i + nr < len && nr < 3 && src[start + i + nr] === src[start + i]) nr++;
+        if (nr >= 3 && lit > 0) break;
+        i++; lit++;
+      }
+      dst.push(lit - 1);
+      for (let k = 0; k < lit; k++) dst.push(src[start + litStart + k]);
+    }
+  }
+
+  function encodePsdChannelRleJs(plane, w, h) {
+    if (!w || !h) return new Uint8Array([0, 0]);
+    const rows = [];
+    const counts = new Uint16Array(h);
+    for (let y = 0; y < h; y++) {
+      const before = rows.length;
+      packbitsEncodeRowJs(plane, y * w, w, rows);
+      const rl = rows.length - before;
+      if (rl > 65535) {
+        const raw = new Uint8Array(2 + plane.length);
+        raw.set(plane, 2);
+        return raw;
+      }
+      counts[y] = rl;
+    }
+    const out = new Uint8Array(2 + h * 2 + rows.length);
+    const dv = new DataView(out.buffer);
+    dv.setUint16(0, 1, false);
+    for (let y = 0; y < h; y++) dv.setUint16(2 + y * 2, counts[y], false);
+    for (let i = 0; i < rows.length; i++) out[2 + h * 2 + i] = rows[i];
+    return out;
+  }
+
+  function encodePsdBytes(width, height, layers, compositeRgba) {
+    const blendKeys = ["norm", "lddg", "mul ", "scrn"];
+    const wAscii = (bw, s) => { for (let i = 0; i < s.length; i++) bw.u8(s.charCodeAt(i)); };
+
+    const hdr = new BinWriter();
+    wAscii(hdr, "8BPS");
+    hdr.u16(1);
+    for (let i = 0; i < 6; i++) hdr.u8(0);
+    hdr.u16(4); // RGBA
+    hdr.i32(height); hdr.i32(width);
+    hdr.u16(8); hdr.u16(3); // 8-bit RGB
+    hdr.i32(0); // Color Mode Data
+    hdr.i32(0); // Image Resources
+
+    const li = new BinWriter();
+    const lc = Math.min(32767, layers.length);
+    li.i16(-lc);
+    const encChannels = [];
+    for (let i = 0; i < lc; i++) {
+      const l = layers[i];
+      const lw = l.width, lh = l.height, px = lw * lh;
+      const rp = new Uint8Array(px), gp = new Uint8Array(px), bp = new Uint8Array(px), ap = new Uint8Array(px);
+      for (let p = 0; p < px; p++) {
+        rp[p] = l.rgba[p * 4]; gp[p] = l.rgba[p * 4 + 1]; bp[p] = l.rgba[p * 4 + 2]; ap[p] = l.rgba[p * 4 + 3];
+      }
+      const ec = {
+        alpha: encodePsdChannelRleJs(ap, lw, lh),
+        r: encodePsdChannelRleJs(rp, lw, lh),
+        g: encodePsdChannelRleJs(gp, lw, lh),
+        b: encodePsdChannelRleJs(bp, lw, lh),
+      };
+      li.i32(l.top); li.i32(l.left); li.i32(l.top + lh); li.i32(l.left + lw);
+      li.u16(4);
+      for (const [cid, data] of [[-1, ec.alpha], [0, ec.r], [1, ec.g], [2, ec.b]]) {
+        li.i16(cid); li.i32(data.length);
+      }
+      wAscii(li, "8BIM");
+      wAscii(li, blendKeys[l.blendMode] || "norm");
+      li.u8(255); li.u8(0); li.u8(0x08); li.u8(0);
+
+      const extra = new BinWriter();
+      extra.i32(0); extra.i32(0);
+      const nameStr = String(l.name || "Layer");
+      const ascii = [];
+      for (let k = 0; k < Math.min(255, nameStr.length); k++) {
+        const ch = nameStr.charCodeAt(k);
+        ascii.push(ch >= 32 && ch < 127 ? ch : 95);
+      }
+      extra.u8(ascii.length);
+      for (const b of ascii) extra.u8(b);
+      while ((extra.pos - 8) % 4 !== 0) extra.u8(0);
+
+      // Unicode layer name ('luni')
+      const luni = new BinWriter();
+      luni.i32(nameStr.length);
+      for (let k = 0; k < nameStr.length; k++) luni.u16(nameStr.charCodeAt(k));
+      while (luni.pos % 4 !== 0) luni.u8(0);
+      const luniBytes = luni.finish();
+      wAscii(extra, "8BIMluni");
+      extra.i32(luniBytes.length);
+      extra.raw(luniBytes);
+
+      const extraBytes = extra.finish();
+      li.i32(extraBytes.length);
+      li.raw(extraBytes);
+      encChannels.push(ec);
+    }
+    for (const ec of encChannels) {
+      li.raw(ec.alpha); li.raw(ec.r); li.raw(ec.g); li.raw(ec.b);
+    }
+    if (li.pos % 2 !== 0) li.u8(0);
+    const liBytes = li.finish();
+
+    const lm = new BinWriter();
+    lm.i32(liBytes.length);
+    lm.raw(liBytes);
+    lm.i32(0); // global layer mask info
+    const lmBytes = lm.finish();
+
+    // Merged composite image data
+    const px = width * height;
+    const planes = [new Uint8Array(px), new Uint8Array(px), new Uint8Array(px), new Uint8Array(px)];
+    for (let p = 0; p < px; p++) {
+      planes[0][p] = compositeRgba[p * 4];
+      planes[1][p] = compositeRgba[p * 4 + 1];
+      planes[2][p] = compositeRgba[p * 4 + 2];
+      planes[3][p] = compositeRgba[p * 4 + 3];
+    }
+    const compRows = [];
+    const compCounts = new Uint16Array(4 * height);
+    let useRle = true;
+    for (let ci = 0; ci < 4 && useRle; ci++) {
+      for (let y = 0; y < height; y++) {
+        const before = compRows.length;
+        packbitsEncodeRowJs(planes[ci], y * width, width, compRows);
+        const rl = compRows.length - before;
+        if (rl > 65535) { useRle = false; break; }
+        compCounts[ci * height + y] = rl;
+      }
+    }
+    const imgSec = new BinWriter();
+    if (useRle) {
+      imgSec.u16(1);
+      for (let i = 0; i < compCounts.length; i++) imgSec.u16(compCounts[i]);
+      imgSec.raw(new Uint8Array(compRows));
+    } else {
+      imgSec.u16(0);
+      for (const pl of planes) imgSec.raw(pl);
+    }
+
+    const lmLenBuf = new Uint8Array(4);
+    new DataView(lmLenBuf.buffer).setUint32(0, lmBytes.length, false);
+    return concatU8([hdr.finish(), lmLenBuf, lmBytes, imgSec.finish()]);
+  }
+
+  function encodeAviRawDibJs(rgba, width, height, transparent) {
+    if (transparent) {
+      const out = new Uint8Array(width * height * 4);
+      let p = 0;
+      for (let y = height - 1; y >= 0; y--) {
+        const row = y * width * 4;
+        for (let x = 0; x < width; x++) {
+          const si = row + x * 4;
+          out[p++] = rgba[si + 2]; out[p++] = rgba[si + 1]; out[p++] = rgba[si]; out[p++] = rgba[si + 3];
+        }
+      }
+      return out;
+    }
+    const rowBytes = width * 3;
+    const stride = (rowBytes + 3) & ~3;
+    const out = new Uint8Array(stride * height);
+    for (let y = 0; y < height; y++) {
+      const srcRow = (height - 1 - y) * width * 4;
+      const dstRow = y * stride;
+      for (let x = 0; x < width; x++) {
+        const si = srcRow + x * 4, di = dstRow + x * 3;
+        out[di] = rgba[si + 2]; out[di + 1] = rgba[si + 1]; out[di + 2] = rgba[si];
+      }
+    }
+    return out;
+  }
+
+  async function encodeAviBytes(framesRgba, width, height, fps, encodingStr, transparent, quality) {
+    if (!framesRgba.length) throw new Error("AVI export requires at least one frame.");
+    const encLow = String(encodingStr || "png").trim().toLowerCase();
+    const encKind = (encLow === "jpeg" || encLow === "mjpeg" || encLow === "jpg") ? "jpeg"
+      : (encLow === "raw" || encLow === "uncompressed" || encLow === "dib") ? "raw" : "png";
+    const effFps = Math.max(1, fps | 0);
+    const payloads = [];
+    let maxFrame = 0;
+    for (const rgba of framesRgba) {
+      const p = encKind === "jpeg" ? await encodeJpegBytes(rgba, width, height, quality)
+        : encKind === "raw" ? encodeAviRawDibJs(rgba, width, height, transparent)
+          : await encodePngBytes(rgba, width, height, transparent);
+      if (p.length > maxFrame) maxFrame = p.length;
+      payloads.push(p);
+    }
+
+    const fccBytes = s => new Uint8Array([s.charCodeAt(0), s.charCodeAt(1), s.charCodeAt(2), s.charCodeAt(3)]);
+    const u32Le = v => { const b = new Uint8Array(4); new DataView(b.buffer).setUint32(0, v >>> 0, true); return b; };
+    const makeChunk = (fcc, data) => {
+      const pad = data.length & 1 ? new Uint8Array([0]) : new Uint8Array(0);
+      return concatU8([fccBytes(fcc), u32Le(data.length), data, pad]);
+    };
+    const makeList = (type4, body) => concatU8([fccBytes("LIST"), u32Le(4 + body.length), fccBytes(type4), body]);
+
+    const handler = encKind === "jpeg" ? "MJPG" : encKind === "raw" ? "DIB " : "MPNG";
+    const biComp = encKind === "raw" ? 0 : new DataView(fccBytes(handler).buffer).getUint32(0, true);
+    const bitCount = encKind === "jpeg" ? 24 : (transparent ? 32 : 24);
+    const chunkId = encKind === "raw" ? "00db" : "00dc";
+    const fc = payloads.length;
+    const usPerFrame = Math.max(1, Math.floor(1000000 / effFps));
+
+    const avih = new Uint8Array(56);
+    const adv = new DataView(avih.buffer);
+    adv.setUint32(0, usPerFrame, true);
+    adv.setUint32(4, maxFrame * effFps, true);
+    adv.setUint32(12, 0x110, true);
+    adv.setUint32(16, fc, true);
+    adv.setUint32(24, 1, true);
+    adv.setUint32(28, maxFrame, true);
+    adv.setUint32(32, width, true);
+    adv.setUint32(36, height, true);
+
+    const strh = new Uint8Array(56);
+    strh.set(fccBytes("vids"), 0);
+    strh.set(fccBytes(handler), 4);
+    const sdv = new DataView(strh.buffer);
+    sdv.setUint32(20, 1, true);
+    sdv.setUint32(24, effFps, true);
+    sdv.setUint32(32, fc, true);
+    sdv.setUint32(36, maxFrame, true);
+    sdv.setUint32(40, 10000, true);
+    sdv.setInt16(52, Math.min(32767, width), true);
+    sdv.setInt16(54, Math.min(32767, height), true);
+
+    const strf = new Uint8Array(40);
+    const fdv = new DataView(strf.buffer);
+    fdv.setUint32(0, 40, true);
+    fdv.setInt32(4, width, true);
+    fdv.setInt32(8, height, true);
+    fdv.setUint16(12, 1, true);
+    fdv.setUint16(14, bitCount, true);
+    fdv.setUint32(16, biComp, true);
+    fdv.setUint32(20, encKind === "raw" ? maxFrame : width * height * (bitCount / 8), true);
+
+    const hdrl = makeList("hdrl", concatU8([makeChunk("avih", avih), makeList("strl", concatU8([makeChunk("strh", strh), makeChunk("strf", strf)]))]));
+    const moviParts = [];
+    const idx1 = new Uint8Array(fc * 16);
+    const idv = new DataView(idx1.buffer);
+    let moviPos = 0;
+    const cidBytes = fccBytes(chunkId);
+    for (let i = 0; i < fc; i++) {
+      const p = payloads[i];
+      const off = 4 + moviPos;
+      const pad = p.length & 1;
+      moviParts.push(cidBytes, u32Le(p.length), p);
+      if (pad) moviParts.push(new Uint8Array([0]));
+      moviPos += 8 + p.length + pad;
+      idx1.set(cidBytes, i * 16);
+      idv.setUint32(i * 16 + 4, 0x10, true);
+      idv.setUint32(i * 16 + 8, off, true);
+      idv.setUint32(i * 16 + 12, p.length, true);
+    }
+    const movi = makeList("movi", concatU8(moviParts));
+    const idx1Chunk = makeChunk("idx1", idx1);
+    const riffLen = 4 + hdrl.length + movi.length + idx1Chunk.length;
+    return concatU8([fccBytes("RIFF"), u32Le(riffLen), fccBytes("AVI "), hdrl, movi, idx1Chunk]);
+  }
+
+  function qtBoxJs(fcc, payload) {
+    const out = new Uint8Array(8 + payload.length);
+    new DataView(out.buffer).setUint32(0, out.length, false);
+    for (let i = 0; i < 4; i++) out[4 + i] = fcc.charCodeAt(i);
+    out.set(payload, 8);
+    return out;
+  }
+
+  function qtFullBoxJs(fcc, version, flags, payload) {
+    const body = new Uint8Array(4 + payload.length);
+    body[0] = version;
+    body[1] = (flags >>> 16) & 0xff;
+    body[2] = (flags >>> 8) & 0xff;
+    body[3] = flags & 0xff;
+    body.set(payload, 4);
+    return qtBoxJs(fcc, body);
+  }
+
+  function buildVideoSampleEntryJs(fcc, width, height, compName, depth, extraBox) {
+    const extra = extraBox || new Uint8Array(0);
+    const body = new Uint8Array(78 + extra.length);
+    const dv = new DataView(body.buffer);
+    dv.setUint16(6, 1, false);
+    dv.setUint16(24, Math.min(65535, width), false);
+    dv.setUint16(26, Math.min(65535, height), false);
+    dv.setUint32(28, 0x00480000, false);
+    dv.setUint32(32, 0x00480000, false);
+    dv.setUint16(40, 1, false);
+    const nlen = Math.min(31, compName.length);
+    body[42] = nlen;
+    for (let i = 0; i < nlen; i++) body[43 + i] = compName.charCodeAt(i);
+    dv.setUint16(74, depth, false);
+    dv.setInt16(76, -1, false);
+    body.set(extra, 78);
+    return qtBoxJs(fcc, body);
+  }
+
+  function buildIsoBmffVideoJs(ftypPayload, isQt, width, height, fps, sampleEntry, samples) {
+    const effFps = Math.max(1, fps | 0);
+    const timescale = effFps * 100;
+    const sampleDelta = 100;
+    const totalSamples = samples.length;
+    const duration = totalSamples * sampleDelta;
+    const ftyp = qtBoxJs("ftyp", ftypPayload);
+    const unityMat = [0x00010000, 0, 0, 0, 0x00010000, 0, 0, 0, 0x40000000];
+
+    const buildMoov = (mdatOff) => {
+      const mvhdP = new Uint8Array(96);
+      const mdv = new DataView(mvhdP.buffer);
+      mdv.setUint32(8, timescale, false);
+      mdv.setUint32(12, duration, false);
+      mdv.setUint32(16, 0x00010000, false);
+      mdv.setUint16(20, 0x0100, false);
+      unityMat.forEach((v, idx) => mdv.setUint32(32 + idx * 4, v, false));
+      mdv.setUint32(92, 2, false);
+      const mvhd = qtFullBoxJs("mvhd", 0, 0, mvhdP);
+
+      const tkhdP = new Uint8Array(80);
+      const tdv = new DataView(tkhdP.buffer);
+      tdv.setUint32(8, 1, false);
+      tdv.setUint32(16, duration, false);
+      unityMat.forEach((v, idx) => tdv.setUint32(36 + idx * 4, v, false));
+      tdv.setUint32(72, (width << 16) >>> 0, false);
+      tdv.setUint32(76, (height << 16) >>> 0, false);
+      const tkhd = qtFullBoxJs("tkhd", 0, 3, tkhdP);
+
+      const mdhdP = new Uint8Array(20);
+      const mddv = new DataView(mdhdP.buffer);
+      mddv.setUint32(8, timescale, false);
+      mddv.setUint32(12, duration, false);
+      mddv.setUint16(16, 0x55c4, false);
+      const mdhd = qtFullBoxJs("mdhd", 0, 0, mdhdP);
+
+      const hdlrName = "VideoHandler";
+      const hdlrP = new Uint8Array(20 + 1 + hdlrName.length);
+      if (isQt) { for (let i = 0; i < 4; i++) hdlrP[i] = "mhlr".charCodeAt(i); }
+      for (let i = 0; i < 4; i++) hdlrP[4 + i] = "vide".charCodeAt(i);
+      if (isQt) {
+        hdlrP[20] = hdlrName.length;
+        for (let i = 0; i < hdlrName.length; i++) hdlrP[21 + i] = hdlrName.charCodeAt(i);
+      } else {
+        for (let i = 0; i < hdlrName.length; i++) hdlrP[20 + i] = hdlrName.charCodeAt(i);
+        hdlrP[20 + hdlrName.length] = 0;
+      }
+      const hdlr = qtFullBoxJs("hdlr", 0, 0, hdlrP);
+      const vmhd = qtFullBoxJs("vmhd", 0, 1, new Uint8Array(8));
+
+      const refEntry = qtFullBoxJs(isQt ? "alis" : "url ", 0, 1, new Uint8Array(0));
+      const drefP = new Uint8Array(4 + refEntry.length);
+      new DataView(drefP.buffer).setUint32(0, 1, false);
+      drefP.set(refEntry, 4);
+      const dinf = qtBoxJs("dinf", qtFullBoxJs("dref", 0, 0, drefP));
+
+      const stsdP = new Uint8Array(4 + sampleEntry.length);
+      new DataView(stsdP.buffer).setUint32(0, 1, false);
+      stsdP.set(sampleEntry, 4);
+      const stsd = qtFullBoxJs("stsd", 0, 0, stsdP);
+
+      const sttsP = new Uint8Array(12);
+      const sttsDv = new DataView(sttsP.buffer);
+      sttsDv.setUint32(0, 1, false); sttsDv.setUint32(4, totalSamples, false); sttsDv.setUint32(8, sampleDelta, false);
+      const stts = qtFullBoxJs("stts", 0, 0, sttsP);
+
+      const stssP = new Uint8Array(4 + totalSamples * 4);
+      const stssDv = new DataView(stssP.buffer);
+      stssDv.setUint32(0, totalSamples, false);
+      for (let i = 1; i <= totalSamples; i++) stssDv.setUint32(i * 4, i, false);
+      const stss = qtFullBoxJs("stss", 0, 0, stssP);
+
+      const stscP = new Uint8Array(16);
+      const stscDv = new DataView(stscP.buffer);
+      stscDv.setUint32(0, 1, false); stscDv.setUint32(4, 1, false); stscDv.setUint32(8, totalSamples, false); stscDv.setUint32(12, 1, false);
+      const stsc = qtFullBoxJs("stsc", 0, 0, stscP);
+
+      const stszP = new Uint8Array(8 + totalSamples * 4);
+      const stszDv = new DataView(stszP.buffer);
+      stszDv.setUint32(4, totalSamples, false);
+      for (let i = 0; i < totalSamples; i++) stszDv.setUint32(8 + i * 4, samples[i].length, false);
+      const stsz = qtFullBoxJs("stsz", 0, 0, stszP);
+
+      const stcoP = new Uint8Array(8);
+      const stcoDv = new DataView(stcoP.buffer);
+      stcoDv.setUint32(0, 1, false); stcoDv.setUint32(4, mdatOff >>> 0, false);
+      const stco = qtFullBoxJs("stco", 0, 0, stcoP);
+
+      const stbl = qtBoxJs("stbl", concatU8([stsd, stts, stss, stsc, stsz, stco]));
+      const minf = qtBoxJs("minf", concatU8([vmhd, dinf, stbl]));
+      const mdia = qtBoxJs("mdia", concatU8([mdhd, hdlr, minf]));
+      const trak = qtBoxJs("trak", concatU8([tkhd, mdia]));
+      return qtBoxJs("moov", concatU8([mvhd, trak]));
+    };
+
+    const probeMoov = buildMoov(0);
+    const mdatDataOff = ftyp.length + probeMoov.length + 8;
+    const finalMoov = buildMoov(mdatDataOff);
+    let mdatPayloadLen = 0;
+    for (const s of samples) mdatPayloadLen += s.length;
+    const mdatHdr = new Uint8Array(8);
+    new DataView(mdatHdr.buffer).setUint32(0, mdatPayloadLen + 8, false);
+    for (let i = 0; i < 4; i++) mdatHdr[4 + i] = "mdat".charCodeAt(i);
+    return concatU8([ftyp, finalMoov, mdatHdr, ...samples]);
+  }
+
+  async function encodeMovBytes(framesRgba, width, height, fps, encodingStr, transparent, quality) {
+    if (!framesRgba.length) throw new Error("MOV export requires at least one frame.");
+    const encLow = String(encodingStr || "png").trim().toLowerCase();
+    const encKind = (encLow === "jpeg" || encLow === "mjpeg" || encLow === "jpg" || encLow === "photo-jpeg") ? "jpeg"
+      : (encLow === "raw" || encLow === "uncompressed") ? "raw" : "png";
+    const samples = [];
+    for (const rgba of framesRgba) {
+      if (encKind === "jpeg") {
+        samples.push(await encodeJpegBytes(rgba, width, height, quality));
+      } else if (encKind === "raw") {
+        if (transparent) {
+          const out = new Uint8Array(rgba.length);
+          for (let i = 0; i < rgba.length; i += 4) {
+            out[i] = rgba[i + 3]; out[i + 1] = rgba[i]; out[i + 2] = rgba[i + 1]; out[i + 3] = rgba[i + 2];
+          }
+          samples.push(out);
+        } else {
+          const px = rgba.length / 4;
+          const out = new Uint8Array(px * 3);
+          for (let p = 0; p < px; p++) {
+            out[p * 3] = rgba[p * 4]; out[p * 3 + 1] = rgba[p * 4 + 1]; out[p * 3 + 2] = rgba[p * 4 + 2];
+          }
+          samples.push(out);
+        }
+      } else {
+        samples.push(await encodePngBytes(rgba, width, height, transparent));
+      }
+    }
+    const fcc = encKind === "jpeg" ? "jpeg" : encKind === "raw" ? "raw " : "png ";
+    const compName = encKind === "jpeg" ? "Photo - JPEG" : encKind === "raw" ? "None" : "PNG";
+    const depth = encKind === "jpeg" ? 24 : (transparent ? 32 : 24);
+    const sampleEntry = buildVideoSampleEntryJs(fcc, width, height, compName, depth);
+    const ftypP = new Uint8Array([0x71, 0x74, 0x20, 0x20, 0x00, 0x00, 0x02, 0x00, 0x71, 0x74, 0x20, 0x20]);
+    return buildIsoBmffVideoJs(ftypP, true, width, height, fps, sampleEntry, samples);
+  }
+
+  class H264BitWriterJs {
+    constructor() { this.bytes = []; this.cur = 0; this.bitsUsed = 0; }
+    writeBit(bit) {
+      this.cur = (this.cur << 1) | (bit & 1);
+      this.bitsUsed++;
+      if (this.bitsUsed === 8) { this.bytes.push(this.cur); this.cur = 0; this.bitsUsed = 0; }
+    }
+    writeBits(val, cnt) { for (let i = cnt - 1; i >= 0; i--) this.writeBit((val >>> i) & 1); }
+    writeUe(val) {
+      const cn = (val >>> 0) + 1;
+      const bits = 32 - Math.clz32(cn);
+      for (let i = 0; i < bits - 1; i++) this.writeBit(0);
+      this.writeBits(cn, bits);
+    }
+    writeSe(val) { this.writeUe(val <= 0 ? -val * 2 : val * 2 - 1); }
+    byteAlignZeros() {
+      if (this.bitsUsed > 0) { this.bytes.push((this.cur << (8 - this.bitsUsed)) & 0xff); this.cur = 0; this.bitsUsed = 0; }
+    }
+    writeRawBytesAligned(u8) {
+      this.byteAlignZeros();
+      for (let i = 0; i < u8.length; i++) this.bytes.push(u8[i]);
+    }
+    writeRbspTrailing() { this.writeBit(1); this.byteAlignZeros(); }
+    intoNalWithEpb(nalHeader) {
+      const nal = [nalHeader];
+      let z = 0;
+      for (let i = 0; i < this.bytes.length; i++) {
+        const b = this.bytes[i];
+        if (z >= 2 && b <= 3) { nal.push(0x03); z = 0; }
+        nal.push(b);
+        z = b === 0 ? z + 1 : 0;
+      }
+      return new Uint8Array(nal);
+    }
+  }
+
+  function buildH264SpsJs(evenW, evenH) {
+    const mbW = Math.ceil(evenW / 16), mbH = Math.ceil(evenH / 16);
+    const cropR = (mbW * 16 - evenW) >> 1, cropB = (mbH * 16 - evenH) >> 1;
+    const bw = new H264BitWriterJs();
+    bw.writeBits(66, 8); bw.writeBits(0xc0, 8); bw.writeBits(mbW * mbH > 8192 ? 51 : 41, 8);
+    bw.writeUe(0); bw.writeUe(0); bw.writeUe(2); bw.writeUe(1); bw.writeBit(0);
+    bw.writeUe(mbW - 1); bw.writeUe(mbH - 1);
+    bw.writeBit(1); bw.writeBit(1);
+    if (cropR > 0 || cropB > 0) {
+      bw.writeBit(1); bw.writeUe(0); bw.writeUe(cropR); bw.writeUe(0); bw.writeUe(cropB);
+    } else {
+      bw.writeBit(0);
+    }
+    bw.writeBit(0);
+    bw.writeRbspTrailing();
+    return bw.intoNalWithEpb(0x67);
+  }
+
+  function buildH264PpsJs() {
+    const bw = new H264BitWriterJs();
+    bw.writeUe(0); bw.writeUe(0); bw.writeBit(0); bw.writeBit(0);
+    bw.writeUe(0); bw.writeUe(0); bw.writeUe(0);
+    bw.writeBit(0); bw.writeBits(0, 2);
+    bw.writeSe(0); bw.writeSe(0); bw.writeSe(0);
+    bw.writeBit(0); bw.writeBit(0); bw.writeBit(0);
+    bw.writeRbspTrailing();
+    return bw.intoNalWithEpb(0x68);
+  }
+
+  function encodeH264IpcmIdrAvccJs(rgba, srcW, srcH, evenW, evenH, frameIdx) {
+    const mbW = Math.ceil(evenW / 16), mbH = Math.ceil(evenH / 16);
+    const padW = mbW * 16, padH = mbH * 16;
+    const uvW = padW >> 1, uvH = padH >> 1;
+    const yPlane = new Uint8Array(padW * padH);
+    const cbPlane = new Uint8Array(uvW * uvH);
+    const crPlane = new Uint8Array(uvW * uvH);
+    const maxSx = Math.max(0, srcW - 1), maxSy = Math.max(0, srcH - 1);
+
+    for (let y = 0; y < padH; y++) {
+      const sy = y < maxSy ? y : maxSy;
+      const dstRow = y * padW, srcRow = sy * srcW;
+      for (let x = 0; x < padW; x++) {
+        const sx = x < maxSx ? x : maxSx;
+        const si = (srcRow + sx) * 4;
+        const yv = ((66 * rgba[si] + 129 * rgba[si + 1] + 25 * rgba[si + 2] + 128) >> 8) + 16;
+        yPlane[dstRow + x] = yv < 16 ? 16 : yv > 235 ? 235 : yv;
+      }
+    }
+    for (let cy = 0; cy < uvH; cy++) {
+      const sy0 = Math.min(maxSy, cy * 2), sy1 = Math.min(maxSy, cy * 2 + 1);
+      const crow = cy * uvW;
+      for (let cx = 0; cx < uvW; cx++) {
+        const sx0 = Math.min(maxSx, cx * 2), sx1 = Math.min(maxSx, cx * 2 + 1);
+        const i00 = (sy0 * srcW + sx0) * 4, i10 = (sy0 * srcW + sx1) * 4;
+        const i01 = (sy1 * srcW + sx0) * 4, i11 = (sy1 * srcW + sx1) * 4;
+        const r = (rgba[i00] + rgba[i10] + rgba[i01] + rgba[i11] + 2) >> 2;
+        const g = (rgba[i00 + 1] + rgba[i10 + 1] + rgba[i01 + 1] + rgba[i11 + 1] + 2) >> 2;
+        const b = (rgba[i00 + 2] + rgba[i10 + 2] + rgba[i01 + 2] + rgba[i11 + 2] + 2) >> 2;
+        const cb = ((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128;
+        const cr = ((112 * r - 94 * g - 18 * b + 128) >> 8) + 128;
+        cbPlane[crow + cx] = cb < 16 ? 16 : cb > 240 ? 240 : cb;
+        crPlane[crow + cx] = cr < 16 ? 16 : cr > 240 ? 240 : cr;
+      }
+    }
+
+    const bw = new H264BitWriterJs();
+    bw.writeUe(0); bw.writeUe(7); bw.writeUe(0);
+    bw.writeBits(0, 4);
+    bw.writeUe(frameIdx & 1);
+    bw.writeBit(0); bw.writeBit(0); bw.writeSe(0);
+    const mbBuf = new Uint8Array(384);
+    for (let mby = 0; mby < mbH; mby++) {
+      for (let mbx = 0; mbx < mbW; mbx++) {
+        bw.writeUe(25); // I_PCM
+        let k = 0;
+        for (let r = 0; r < 16; r++) {
+          const s = (mby * 16 + r) * padW + mbx * 16;
+          mbBuf.set(yPlane.subarray(s, s + 16), k); k += 16;
+        }
+        for (let r = 0; r < 8; r++) {
+          const s = (mby * 8 + r) * uvW + mbx * 8;
+          mbBuf.set(cbPlane.subarray(s, s + 8), k); k += 8;
+        }
+        for (let r = 0; r < 8; r++) {
+          const s = (mby * 8 + r) * uvW + mbx * 8;
+          mbBuf.set(crPlane.subarray(s, s + 8), k); k += 8;
+        }
+        bw.writeRawBytesAligned(mbBuf);
+      }
+    }
+    bw.writeRbspTrailing();
+    const nal = bw.intoNalWithEpb(0x65);
+    const sample = new Uint8Array(4 + nal.length);
+    new DataView(sample.buffer).setUint32(0, nal.length, false);
+    sample.set(nal, 4);
+    return sample;
+  }
+
+  async function encodeMp4Bytes(framesRgba, width, height, fps, encodingStr, quality) {
+    if (!framesRgba.length) throw new Error("MP4 export requires at least one frame.");
+    const encLow = String(encodingStr || "h264").trim().toLowerCase();
+    const isMjpeg = encLow === "mjpeg" || encLow === "jpeg" || encLow === "jpg";
+    const effFps = Math.max(1, fps | 0);
+    const asciiU8 = s => new Uint8Array([...s].map(c => c.charCodeAt(0)));
+
+    if (!isMjpeg) {
+      const evenW = (width + 1) & ~1, evenH = (height + 1) & ~1;
+      const sps = buildH264SpsJs(evenW, evenH);
+      const pps = buildH264PpsJs();
+      const samples = framesRgba.map((rgba, idx) => encodeH264IpcmIdrAvccJs(rgba, width, height, evenW, evenH, idx));
+      const avccP = new Uint8Array(11 + sps.length + pps.length);
+      const dv = new DataView(avccP.buffer);
+      avccP[0] = 1; avccP[1] = sps[1]; avccP[2] = sps[2]; avccP[3] = sps[3]; avccP[4] = 0xff; avccP[5] = 0xe1;
+      dv.setUint16(6, sps.length, false);
+      avccP.set(sps, 8);
+      avccP[8 + sps.length] = 1;
+      dv.setUint16(9 + sps.length, pps.length, false);
+      avccP.set(pps, 11 + sps.length);
+      const sampleEntry = buildVideoSampleEntryJs("avc1", evenW, evenH, "AVC Coding", 24, qtBoxJs("avcC", avccP));
+      const ftypP = concatU8([asciiU8("isom"), new Uint8Array([0, 0, 2, 0]), asciiU8("isomiso2avc1mp41")]);
+      return buildIsoBmffVideoJs(ftypP, false, evenW, evenH, effFps, sampleEntry, samples);
+    }
+
+    const samples = [];
+    let maxSz = 0, sumSz = 0;
+    for (const rgba of framesRgba) {
+      const jpg = await encodeJpegBytes(rgba, width, height, quality);
+      if (jpg.length > maxSz) maxSz = jpg.length;
+      sumSz += jpg.length;
+      samples.push(jpg);
+    }
+    const avgBitrate = Math.floor((sumSz * 8 * effFps) / Math.max(1, samples.length)) >>> 0;
+    const maxBitrate = (maxSz * 8 * effFps) >>> 0;
+    const esdsP = new Uint8Array(25);
+    const edv = new DataView(esdsP.buffer);
+    esdsP[0] = 0x03; esdsP[1] = 23; edv.setUint16(2, 1, false); esdsP[4] = 0;
+    esdsP[5] = 0x04; esdsP[6] = 15; esdsP[7] = 0x6c; esdsP[8] = 0x11;
+    edv.setUint32(12, maxBitrate, false); edv.setUint32(16, avgBitrate, false);
+    esdsP[20] = 0x06; esdsP[21] = 1; esdsP[22] = 0x02;
+    const sampleEntry = buildVideoSampleEntryJs("mp4v", width, height, "Motion JPEG", 24, qtFullBoxJs("esds", 0, 0, esdsP.subarray(0, 23)));
+    const ftypP = concatU8([asciiU8("isom"), new Uint8Array([0, 0, 2, 0]), asciiU8("isomiso2mp41")]);
+    return buildIsoBmffVideoJs(ftypP, false, width, height, effFps, sampleEntry, samples);
+  }
+
   // ── Command Dispatcher ──────────────────────────────────────────────────────
 
   function requireSession() {
@@ -6806,19 +9364,492 @@
     return doc;
   }
 
-  async function writeExportOutput(outputDir, filename, bytes) {
-    const dirHandle = dirHandlesByPath.get(outputDir);
-    if (dirHandle) {
-      const fh = await dirHandle.getFileHandle(filename, { create: true });
-      const w = await fh.createWritable();
+  function resolveDirHandleForOutput(outputPath) {
+    const norm = normPath(String(outputPath || "").trim()).replace(/\/+$/, "");
+    if (!norm) return null;
+    if (dirHandlesByPath.has(norm)) return { dirKey: norm, handle: dirHandlesByPath.get(norm), subPath: "" };
+    for (const [k, h] of dirHandlesByPath.entries()) {
+      if (norm.startsWith(`${k}/`)) {
+        return { dirKey: k, handle: h, subPath: norm.slice(k.length + 1) };
+      }
+    }
+    return null;
+  }
+
+  async function writeNestedDirHandleFile(rootHandle, relPath, bytes) {
+    const parts = normPath(relPath).split("/").filter(Boolean);
+    if (!parts.length) throw new Error("Invalid output filename.");
+    let dir = rootHandle;
+    for (let i = 0; i < parts.length - 1; i++) {
+      dir = await dir.getDirectoryHandle(parts[i], { create: true });
+    }
+    const fh = await dir.getFileHandle(parts[parts.length - 1], { create: true });
+    const w = await fh.createWritable();
+    await w.write(bytes);
+    await w.close();
+  }
+
+  async function writeExportOutput(outputDir, filename, bytes, mime = "application/octet-stream") {
+    const cleanName = normPath(filename).replace(/^\/+/, "");
+    const directFile = fileHandlesByPath.get(normPath(outputDir));
+    if (directFile) {
+      const w = await directFile.createWritable();
       await w.write(bytes);
       await w.close();
-      return `${outputDir}/${filename}`;
+      return normPath(outputDir);
     }
-    if (typeof document !== "undefined") {
-      triggerBrowserDownload(filename, bytes);
+    const resolvedDir = resolveDirHandleForOutput(outputDir);
+    if (resolvedDir) {
+      const targetRel = resolvedDir.subPath && !/\.[a-z0-9]{1,5}$/i.test(resolvedDir.subPath)
+        ? `${resolvedDir.subPath}/${cleanName}`
+        : cleanName;
+      await writeNestedDirHandleFile(resolvedDir.handle, targetRel, bytes);
+      return `${resolvedDir.dirKey}/${targetRel}`;
     }
-    return `download://${filename}`;
+    const flatName = cleanName.split("/").pop() || "export.bin";
+    await triggerBrowserDownloadStaggered(flatName, bytes, mime);
+    return `download://${flatName}`;
+  }
+
+  // ── Web Media Export Job Manager (GIF, PNG, APNG, PSD, JPEG, AVI, MOV, MP4) ─
+
+  const webMediaJobs = new Map();
+  let webMediaJobSeq = 1;
+
+  function sanitizeExportNameJs(name) {
+    const out = String(name || "").trim().replace(/[^a-zA-Z0-9._-]/g, "_").replace(/^_+|_+$/g, "");
+    return out || "export";
+  }
+
+  function mediaFormatMetaJs(rawFmt) {
+    const f = String(rawFmt || "gif").trim().toLowerCase();
+    if (f === "png") return { id: "png", name: "PNG", ext: "png", mime: "image/png", sequence: true, minFps: 1, maxFps: 120 };
+    if (f === "apng") return { id: "apng", name: "APNG", ext: "apng", mime: "image/apng", sequence: false, minFps: 1, maxFps: 120 };
+    if (f === "psd") return { id: "psd", name: "PSD", ext: "psd", mime: "image/vnd.adobe.photoshop", sequence: true, minFps: 1, maxFps: 120 };
+    if (f === "jpeg" || f === "jpg") return { id: "jpeg", name: "JPEG", ext: "jpg", mime: "image/jpeg", sequence: true, minFps: 1, maxFps: 120 };
+    if (f === "avi") return { id: "avi", name: "AVI", ext: "avi", mime: "video/x-msvideo", sequence: false, minFps: 1, maxFps: 120 };
+    if (f === "mov" || f === "quicktime") return { id: "mov", name: "MOV", ext: "mov", mime: "video/quicktime", sequence: false, minFps: 1, maxFps: 120 };
+    if (f === "mp4" || f === "h264") return { id: "mp4", name: "MP4", ext: "mp4", mime: "video/mp4", sequence: false, minFps: 1, maxFps: 120 };
+    return { id: "gif", name: "GIF", ext: "gif", mime: "image/gif", sequence: false, minFps: 24, maxFps: 90 };
+  }
+
+  function mediaSupportsTransparencyJs(fmtId, videoEncoding) {
+    if (fmtId === "gif" || fmtId === "png" || fmtId === "apng" || fmtId === "psd") return true;
+    if (fmtId === "jpeg" || fmtId === "mp4") return false;
+    const enc = String(videoEncoding || "").trim().toLowerCase();
+    return enc !== "jpeg" && enc !== "jpg" && enc !== "mjpeg";
+  }
+
+  function resolveMediaAnimationsJs(session, opts) {
+    const animObj = session.sourceJson?.animations || {};
+    const names = Object.keys(animObj).sort();
+    const mode = String(opts.animationsMode || "current").toLowerCase();
+    const pick = n => [n, n && animObj[n] ? computeAnimDuration(animObj[n]) : 0];
+    if (mode === "all") {
+      return names.length ? names.map(pick) : [["", 0]];
+    }
+    if (mode === "single" && opts.animationName && animObj[opts.animationName]) {
+      return [pick(opts.animationName)];
+    }
+    const cur = opts.currentAnimation && animObj[opts.currentAnimation]
+      ? opts.currentAnimation
+      : (names[0] || "");
+    return [pick(cur)];
+  }
+
+  function resolveMediaSkinsJs(session, opts) {
+    const allNames = (session.sourceJson?.skins || [])
+      .map(sk => sk.name)
+      .filter(n => n && n !== "default");
+    const mode = String(opts.skinsMode || "current").toLowerCase();
+    if (mode === "single") {
+      const sn = String(opts.skinName || "");
+      if (!sn || sn === "<none>" || sn === "default") return [{ label: "default", skins: [] }];
+      return [{ label: sn, skins: [sn] }];
+    }
+    if (mode === "all") {
+      if (!allNames.length) return [{ label: "default", skins: [] }];
+      return allNames.map(n => ({ label: n, skins: [n] }));
+    }
+    if (mode === "all_plus_none") {
+      return [{ label: "default", skins: [] }, ...allNames.map(n => ({ label: n, skins: [n] }))];
+    }
+    const cur = Array.isArray(opts.currentSkins) && opts.currentSkins.length
+      ? opts.currentSkins.filter(n => n && n !== "default")
+      : (session.activeSkins || []);
+    return [{ label: cur.length ? cur.join("_") : "default", skins: [...cur] }];
+  }
+
+  function sampleMediaSequenceJs(session, animName, duration, skinSel, opts, fps) {
+    const prevSkins = [...(session.activeSkins || [])];
+    session.activeSkins = [...skinSel.skins];
+    const rawFrames = duration > 1e-5 ? Math.max(1, Math.round(duration * fps)) : 0;
+    const startFrame = opts.rangeEnabled ? Math.max(0, Math.round(Number(opts.rangeStart) || 0)) : 0;
+    const endFrame = opts.rangeEnabled
+      ? Math.max(startFrame, Math.round(Number(opts.rangeEnd) || 0))
+      : (rawFrames === 0 ? 0 : (opts.includeLastFrame ? rawFrames : Math.max(0, rawFrames - 1)));
+    const repeat = Math.max(1, Math.min(10, Math.round(Number(opts.animationRepeat) || 1)));
+    const pauseAfter = Math.max(0, Math.min(10, Number(opts.pauseAfter) || 0));
+    const baseDelayCs = Math.max(1, Math.round(100 / fps));
+    const steps = [];
+    const baseCount = Math.min(600, endFrame - startFrame + 1);
+    const baseSteps = [];
+    for (let i = 0; i < baseCount; i++) {
+      const fi = startFrame + i;
+      const t = duration > 1e-5 ? Math.min(duration, fi / fps) : 0;
+      const pose = evaluateSessionPose(session, animName || null, t);
+      baseSteps.push({ time: t, delayCs: baseDelayCs, batches: pose.batches, bones: pose.bones });
+    }
+    session.activeSkins = prevSkins;
+    for (let r = 0; r < repeat; r++) {
+      for (const st of baseSteps) {
+        steps.push({ time: st.time, delayCs: st.delayCs, batches: st.batches, bones: st.bones });
+      }
+    }
+    if (steps.length && pauseAfter > 1e-4) {
+      steps[steps.length - 1].delayCs = Math.min(65535, steps[steps.length - 1].delayCs + Math.round(pauseAfter * 100));
+    }
+    return steps;
+  }
+
+  function computeMediaViewportJs(steps, opts) {
+    if (opts.cropEnabled && Number(opts.cropWidth) > 0.5 && Number(opts.cropHeight) > 0.5) {
+      return {
+        minX: Number(opts.cropX) || 0,
+        minY: Number(opts.cropY) || 0,
+        width: Number(opts.cropWidth),
+        height: Number(opts.cropHeight),
+      };
+    }
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+    for (const st of steps) {
+      if (opts.renderImages !== false) {
+        for (const b of st.batches || []) {
+          for (const v of b.vertices || []) {
+            if (v.x < minX) minX = v.x;
+            if (v.x > maxX) maxX = v.x;
+            if (v.y < minY) minY = v.y;
+            if (v.y > maxY) maxY = v.y;
+          }
+        }
+      }
+      if (opts.renderBones) {
+        for (const bn of st.bones || []) {
+          const ex = bn.world_x + bn.a * bn.length;
+          const ey = bn.world_y + bn.c * bn.length;
+          minX = Math.min(minX, bn.world_x, ex);
+          maxX = Math.max(maxX, bn.world_x, ex);
+          minY = Math.min(minY, bn.world_y, ey);
+          maxY = Math.max(maxY, bn.world_y, ey);
+        }
+      }
+    }
+    if (!Number.isFinite(minX)) { minX = -64; maxX = 64; minY = -64; maxY = 64; }
+    const pad = 4;
+    return {
+      minX: minX - pad,
+      minY: minY - pad,
+      width: Math.max(1, maxX - minX) + pad * 2,
+      height: Math.max(1, maxY - minY) + pad * 2,
+    };
+  }
+
+  function computeMediaOutputDimsJs(vp, opts) {
+    const sizeVal = Number(opts.sizeValue) > 0 ? Number(opts.sizeValue) : 100;
+    const sizeMode = String(opts.sizeMode || "scale").toLowerCase();
+    let ow = vp.width, oh = vp.height;
+    if (sizeMode === "width") { ow = sizeVal; oh = ow * (vp.height / Math.max(1e-4, vp.width)); }
+    else if (sizeMode === "height") { oh = sizeVal; ow = oh * (vp.width / Math.max(1e-4, vp.height)); }
+    else if (sizeMode === "fit") {
+      const sc = Math.min(sizeVal / Math.max(1e-4, vp.width), sizeVal / Math.max(1e-4, vp.height));
+      ow = vp.width * sc; oh = vp.height * sc;
+    } else {
+      const pct = Math.max(0.05, Math.min(8, sizeVal / 100));
+      ow = vp.width * pct; oh = vp.height * pct;
+    }
+    return {
+      outW: Math.max(1, Math.min(2048, Math.round(ow))),
+      outH: Math.max(1, Math.min(2048, Math.round(oh))),
+    };
+  }
+
+  function expandVideoPauseFramesJs(framesRgba, steps, fps, pauseAfter) {
+    if (!framesRgba.length || !pauseAfter || pauseAfter <= 1e-4) return framesRgba;
+    const extra = Math.min(fps * 10, Math.round(pauseAfter * fps));
+    if (extra <= 0) return framesRgba;
+    const last = framesRgba[framesRgba.length - 1];
+    const out = [...framesRgba];
+    for (let i = 0; i < extra; i++) out.push(last);
+    return out;
+  }
+
+  function packFramesToSpriteSheetJs(framesRgba, outW, outH, label) {
+    const pad = 2;
+    const cellW = outW + pad, cellH = outH + pad;
+    const cols = Math.max(1, Math.ceil(Math.sqrt(framesRgba.length)));
+    const rows = Math.max(1, Math.ceil(framesRgba.length / cols));
+    const sheetW = cols * cellW + pad;
+    const sheetH = rows * cellH + pad;
+    const sheet = new Uint8Array(sheetW * sheetH * 4);
+    const digits = Math.max(4, String(Math.max(0, framesRgba.length - 1)).length);
+    const atlasLines = [
+      `${label}.png`,
+      `size:${sheetW},${sheetH}`,
+      `filter:Linear,Linear`,
+      `pma:false`,
+    ];
+    for (let i = 0; i < framesRgba.length; i++) {
+      const col = i % cols, row = Math.floor(i / cols);
+      const ox = pad + col * cellW, oy = pad + row * cellH;
+      const fr = framesRgba[i];
+      for (let y = 0; y < outH; y++) {
+        const srcOff = y * outW * 4;
+        const dstOff = ((oy + y) * sheetW + ox) * 4;
+        sheet.set(fr.subarray(srcOff, srcOff + outW * 4), dstOff);
+      }
+      const regName = framesRgba.length <= 1 ? label : `${label}_${String(i).padStart(digits, "0")}`;
+      atlasLines.push(regName, `  bounds:${ox},${oy},${outW},${outH}`);
+    }
+    return { sheet, sheetW, sheetH, atlasText: `${atlasLines.join("\n")}\n` };
+  }
+
+  function seqFrameNameJs(label, idx, total, ext) {
+    if (total <= 1) return `${label}.${ext}`;
+    const digits = Math.max(4, String(total - 1).length);
+    return `${label}_${String(idx).padStart(digits, "0")}.${ext}`;
+  }
+
+  function buildMediaExportPlanJs(session, opts) {
+    const meta = mediaFormatMetaJs(opts.exportFormat || opts.export_format || "gif");
+    const rawOut = String(opts.outputPath || opts.output_path || "").trim();
+    if (!rawOut) throw new Error(`Please select an output file or folder for ${meta.name} export.`);
+    if (!opts.renderImages && !opts.renderBones && !opts.renderOthers) {
+      throw new Error("Enable at least one Render layer (Images, Bones, or Others).");
+    }
+    const rawFps = Math.round(Number(opts.fps) || (meta.id === "gif" ? 50 : 30));
+    const fps = Math.max(meta.minFps, Math.min(meta.maxFps, rawFps));
+    const warnings = [];
+    if (rawFps !== fps) warnings.push(`FPS ${rawFps} was clamped to ${fps} (supported range ${meta.minFps}-${meta.maxFps} for ${meta.name}).`);
+
+    const animations = resolveMediaAnimationsJs(session, opts);
+    const skins = resolveMediaSkinsJs(session, opts);
+    const inputStem = sanitizeExportNameJs(fileStem(session.inputPath.split(/[\\/]/).pop() || "spine"));
+    const outType = String(opts.outputType || "single_file").trim().toLowerCase();
+    const tasks = [];
+
+    if (outType === "per_animation") {
+      for (const [animName, dur] of animations) {
+        const combined = [];
+        for (const skin of skins) combined.push(...sampleMediaSequenceJs(session, animName, dur, skin, opts, fps));
+        const animPart = animName ? sanitizeExportNameJs(animName) : "setup";
+        const label = `${inputStem}-${animPart}`;
+        tasks.push({ subDir: meta.sequence ? animPart : "", fileName: `${label}.${meta.ext}`, label, steps: combined });
+      }
+    } else if (outType === "per_skin") {
+      for (const skin of skins) {
+        const combined = [];
+        for (const [animName, dur] of animations) combined.push(...sampleMediaSequenceJs(session, animName, dur, skin, opts, fps));
+        const skinPart = sanitizeExportNameJs(skin.label);
+        const label = `${inputStem}-${skinPart}`;
+        tasks.push({ subDir: meta.sequence ? skinPart : "", fileName: `${label}.${meta.ext}`, label, steps: combined });
+      }
+    } else if (outType === "per_animation_and_skin") {
+      for (const skin of skins) {
+        const skinPart = sanitizeExportNameJs(skin.label);
+        for (const [animName, dur] of animations) {
+          const steps = sampleMediaSequenceJs(session, animName, dur, skin, opts, fps);
+          const animPart = animName ? sanitizeExportNameJs(animName) : "setup";
+          const label = `${inputStem}-${skinPart}-${animPart}`;
+          tasks.push({ subDir: meta.sequence ? `${skinPart}/${animPart}` : "", fileName: `${label}.${meta.ext}`, label, steps });
+        }
+      }
+    } else {
+      const combined = [];
+      for (const skin of skins) {
+        for (const [animName, dur] of animations) {
+          combined.push(...sampleMediaSequenceJs(session, animName, dur, skin, opts, fps));
+        }
+      }
+      const tail = normPath(rawOut).split("/").pop() || "";
+      const hasExt = new RegExp(`\\.(gif|png|apng|psd|jpe?g|avi|mov|mp4)$`, "i").test(tail);
+      const label = hasExt ? sanitizeExportNameJs(fileStem(tail)) : inputStem;
+      const fileName = hasExt ? tail : `${label}.${meta.ext}`;
+      tasks.push({ subDir: "", fileName, label, steps: combined });
+    }
+
+    const totalFrames = Math.max(1, tasks.reduce((acc, t) => acc + t.steps.length, 0));
+    return {
+      meta,
+      fps,
+      rawOut,
+      tasks,
+      opts,
+      warnings,
+      totalFrames,
+      initialLabel: tasks[0]?.label || inputStem,
+    };
+  }
+
+  async function executeWebMediaJob(job, session, plan) {
+    const yieldFrame = () => new Promise(r => setTimeout(r, 0));
+    try {
+      const textures = plan.opts.renderImages !== false ? await loadSessionTexturesRgba(session) : [];
+      const bgRgb = parseHexRgbArr(plan.opts.backgroundColor);
+      const effTrans = mediaSupportsTransparencyJs(plan.meta.id, plan.opts.videoEncoding) && Boolean(plan.opts.transparentBg);
+      const pendingFiles = []; // { relPath, bytes, mime }
+      let doneFrames = 0;
+
+      for (const task of plan.tasks) {
+        if (job.cancelled) { job.progress.status = "cancelled"; return; }
+        job.progress.label = task.label;
+        const steps = task.steps;
+        if (!steps.length) continue;
+        const vp = computeMediaViewportJs(steps, plan.opts);
+        const { outW, outH } = computeMediaOutputDimsJs(vp, plan.opts);
+        const prefixDir = task.subDir ? `${task.subDir}/` : "";
+
+        if (plan.meta.id === "gif") {
+          const framesRgba = [];
+          for (let i = 0; i < steps.length; i++) {
+            if (job.cancelled) { job.progress.status = "cancelled"; return; }
+            framesRgba.push(renderStepRgbaModeJs(steps[i], textures, vp, outW, outH, plan.opts, bgRgb, effTrans, false));
+            job.progress.current = Math.min(plan.totalFrames, doneFrames + Math.round(((i + 1) / steps.length) * steps.length * 0.6));
+            job.progress.percent = Math.min(99, Math.round((job.progress.current / plan.totalFrames) * 100));
+            if (i % 2 === 1) await yieldFrame();
+          }
+          const { palette, transIdx } = buildGifPaletteJs(
+            framesRgba,
+            Number(plan.opts.colors || 256),
+            effTrans,
+            Number(plan.opts.alphaThreshold ?? 8),
+            Number(plan.opts.quality ?? 10),
+          );
+          const lookup = new PaletteLookupJs(palette, transIdx);
+          const indexed = [];
+          for (let i = 0; i < framesRgba.length; i++) {
+            if (job.cancelled) { job.progress.status = "cancelled"; return; }
+            indexed.push([mapFrameToIndicesJs(framesRgba[i], outW, outH, lookup, transIdx, plan.opts), steps[i].delayCs]);
+            if (i % 3 === 2) await yieldFrame();
+          }
+          const bytes = encodeGif89aJs(outW, outH, palette, transIdx, plan.opts.forever !== false, indexed);
+          pendingFiles.push({ relPath: task.fileName, bytes, mime: plan.meta.mime });
+          doneFrames += steps.length;
+        } else if (plan.meta.id === "png") {
+          if (plan.opts.packAtlas) {
+            const framesRgba = [];
+            for (let i = 0; i < steps.length; i++) {
+              if (job.cancelled) { job.progress.status = "cancelled"; return; }
+              framesRgba.push(renderStepRgbaModeJs(steps[i], textures, vp, outW, outH, plan.opts, bgRgb, effTrans, true));
+              job.progress.current = Math.min(plan.totalFrames, doneFrames + i + 1);
+              job.progress.percent = Math.min(99, Math.round((job.progress.current / plan.totalFrames) * 100));
+              if (i % 2 === 1) await yieldFrame();
+            }
+            const { sheet, sheetW, sheetH, atlasText } = packFramesToSpriteSheetJs(framesRgba, outW, outH, task.label);
+            const pngBytes = await encodePngBytes(sheet, sheetW, sheetH, effTrans);
+            pendingFiles.push({ relPath: `${prefixDir}${task.label}.png`, bytes: pngBytes, mime: "image/png" });
+            pendingFiles.push({ relPath: `${prefixDir}${task.label}.atlas`, bytes: new TextEncoder().encode(atlasText), mime: "text/plain" });
+            doneFrames += steps.length;
+          } else {
+            for (let i = 0; i < steps.length; i++) {
+              if (job.cancelled) { job.progress.status = "cancelled"; return; }
+              const rgba = renderStepRgbaModeJs(steps[i], textures, vp, outW, outH, plan.opts, bgRgb, effTrans, true);
+              const bytes = await encodePngBytes(rgba, outW, outH, effTrans);
+              pendingFiles.push({ relPath: `${prefixDir}${seqFrameNameJs(task.label, i, steps.length, "png")}`, bytes, mime: "image/png" });
+              doneFrames++;
+              job.progress.current = doneFrames;
+              job.progress.percent = Math.min(99, Math.round((doneFrames / plan.totalFrames) * 100));
+              if (i % 2 === 1) await yieldFrame();
+            }
+          }
+        } else if (plan.meta.id === "jpeg") {
+          for (let i = 0; i < steps.length; i++) {
+            if (job.cancelled) { job.progress.status = "cancelled"; return; }
+            const rgba = renderStepRgbaModeJs(steps[i], textures, vp, outW, outH, plan.opts, bgRgb, false, false);
+            const bytes = await encodeJpegBytes(rgba, outW, outH, Number(plan.opts.mediaQuality ?? 90));
+            pendingFiles.push({ relPath: `${prefixDir}${seqFrameNameJs(task.label, i, steps.length, "jpg")}`, bytes, mime: "image/jpeg" });
+            doneFrames++;
+            job.progress.current = doneFrames;
+            job.progress.percent = Math.min(99, Math.round((doneFrames / plan.totalFrames) * 100));
+            if (i % 2 === 1) await yieldFrame();
+          }
+        } else if (plan.meta.id === "psd") {
+          for (let i = 0; i < steps.length; i++) {
+            if (job.cancelled) { job.progress.status = "cancelled"; return; }
+            const composite = renderStepRgbaModeJs(steps[i], textures, vp, outW, outH, plan.opts, bgRgb, effTrans, true);
+            const layers = renderPsdLayersForStepJs(steps[i], textures, vp, outW, outH, plan.opts, bgRgb, composite);
+            const bytes = encodePsdBytes(outW, outH, layers, composite);
+            pendingFiles.push({ relPath: `${prefixDir}${seqFrameNameJs(task.label, i, steps.length, "psd")}`, bytes, mime: plan.meta.mime });
+            doneFrames++;
+            job.progress.current = doneFrames;
+            job.progress.percent = Math.min(99, Math.round((doneFrames / plan.totalFrames) * 100));
+            await yieldFrame();
+          }
+        } else if (plan.meta.id === "apng") {
+          const baseCsCeil = Math.ceil(100 / Math.max(1, plan.fps));
+          const apngFrames = [];
+          for (let i = 0; i < steps.length; i++) {
+            if (job.cancelled) { job.progress.status = "cancelled"; return; }
+            const rgba = renderStepRgbaModeJs(steps[i], textures, vp, outW, outH, plan.opts, bgRgb, effTrans, true);
+            const hasPause = Number(plan.opts.pauseAfter || 0) > 1e-4 && steps[i].delayCs > baseCsCeil + 1;
+            apngFrames.push({ rgba, delayNum: hasPause ? steps[i].delayCs : 1, delayDen: hasPause ? 100 : Math.min(65535, plan.fps) });
+            job.progress.current = Math.min(plan.totalFrames, doneFrames + Math.round((i + 1) * 0.7));
+            job.progress.percent = Math.min(99, Math.round((job.progress.current / plan.totalFrames) * 100));
+            if (i % 2 === 1) await yieldFrame();
+          }
+          const bytes = await encodeApngBytes(apngFrames, outW, outH, effTrans, plan.opts.forever !== false);
+          pendingFiles.push({ relPath: task.fileName, bytes, mime: plan.meta.mime });
+          doneFrames += steps.length;
+        } else {
+          // AVI, MOV, MP4
+          const framesRgba = [];
+          for (let i = 0; i < steps.length; i++) {
+            if (job.cancelled) { job.progress.status = "cancelled"; return; }
+            framesRgba.push(renderStepRgbaModeJs(steps[i], textures, vp, outW, outH, plan.opts, bgRgb, effTrans, true));
+            job.progress.current = Math.min(plan.totalFrames, doneFrames + Math.round((i + 1) * 0.7));
+            job.progress.percent = Math.min(99, Math.round((job.progress.current / plan.totalFrames) * 100));
+            if (i % 2 === 1) await yieldFrame();
+          }
+          const expanded = expandVideoPauseFramesJs(framesRgba, steps, plan.fps, Number(plan.opts.pauseAfter || 0));
+          const q = Math.max(1, Math.min(100, Number(plan.opts.mediaQuality ?? 90)));
+          const bytes = plan.meta.id === "avi"
+            ? await encodeAviBytes(expanded, outW, outH, plan.fps, plan.opts.videoEncoding || "png", effTrans, q)
+            : plan.meta.id === "mov"
+              ? await encodeMovBytes(expanded, outW, outH, plan.fps, plan.opts.videoEncoding || "png", effTrans, q)
+              : await encodeMp4Bytes(expanded, outW, outH, plan.fps, plan.opts.videoEncoding || "h264", q);
+          pendingFiles.push({ relPath: task.fileName, bytes, mime: plan.meta.mime });
+          doneFrames += steps.length;
+        }
+        job.progress.current = Math.min(plan.totalFrames, doneFrames);
+        job.progress.percent = Math.min(99, Math.round((job.progress.current / plan.totalFrames) * 100));
+      }
+
+      if (job.cancelled) { job.progress.status = "cancelled"; return; }
+
+      const written = [];
+      const hasNativeFs = Boolean(fileHandlesByPath.get(normPath(plan.rawOut)) || resolveDirHandleForOutput(plan.rawOut));
+      if (!hasNativeFs && pendingFiles.length > 4) {
+        // Bundle multi-frame sequences into a single ZIP for smooth browser download
+        const zipName = `${plan.initialLabel}_${plan.meta.id}.zip`;
+        const zipBytes = buildZipArchive(pendingFiles.map(f => ({ name: f.relPath, bytes: f.bytes })));
+        await triggerBrowserDownloadStaggered(zipName, zipBytes, "application/zip");
+        written.push(`download://${zipName}`);
+        plan.warnings.push(`Bundled ${pendingFiles.length} ${plan.meta.name} files into ${zipName} for browser download.`);
+      } else {
+        for (const f of pendingFiles) {
+          written.push(await writeExportOutput(plan.rawOut, f.relPath, f.bytes, f.mime));
+        }
+      }
+
+      job.progress.files = written;
+      job.progress.warnings = plan.warnings;
+      job.progress.current = plan.totalFrames;
+      job.progress.percent = 100;
+      job.progress.status = "done";
+      job.lastOutputs = pendingFiles;
+    } catch (err) {
+      job.progress.status = "error";
+      job.progress.error = String(err?.message || err);
+    }
   }
 
   async function invoke(cmd, args = {}) {
@@ -8175,11 +11206,76 @@
         return steps[idx];
       }
 
-      case "export_gif":
-      case "start_gif_export":
-      case "get_gif_export_progress":
-      case "cancel_gif_export":
-        throw new Error("Image/Video export (GIF, PNG, APNG, PSD, JPEG, AVI, MOV, MP4) requires the Rust backend (run the Desktop GUI or `spine_toolkit_web`).");
+      case "start_gif_export": {
+        const s = requireSession();
+        const opts = args.options || args || {};
+        const plan = buildMediaExportPlanJs(s, opts);
+        const jobId = webMediaJobSeq++;
+        const job = {
+          id: jobId,
+          cancelled: false,
+          lastOutputs: [],
+          progress: {
+            jobId,
+            status: "running",
+            label: plan.initialLabel,
+            current: 0,
+            total: plan.totalFrames,
+            percent: 0,
+            files: [],
+            warnings: [...plan.warnings],
+            openTarget: null,
+            error: null,
+          },
+        };
+        webMediaJobs.set(jobId, job);
+        job.promise = executeWebMediaJob(job, s, plan);
+        return { ...job.progress };
+      }
+
+      case "get_gif_export_progress": {
+        const jobId = Number(args.jobId ?? args.job_id);
+        const job = webMediaJobs.get(jobId);
+        if (!job) throw new Error(`Export job #${jobId} not found.`);
+        return { ...job.progress };
+      }
+
+      case "cancel_gif_export": {
+        const jobId = Number(args.jobId ?? args.job_id);
+        const job = webMediaJobs.get(jobId);
+        if (!job) throw new Error(`Export job #${jobId} not found.`);
+        job.cancelled = true;
+        if (job.progress.status === "running") job.progress.status = "cancelled";
+        return { ...job.progress };
+      }
+
+      case "export_gif": {
+        const s = requireSession();
+        const opts = args.options || args || {};
+        const plan = buildMediaExportPlanJs(s, opts);
+        const jobId = webMediaJobSeq++;
+        const job = {
+          id: jobId,
+          cancelled: false,
+          lastOutputs: [],
+          progress: {
+            jobId,
+            status: "running",
+            label: plan.initialLabel,
+            current: 0,
+            total: plan.totalFrames,
+            percent: 0,
+            files: [],
+            warnings: [...plan.warnings],
+            openTarget: null,
+            error: null,
+          },
+        };
+        webMediaJobs.set(jobId, job);
+        await executeWebMediaJob(job, s, plan);
+        if (job.progress.status === "error") throw new Error(job.progress.error || "Media export failed.");
+        return { files: job.progress.files, warnings: job.progress.warnings };
+      }
 
       case "pack_texture_atlas":
       case "unpack_texture_atlas":
@@ -8240,7 +11336,7 @@
           } else if (isV41) {
             outBytes = encode41SkelFromJson(prepared, noness);
           } else {
-            throw new Error("Static browser build cannot run the C++ Spine 3.8 binary encoder; choose 4.3.26, 4.1.24, or JSON, or run `spine_toolkit_web` to export binary 3.8.");
+            outBytes = encode38SkelFromJson(prepared, noness);
           }
         } else {
           const text = (jfmt === "javascript" || jfmt === "minimal")
@@ -8286,6 +11382,7 @@
     read38SkelToJson,
     encode43SkelFromJson,
     encode41SkelFromJson,
+    encode38SkelFromJson,
     convert43To38,
     convert38To43,
     convert41To38,
@@ -8293,6 +11390,15 @@
     convert41To43,
     convert43To41,
     evaluateSessionPose,
+    encodePngBytes,
+    encodeJpegBytes,
+    encodeApngBytes,
+    encodePsdBytes,
+    encodeGif89aJs,
+    encodeAviBytes,
+    encodeMovBytes,
+    encodeMp4Bytes,
+    buildZipArchive,
   };
 
   global.SpineWebStandalone = api;
