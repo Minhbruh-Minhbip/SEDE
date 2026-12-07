@@ -1,0 +1,2208 @@
+<!doctype html>
+<html lang="en">
+
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#11131a" />
+  <title>Spine Export Data Editor (Web)</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+
+<body>
+  <main class="shell">
+    <header class="topbar">
+      <div class="topbar-left">
+        <div class="file-menu-wrap brand-menu-wrap">
+          <button id="brandMenuBtn" class="brand brand-menu-btn" type="button" aria-expanded="false" aria-haspopup="menu"
+            title="Open File menu (Import Data / Export / Settings)">
+            <img src="icon.ico" alt="Logo" width="32">
+            <div class="brand-text">
+              <p class="eyebrow">Minhbruh-Minhbip presents</p>
+              <h1>Spine Export Data Editor</h1>
+            </div>
+            <span class="menu-caret brand-menu-caret"></span>
+          </button>
+          <div id="fileMenuPopover" class="file-menu-popover hidden" role="menu">
+            <button id="menuImportDataBtn" class="file-menu-item" type="button" role="menuitem">
+              <span class="file-menu-ico">
+                <svg viewBox="0 0 16 16" aria-hidden="true">
+                  <path fill="#e3e7f1" d="M3 1.5h6.5L13 5v9.5H3V1.5z" />
+                  <path fill="#5ee34e" d="M13.5 9.2H9V7.3L5.6 10.2 9 13.1v-1.9h4.5z" />
+                </svg>
+              </span>
+              <span class="file-menu-label">Import Data...</span>
+              <span class="file-menu-shortcut">Ctrl+I</span>
+            </button>
+            <button id="menuExportBtn" class="file-menu-item" type="button" role="menuitem">
+              <span class="file-menu-ico">
+                <svg viewBox="0 0 16 16" aria-hidden="true">
+                  <path fill="#e3e7f1" d="M3 1.5h6.5L13 5v9.5H3V1.5z" />
+                  <path fill="#f56e36" d="M6.5 9.2H11V7.3l3.4 2.9L11 13.1v-1.9H6.5z" />
+                </svg>
+              </span>
+              <span class="file-menu-label">Export...</span>
+              <span class="file-menu-shortcut">Ctrl+E</span>
+            </button>
+            <button id="menuTexturePackerBtn" class="file-menu-item" type="button" role="menuitem">
+              <span class="file-menu-ico">
+                <svg viewBox="0 0 16 16" aria-hidden="true">
+                  <rect x="2" y="2" width="5.5" height="5.5" rx="0.8" fill="#58b9f0" />
+                  <rect x="8.5" y="2" width="5.5" height="3.2" rx="0.8" fill="#8ce063" />
+                  <rect x="8.5" y="6.2" width="5.5" height="7.8" rx="0.8" fill="#f2a24b" />
+                  <rect x="2" y="8.5" width="5.5" height="5.5" rx="0.8" fill="#d9e0ee" />
+                </svg>
+              </span>
+              <span class="file-menu-label">Texture Packer...</span>
+              <span class="file-menu-shortcut">Ctrl+P</span>
+            </button>
+            <div class="file-menu-divider" role="separator"></div>
+            <button id="menuSettingsBtn" class="file-menu-item" type="button" role="menuitem">
+              <span class="file-menu-ico">
+                <svg viewBox="0 0 16 16" aria-hidden="true">
+                  <rect x="2" y="2.2" width="12" height="11.6" rx="1.6" fill="#d9dde8" stroke="#2a2d35"
+                    stroke-width="0.9" />
+                  <rect x="3.8" y="4.2" width="2.5" height="2.5" rx="0.4" fill="#3a3d46" />
+                  <rect x="7.4" y="4.7" width="4.8" height="1.5" rx="0.4" fill="#3a3d46" />
+                  <rect x="3.8" y="7.8" width="2.5" height="2.2" rx="0.4" fill="#3a3d46" />
+                  <rect x="7.4" y="8.2" width="4.8" height="1.4" rx="0.4" fill="#3a3d46" />
+                  <rect x="3.8" y="10.9" width="4.2" height="1.4" rx="0.4" fill="#3a3d46" />
+                  <rect x="9.0" y="10.9" width="3.2" height="1.4" rx="0.4" fill="#3a3d46" />
+                </svg>
+              </span>
+              <span class="file-menu-label">Settings...</span>
+              <span class="file-menu-shortcut">F12</span>
+            </button>
+          </div>
+        </div>
+        <div class="topbar-history-actions" role="group" aria-label="History">
+          <button id="undoBtn" class="nav-action-btn" type="button" disabled title="Undo (Ctrl+Z)">
+            <span class="btn-icon">↶</span>
+          </button>
+          <button id="redoBtn" class="nav-action-btn" type="button" disabled title="Redo (Ctrl+Y / Ctrl+Shift+Z)">
+            <span class="btn-icon">↷</span>
+          </button>
+        </div>
+      </div>
+      <div class="topbar-meta">
+        <div id="minimizedViewsTray" class="minimized-views-tray" aria-label="Minimized views"></div>
+        <button id="minimizeAllViewsBtn" class="topbar-views-icon-btn" type="button" aria-pressed="false"
+          title="Minimize / restore all views (F9)">
+          <svg viewBox="0 0 16 16" aria-hidden="true">
+            <rect x="2" y="2.5" width="12" height="11" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.3" />
+            <line x1="4.5" y1="10.8" x2="11.5" y2="10.8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+          </svg>
+        </button>
+        <div class="views-menu-wrap">
+          <button id="viewsMenuBtn" class="topbar-views-btn" type="button" aria-expanded="false" aria-haspopup="menu"
+            title="Show, hide, or reset workspace views">
+            <span>Views</span>
+            <span class="menu-caret"></span>
+          </button>
+          <div id="viewsMenuPopover" class="views-menu-popover hidden" role="menu">
+            <div class="views-menu-title">Workspace Views</div>
+            <div id="viewsMenuList" class="views-menu-list"></div>
+            <div class="views-menu-div"></div>
+            <button id="viewsResetLayoutBtn" class="views-menu-item reset" type="button">↺ Reset Layout</button>
+          </div>
+        </div>
+        <span id="titleBarFpsBadge" class="fps-title-badge hidden" title="Editor FPS">60 FPS</span>
+        <span id="envVersionTag" class="version-tag">WEB</span>
+      </div>
+    </header>
+
+    <section id="workspaceRoot" class="workspace spine-views-workspace">
+      <!-- Left Dock Column (left-top + left-bottom split) -->
+      <aside id="dockColumnLeft" class="docked-panel spine-dock-col spine-dock-col-left hidden" data-dock-col="left">
+        <section id="dockPaneLeftTop" class="spine-dock-pane hidden" data-dock-id="left-top">
+          <div class="spine-dock-tabbar" data-dock-tabbar="left-top"></div>
+          <div class="spine-dock-body" data-dock-body="left-top"></div>
+        </section>
+        <div id="resizerLeftSplit" class="resizer-h spine-split-resizer hidden" data-split-resizer="left" title="Drag to resize split"></div>
+        <section id="dockPaneLeftBottom" class="spine-dock-pane hidden" data-dock-id="left-bottom">
+          <div class="spine-dock-tabbar" data-dock-tabbar="left-bottom"></div>
+          <div class="spine-dock-body" data-dock-body="left-bottom"></div>
+        </section>
+      </aside>
+      <div id="resizerLeftCol" class="resizer-v hidden" data-col-resizer="left" title="Drag to resize left dock"></div>
+
+      <!-- Docked Main Area: Optional Top Dock + Center Viewport + Bottom Row (bottom-left + bottom-right) -->
+      <section class="docked-main-area">
+        <section id="dockPaneTop" class="docked-panel spine-dock-pane spine-dock-top hidden" data-dock-id="top">
+          <div class="spine-dock-tabbar" data-dock-tabbar="top"></div>
+          <div class="spine-dock-body" data-dock-body="top"></div>
+        </section>
+        <div id="resizerTopDock" class="resizer-h hidden" data-row-resizer="top" title="Drag to resize top dock"></div>
+
+        <div id="workspaceViewportHost" class="workspace-main">
+          <section class="panel viewport-panel">
+            <div class="viewport-toolbar">
+              <button id="poseModeToggle" class="button button-secondary pose-mode-btn" type="button"
+                title="Switch between Setup Pose and Animate Pose">Setup</button>
+              <div class="workspace-title-row">
+                <h3 id="workspaceTitle">Spine 2D Workspace</h3>
+                <div id="workspaceVersionBadges" class="workspace-version-badges hidden" aria-label="Imported Spine version"></div>
+              </div>
+            </div>
+            <div class="viewport-stage">
+              <canvas id="workspaceGpuCanvas" class="workspace-gpu-canvas hidden" aria-hidden="true"></canvas>
+              <canvas id="workspaceCanvas" width="960" height="540"></canvas>
+            </div>
+            <div class="viewport-bottom-left" aria-label="Transform, Options, and Tools">
+              <section id="workspaceTransformPanel" class="panel transform-panel" aria-label="Transform">
+                <div class="transform-spine-card">
+                  <div id="transformTitle" class="transform-vert-label" title="Transform">Transform</div>
+                  <div class="transform-rows">
+                    <div class="transform-row" data-tool-row="rotate">
+                      <button class="transform-mode" type="button" data-transform-tool="rotate" title="Rotate">↻
+                        <span>Rotate</span></button>
+                      <input type="number" step="any" data-transform-field="rotation" aria-label="Rotation" disabled />
+                      <span class="transform-unit">°</span>
+                      <button class="key-save-btn unkeyed" type="button" data-key-prop="rotate"
+                        title="Key Rotate at current frame" aria-label="Key Rotate" disabled>
+                        <svg viewBox="0 0 16 16" aria-hidden="true">
+                          <path
+                            d="M5.6 5.2a3.4 3.4 0 1 1 2.5 5.7l1.1 1.1h1.7v1.7h1.8V15h1.8v-2.1L8.9 7.3a3.4 3.4 0 0 1-3.3-2.1zm-.9-.9a1.4 1.4 0 1 0 2 2 1.4 1.4 0 0 0-2-2z" />
+                        </svg>
+                      </button>
+                    </div>
+                    <div class="transform-row" data-tool-row="move">
+                      <button class="transform-mode" type="button" data-transform-tool="move" title="Translate">✥
+                        <span>Translate</span></button>
+                      <input type="number" step="any" data-transform-field="x" aria-label="Translate X" disabled />
+                      <input type="number" step="any" data-transform-field="y" aria-label="Translate Y" disabled />
+                      <button class="key-save-btn unkeyed" type="button" data-key-prop="translate"
+                        title="Key Translate at current frame" aria-label="Key Translate" disabled>
+                        <svg viewBox="0 0 16 16" aria-hidden="true">
+                          <path
+                            d="M5.6 5.2a3.4 3.4 0 1 1 2.5 5.7l1.1 1.1h1.7v1.7h1.8V15h1.8v-2.1L8.9 7.3a3.4 3.4 0 0 1-3.3-2.1zm-.9-.9a1.4 1.4 0 1 0 2 2 1.4 1.4 0 0 0-2-2z" />
+                        </svg>
+                      </button>
+                    </div>
+                    <div class="transform-row" data-tool-row="scale">
+                      <button class="transform-mode" type="button" data-transform-tool="scale" title="Scale">▧
+                        <span>Scale</span></button>
+                      <input type="number" step="any" data-transform-field="scale_x" aria-label="Scale X" disabled />
+                      <input type="number" step="any" data-transform-field="scale_y" aria-label="Scale Y" disabled />
+                      <button class="key-save-btn unkeyed" type="button" data-key-prop="scale"
+                        title="Key Scale at current frame" aria-label="Key Scale" disabled>
+                        <svg viewBox="0 0 16 16" aria-hidden="true">
+                          <path
+                            d="M5.6 5.2a3.4 3.4 0 1 1 2.5 5.7l1.1 1.1h1.7v1.7h1.8V15h1.8v-2.1L8.9 7.3a3.4 3.4 0 0 1-3.3-2.1zm-.9-.9a1.4 1.4 0 1 0 2 2 1.4 1.4 0 0 0-2-2z" />
+                        </svg>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </section>
+              <section id="workspaceOptionsPanel" class="panel options-panel" aria-label="Options">
+                <div class="options-spine-card">
+                  <div class="options-vert-label" aria-hidden="true">Options</div>
+                  <div class="options-grid">
+                    <div class="options-col-icons">
+                      <span class="opt-hdr-icon" title="Selectable">
+                        <svg viewBox="0 0 16 16" aria-hidden="true">
+                          <path d="M4 2v10.5l2.7-2.6 1.9 4.1 1.6-.8-1.9-4h3.9z" />
+                        </svg>
+                      </span>
+                      <span class="opt-hdr-icon" title="Visible">
+                        <svg viewBox="0 0 16 16" aria-hidden="true">
+                          <path
+                            d="M8 3.2C4.3 3.2 1.5 6 1 8c.5 2 3.3 4.8 7 4.8s6.5-2.8 7-4.8c-.5-2-3.3-4.8-7-4.8zm0 7.6A2.8 2.8 0 1 1 8 5.2a2.8 2.8 0 0 1 0 5.6zm0-4.2a1.4 1.4 0 1 0 0 2.8 1.4 1.4 0 0 0 0-2.8z" />
+                        </svg>
+                      </span>
+                      <span class="opt-hdr-icon" title="Show Name">
+                        <svg viewBox="0 0 16 16" aria-hidden="true">
+                          <path d="M2 7.6 7.6 2H14v6.4L8.4 14 2 7.6zm9-2.6a1 1 0 1 0 2 0 1 1 0 0 0-2 0z" />
+                        </svg>
+                      </span>
+                    </div>
+                    <div class="options-row" data-option-target="bones">
+                      <span class="options-row-label">Bones</span>
+                      <button type="button" class="opt-dot active" data-opt-group="bones" data-opt-key="selectable"
+                        aria-pressed="true" title="Allow selecting bones in viewport"></button>
+                      <button type="button" class="opt-dot active" data-opt-group="bones" data-opt-key="visible"
+                        aria-pressed="true" title="Show bones in viewport"></button>
+                      <button type="button" class="opt-dot" data-opt-group="bones" data-opt-key="showName"
+                        aria-pressed="false" title="Show all bone names"></button>
+                    </div>
+                    <div class="options-row" data-option-target="images">
+                      <span class="options-row-label">Images</span>
+                      <button type="button" class="opt-dot" data-opt-group="images" data-opt-key="selectable"
+                        aria-pressed="false" title="Allow selecting attachments in viewport"></button>
+                      <button type="button" class="opt-dot active" data-opt-group="images" data-opt-key="visible"
+                        aria-pressed="true" title="Show attachments / images"></button>
+                      <button type="button" class="opt-dot" data-opt-group="images" data-opt-key="showName"
+                        aria-pressed="false" title="Show attachment names"></button>
+                    </div>
+                  </div>
+                </div>
+              </section>
+              <section id="workspaceToolsPanel" class="panel tools-panel" aria-label="Tools">
+                <div class="tools-spine-card">
+                  <div class="tools-vert-label" aria-hidden="true">Tools</div>
+                  <div class="tools-rows">
+                    <button class="tool-button tools-mode-btn active" type="button" data-tool="select"
+                      aria-pressed="true" title="Select / Exit tool (Esc)">
+                      <svg viewBox="0 0 16 16" aria-hidden="true">
+                        <path d="M4 2v10.5l2.7-2.6 1.9 4.1 1.6-.8-1.9-4h3.9z" />
+                      </svg>
+                      <span>Select</span>
+                    </button>
+                    <button class="tool-button tools-mode-btn" type="button" data-tool="create-bone"
+                      aria-pressed="false" title="Drag in viewport to create a bone (click again or press Esc to exit)">
+                      <svg viewBox="0 0 16 16" aria-hidden="true">
+                        <path d="M4.2 10.6a1.8 1.8 0 1 0 1.2 1.2l5.2-5.2a1.8 1.8 0 1 0-1.2-1.2l-5.2 5.2z" />
+                      </svg>
+                      <span>Create Bone</span>
+                    </button>
+                  </div>
+                </div>
+              </section>
+            </div>
+            <div id="viewportEditMeshBar" class="viewport-edit-mesh-bar hidden" role="toolbar" aria-label="Edit Mesh tools">
+              <span id="viewportEditMeshTitle" class="vem-title">Edit Mesh</span>
+              <span class="vem-sep"></span>
+              <div class="vem-tool-group" role="group" aria-label="Mesh tool">
+                <button class="vem-btn active" type="button" data-mesh-subtool="modify" title="Modify vertices (select, box-select, drag)">Modify</button>
+                <button class="vem-btn" type="button" data-mesh-subtool="create" title="Create vertices (click hull/interior) or orange edges (click/drag A→B)">Create</button>
+                <button class="vem-btn" type="button" data-mesh-subtool="delete" title="Delete vertex or orange manual edge">Delete</button>
+              </div>
+              <span class="vem-sep"></span>
+              <label class="spine-check vem-check" title="Unchecked: edit cutout &amp; recompute UVs. Checked: deform vertices keeping UVs fixed.">
+                <input id="viewportMeshDeformed" type="checkbox" />
+                <span>Deformed</span>
+              </label>
+              <button id="viewportKeyDeformBtn" class="vem-btn accent hidden" type="button" title="Key current mesh vertex deformation at playhead">Key Deform</button>
+              <span id="viewportEditMeshStats" class="vem-stats"></span>
+              <button id="viewportEditMeshDoneBtn" class="vem-btn done" type="button" title="Exit Edit Mesh mode (Esc)">Done</button>
+            </div>
+            <div id="workspaceStatus" class="viewport-status">Go to File &gt; Import Data (Ctrl+I) and select a Spine
+              folder to open the workspace.</div>
+          </section>
+        </div>
+
+        <!-- Horizontal resizer handle for Bottom Dock Row -->
+        <div id="bottomResizer" class="resizer-h hidden" data-row-resizer="bottom" title="Drag to resize bottom dock"></div>
+
+        <!-- Docked Bottom Row (supports bottom-left & bottom-right side-by-side split!) -->
+        <div id="dockRowBottom" class="spine-dock-row spine-dock-row-bottom hidden" data-dock-row="bottom">
+          <section id="dockPaneBottomLeft" class="docked-panel spine-dock-pane hidden" data-dock-id="bottom-left">
+            <div class="spine-dock-tabbar" data-dock-tabbar="bottom-left"></div>
+            <div class="spine-dock-body" data-dock-body="bottom-left">
+              <!-- Timeline View Content -->
+              <div id="dockTimelineContent" class="dock-tab-content">
+                <section id="dockedTimelinePanel" class="timeline-view-inner">
+                  <div class="timeline-header-bar">
+                    <div class="timeline-controls-group">
+                      <div id="workspaceAnimationPicker" class="anim-picker-wrap">
+                        <select id="workspaceAnimation" class="sr-only-select" aria-hidden="true" tabindex="-1"
+                          disabled></select>
+                        <button id="workspaceAnimationTrigger" class="spine-btn spine-new-btn anim-picker-trigger" type="button"
+                          aria-haspopup="listbox" aria-expanded="false" disabled title="Select animation">
+                          <span class="ico-cyan anim-picker-ico" aria-hidden="true">▶</span>
+                          <span id="workspaceAnimationLabel" class="anim-picker-label">(No animation)</span>
+                        </button>
+                        <div id="workspaceAnimationMenu" class="anim-recycled-popover hidden" role="dialog"
+                          aria-label="Animation list">
+                          <div class="anim-recycled-hdr">
+                            <input id="workspaceAnimationFilter" class="anim-recycled-filter" type="text"
+                              placeholder="Search animations..." autocomplete="off" />
+                            <span id="workspaceAnimationCount" class="count-pill">0</span>
+                          </div>
+                          <div id="workspaceAnimViewport" class="recycled-list-viewport" role="listbox" tabindex="0">
+                            <div id="workspaceAnimSpacer" class="recycled-list-spacer">
+                              <div id="workspaceAnimPool" class="recycled-list-pool"></div>
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                      <button id="workspacePlay" class="button button-primary" type="button" disabled>▶</button>
+                      <label class="inline-control"><input id="workspaceLoop" type="checkbox" checked /> Loop</label>
+                      <label class="inline-control" for="previewFps">FPS</label>
+                      <input id="previewFps" type="number" min="24" max="90" value="50" />
+                      <button id="workspaceAutoKey" class="gif-action-btn gif-preview-toggle autokey-btn" type="button"
+                        aria-pressed="false" title="Toggle Auto Key: automatically save keyframes when editing">
+                        <svg class="gif-action-ico autokey-ico" viewBox="0 0 16 16" aria-hidden="true">
+                          <path
+                            d="M5.6 5.2a3.4 3.4 0 1 1 2.5 5.7l1.1 1.1h1.7v1.7h1.8V15h1.8v-2.1L8.9 7.3a3.4 3.4 0 0 1-3.3-2.1zm-.9-.9a1.4 1.4 0 1 0 2 2 1.4 1.4 0 0 0-2-2z" />
+                        </svg>
+                        <span>Auto Key</span>
+                      </button>
+                      <button id="deleteKeyframeBtn" class="button button-secondary danger-outline delete-key-compact"
+                        type="button" title="Delete selected keyframes (Delete)" disabled>
+                        <svg viewBox="0 0 16 16" aria-hidden="true">
+                          <path d="M5.5 2.5h5l.6 1H13v1.2H3V3.5h1.9l.6-1zM4.2 5.6h7.6l-.6 8H4.8l-.6-8z" />
+                        </svg>
+                        <span>Delete Key</span>
+                      </button>
+                    </div>
+                    <div class="timeline-readout-group">
+                      <span id="workspaceSelection" class="muted">No selection</span>
+                      <span id="timelineTime" class="timeline-time">Frame 0 / 0</span>
+                      <button id="collapseTimelineBtn" class="dock-collapse-btn" type="button"
+                        title="Minimize Timeline">▼</button>
+                    </div>
+                  </div>
+                  <div class="timeline-dock-body">
+                    <div class="layer-timeline">
+                      <div class="layer-header">
+                        <span class="layer-name-heading">Layers</span>
+                        <div id="timelineRuler" class="timeline-ruler" aria-label="Timeline ruler" title="Drag to scrub time · Scroll on ruler to zoom frame scale"></div>
+                      </div>
+                      <div id="timelineAnimSummaryRow" class="timeline-row timeline-anim-summary-row hidden">
+                        <button id="timelineAnimSummaryLabel" class="timeline-anim-summary-label" type="button" title="Animation summary row · Double-click to select all keyframes in animation"></button>
+                        <div id="timelineAnimSummaryTrack" class="timeline-track timeline-anim-summary-track"></div>
+                      </div>
+                      <div id="workspaceTimeline" class="workspace-timeline empty-state">Select an animation to view keyframes.</div>
+                    </div>
+                  </div>
+                </section>
+              </div>
+            </div>
+          </section>
+          <div id="resizerBottomSplit" class="resizer-v spine-split-resizer hidden" data-split-resizer="bottom" title="Drag to resize split"></div>
+          <section id="dockPaneBottomRight" class="docked-panel spine-dock-pane hidden" data-dock-id="bottom-right">
+            <div class="spine-dock-tabbar" data-dock-tabbar="bottom-right"></div>
+            <div class="spine-dock-body" data-dock-body="bottom-right"></div>
+          </section>
+        </div>
+      </section>
+
+      <!-- Vertical resizer handle for Right Dock Column -->
+      <div id="leftResizer" class="resizer-v" data-col-resizer="right" title="Drag to resize right dock"></div>
+
+      <!-- Docked Right Column (supports right-top & right-bottom vertical split!) -->
+      <aside id="dockedLeftPanel" class="docked-panel docked-left docked-right spine-dock-col spine-dock-col-right" data-dock-col="right">
+        <section id="dockPaneRightTop" class="spine-dock-pane" data-dock-id="right-top">
+          <div class="spine-dock-tabbar" data-dock-tabbar="right-top"></div>
+          <div class="spine-dock-body" data-dock-body="right-top">
+            <div id="dockTreeContent" class="dock-tab-content active">
+          <div class="dock-tree-layout">
+            <section class="panel hierarchy-panel spine-tree-panel" aria-label="Skeleton Tree">
+              <div class="spine-tree-tabbar">
+                <div class="spine-tree-tab active">
+                  <svg class="spine-tree-tab-ico" viewBox="0 0 16 16" aria-hidden="true">
+                    <rect x="2" y="2" width="3.4" height="3.4" rx="0.5" fill="#f39c38" />
+                    <path d="M3.7 5.4v6.9h2.8M3.7 8.4h2.8" fill="none" stroke="#cfd4df" stroke-width="1.2" />
+                    <rect x="6.5" y="6.8" width="3.2" height="3.2" rx="0.5" fill="#59c9f0" />
+                    <rect x="6.5" y="10.7" width="3.2" height="3.2" rx="0.5" fill="#e6eaf2" />
+                    <path d="M9.7 8.4h2.1" stroke="#cfd4df" stroke-width="1.2" />
+                    <rect x="11.6" y="6.8" width="2.8" height="3.2" rx="0.5" fill="#7be06b" />
+                  </svg>
+                  <span>Tree</span>
+                </div>
+                <div class="spine-tree-tab-actions">
+                  <button id="treeViewSettingsBtn" class="spine-tree-hdr-btn" type="button"
+                    title="Tree view settings">
+                    <svg viewBox="0 0 16 16" aria-hidden="true">
+                      <path d="M4 2.5v11M8 2.5v11M12 2.5v11" stroke="currentColor" stroke-width="1.2" />
+                      <rect x="2.6" y="4.5" width="2.8" height="2" rx="0.4" fill="currentColor" />
+                      <rect x="6.6" y="9.5" width="2.8" height="2" rx="0.4" fill="currentColor" />
+                      <rect x="10.6" y="6" width="2.8" height="2" rx="0.4" fill="currentColor" />
+                    </svg>
+                  </button>
+                  <button id="treeOptionsMenuBtn" class="spine-tree-hdr-btn" type="button" aria-expanded="false"
+                    title="Tree options menu">
+                    <svg viewBox="0 0 16 16" aria-hidden="true">
+                      <path d="M2.5 4h11M2.5 8h11M2.5 12h11" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+                    </svg>
+                  </button>
+                </div>
+                <div id="treeOptionsPopover" class="spine-tree-popover hidden" role="menu">
+                  <label class="spine-tree-pop-check">
+                    <input id="treeOptSearchFilters" type="checkbox" checked />
+                    <span>Text search filters</span>
+                  </label>
+                  <label class="spine-tree-pop-check">
+                    <input id="treeOptAutoScroll" type="checkbox" checked />
+                    <span>Auto scroll</span>
+                  </label>
+                  <div class="spine-tree-pop-div"></div>
+                  <button id="treeOptShowAllVis" class="spine-tree-pop-btn" type="button">Show all hidden items</button>
+                  <button id="treeOptExpandAll" class="spine-tree-pop-btn" type="button">Expand all</button>
+                  <button id="treeOptCollapseAll" class="spine-tree-pop-btn" type="button">Collapse all</button>
+                </div>
+              </div>
+
+              <div class="spine-tree-toolbar">
+                <div class="tree-search-wrap">
+                  <svg class="tree-search-ico" viewBox="0 0 16 16" aria-hidden="true">
+                    <circle cx="6.8" cy="6.8" r="4.2" fill="none" stroke="currentColor" stroke-width="1.5" />
+                    <path d="M10.1 10.1L14 14" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
+                  </svg>
+                  <input id="treeSearchInput" class="tree-search-input" type="text" placeholder="Search..."
+                    autocomplete="off" title="Search tree (Enter/F3 next, Shift+Enter/F3 previous, Esc clear)" />
+                  <button id="treeSearchClearBtn" class="tree-search-clear hidden" type="button"
+                    title="Clear search">✕</button>
+                </div>
+
+                <div class="tree-tool-pair">
+                  <button id="treeHistoryBackBtn" class="tree-tool-btn" type="button" disabled
+                    title="Previous selection">
+                    <svg viewBox="0 0 16 16" aria-hidden="true">
+                      <path d="M9.5 3.5L4.5 8l5 4.5v-2.7h3V6.2h-3z" fill="currentColor" />
+                    </svg>
+                  </button>
+                  <button id="treeHistoryFwdBtn" class="tree-tool-btn" type="button" disabled
+                    title="Next selection">
+                    <svg viewBox="0 0 16 16" aria-hidden="true">
+                      <path d="M6.5 3.5l5 4.5-5 4.5v-2.7h-3V6.2h3z" fill="currentColor" />
+                    </svg>
+                  </button>
+                </div>
+
+                <div class="tree-tool-group">
+                  <button id="treeHideBonesBtn" class="tree-tool-btn" type="button" aria-pressed="false"
+                    title="Hide bones (displays slots in Draw Order)">
+                    <svg viewBox="0 0 16 16" aria-hidden="true">
+                      <path d="M3 13l9.2-10.2 1.2 1.2-8 10z" fill="currentColor" />
+                    </svg>
+                  </button>
+                  <button id="treeHideSlotsBtn" class="tree-tool-btn" type="button" aria-pressed="false"
+                    title="Hide slots in tree">
+                    <svg viewBox="0 0 16 16" aria-hidden="true">
+                      <circle cx="8" cy="8" r="4.6" fill="none" stroke="currentColor" stroke-width="1.6" />
+                    </svg>
+                  </button>
+                  <button id="treeHideAttachmentsBtn" class="tree-tool-btn" type="button" aria-pressed="false"
+                    title="Hide attachments in tree">
+                    <svg viewBox="0 0 16 16" aria-hidden="true">
+                      <path d="M11.2 4.8L6.1 9.9a1.4 1.4 0 0 1-2-2l5.3-5.3a2.4 2.4 0 0 1 3.4 3.4l-5.6 5.6a3.4 3.4 0 0 1-4.8-4.8l4.8-4.8"
+                        fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" />
+                    </svg>
+                  </button>
+                  <div class="tree-filter-wrap">
+                    <button id="treeFilterMenuBtn" class="tree-tool-btn tree-filter-btn" type="button"
+                      aria-expanded="false" title="Tree filters (Right-click to toggle filters on/off)">
+                      <svg viewBox="0 0 16 16" aria-hidden="true">
+                        <path d="M2.2 3h11.6L9.4 8.2v4.6l-2.8-1.4V8.2z" fill="#e5b82e" stroke="#22252b"
+                          stroke-width="0.9" stroke-linejoin="round" />
+                      </svg>
+                    </button>
+                    <div id="treeFilterPopover" class="spine-tree-popover tree-filter-popover hidden" role="menu">
+                      <div class="spine-tree-pop-title">Hide in Tree</div>
+                      <label class="spine-tree-pop-check"><input type="checkbox" data-tree-filter="hideBones" /><span>Bones</span></label>
+                      <label class="spine-tree-pop-check"><input type="checkbox" data-tree-filter="hideSlots" /><span>Slots</span></label>
+                      <label class="spine-tree-pop-check"><input type="checkbox" data-tree-filter="hideAttachments" /><span>Attachments</span></label>
+                      <label class="spine-tree-pop-check"><input type="checkbox" data-tree-filter="hideDrawOrder" /><span>Draw Order</span></label>
+                      <label class="spine-tree-pop-check"><input type="checkbox" data-tree-filter="hideConstraints" /><span>Constraints</span></label>
+                      <label class="spine-tree-pop-check"><input type="checkbox" data-tree-filter="hideEvents" /><span>Events</span></label>
+                      <label class="spine-tree-pop-check"><input type="checkbox" data-tree-filter="hideSkins" /><span>Skins</span></label>
+                      <label class="spine-tree-pop-check"><input type="checkbox" data-tree-filter="hideAnimations" /><span>Animations</span></label>
+                      <label class="spine-tree-pop-check"><input type="checkbox" data-tree-filter="hideImages" /><span>Images</span></label>
+                      <div class="spine-tree-pop-div"></div>
+                      <button id="treeFilterResetBtn" class="spine-tree-pop-btn" type="button">Reset filters</button>
+                    </div>
+                  </div>
+                </div>
+
+                <button id="treeAutoScrollBtn" class="tree-tool-btn tree-autoscroll-btn active" type="button"
+                  aria-pressed="true" title="Auto Scroll: reveal selected item (Right-click or press / to reveal now)">
+                  <svg viewBox="0 0 16 16" aria-hidden="true">
+                    <path d="M3 6V3h3M10 3h3v3M3 10v3h3M10 13h3v-3" fill="none" stroke="currentColor" stroke-width="1.5"
+                      stroke-linecap="round" stroke-linejoin="round" />
+                    <rect x="6.6" y="6.6" width="2.8" height="2.8" rx="0.4" fill="currentColor" />
+                  </svg>
+                </button>
+
+                <button id="treeSearchFilterBtn" class="tree-tool-btn active" type="button" aria-pressed="true"
+                  title="Text search filters: hide non-matching nodes while searching">
+                  <svg viewBox="0 0 16 16" aria-hidden="true">
+                    <circle cx="6.8" cy="6.8" r="3.9" fill="none" stroke="#f0c84b" stroke-width="1.5" />
+                    <path d="M9.9 9.9L13.6 13.6" stroke="#f0c84b" stroke-width="1.7" stroke-linecap="round" />
+                    <path d="M5.2 6.8h3.2" stroke="#ffffff" stroke-width="1.3" stroke-linecap="round" />
+                  </svg>
+                </button>
+
+                <div class="tree-tool-pair">
+                  <button id="treeCollapseBtn" class="tree-tool-btn" type="button"
+                    title="Collapse selected (or double-click to collapse all)">
+                    <svg viewBox="0 0 16 16" aria-hidden="true">
+                      <rect x="3" y="3" width="10" height="10" rx="1.4" fill="#d8dce6" stroke="#252830" stroke-width="1" />
+                      <path d="M5.5 8h5" stroke="#252830" stroke-width="1.6" stroke-linecap="round" />
+                    </svg>
+                  </button>
+                  <button id="treeExpandBtn" class="tree-tool-btn" type="button"
+                    title="Expand selected (or double-click to expand all)">
+                    <svg viewBox="0 0 16 16" aria-hidden="true">
+                      <rect x="3" y="3" width="10" height="10" rx="1.4" fill="#d8dce6" stroke="#252830" stroke-width="1" />
+                      <path d="M5.5 8h5M8 5.5v5" stroke="#252830" stroke-width="1.6" stroke-linecap="round" />
+                    </svg>
+                  </button>
+                </div>
+              </div>
+
+              <div class="spine-tree-table">
+                <div class="spine-tree-col-hdr">
+                  <button id="treeHeaderVisBtn" class="spine-tree-col-vis" type="button"
+                    title="Visibility column (click to show all hidden items)">
+                    <svg viewBox="0 0 16 16" aria-hidden="true">
+                      <path d="M8 3.6C4.6 3.6 2 6.1 1.3 8c.7 1.9 3.3 4.4 6.7 4.4s6-2.5 6.7-4.4C14 6.1 11.4 3.6 8 3.6zm0 6.9a2.5 2.5 0 1 1 0-5 2.5 2.5 0 0 1 0 5z"
+                        fill="none" stroke="currentColor" stroke-width="1.2" />
+                      <circle cx="8" cy="8" r="1.2" fill="currentColor" />
+                    </svg>
+                  </button>
+                  <div class="spine-tree-col-key" title="Keyframe column">
+                    <svg viewBox="0 0 16 16" aria-hidden="true">
+                      <circle cx="5.7" cy="5.7" r="2.6" fill="none" stroke="currentColor" stroke-width="1.25" />
+                      <path d="M7.6 7.6L13 13M10.7 10.7l1.5-1.5" fill="none" stroke="currentColor" stroke-width="1.25"
+                        stroke-linecap="round" />
+                    </svg>
+                  </div>
+                  <div class="spine-tree-col-hier">Hierarchy</div>
+                </div>
+                <div id="workspaceTree" class="workspace-tree spine-tree-body empty-state">Import a Spine folder from File &gt; Import Data
+                  (Ctrl+I).</div>
+              </div>
+            </section>
+            <details id="inspectorDrawer" class="panel inspector-drawer hidden" open>
+              <summary><span><span class="eyebrow">INSPECTOR</span><strong
+                    id="inspectorSummaryTitle">Properties</strong></span></summary>
+              <div id="inspectorHost">
+                <div id="inspectorEmptyState" class="inspector-empty">Select an Attachment or Bone to inspect and edit.
+                </div>
+
+                <!-- Attachment Inspector -->
+                <div id="inspectorAttachmentView" class="spine-insp-view hidden">
+                  <div class="spine-insp-header">
+                    <span id="inspAttHeaderTitle" class="spine-insp-title">Attachment</span>
+                    <div class="spine-insp-header-actions">
+                      <button id="inspAttDupBtn" class="spine-ico-btn" type="button" title="Duplicate attachment">
+                        <svg viewBox="0 0 16 16" aria-hidden="true">
+                          <path d="M5 2h8v9H5V2zm-2 3h1v8h7v1H3V5z" />
+                        </svg>
+                      </button>
+                      <button id="inspAttRenameBtn" class="spine-ico-btn" type="button"
+                        title="Rename attachment">R|</button>
+                      <button id="inspAttDeleteBtn" class="spine-ico-btn danger" type="button"
+                        title="Delete attachment">✕</button>
+                    </div>
+                  </div>
+                  <div class="spine-insp-table">
+                    <div class="spine-insp-row">
+                      <div class="spine-insp-key"><span class="insp-ico">🖼</span> Image path</div>
+                      <div class="spine-insp-val">
+                        <input id="inspAttPath" class="spine-insp-input" type="text" placeholder="<attachment>" />
+                      </div>
+                    </div>
+                    <div class="spine-insp-row">
+                      <div class="spine-insp-key"><span class="insp-ico">▤</span> Options</div>
+                      <div class="spine-insp-val spine-insp-checks">
+                        <label class="spine-check"><input id="inspAttOptSelect" type="checkbox" />
+                          <span>Select</span></label>
+                        <label class="spine-check"><input id="inspAttOptExport" type="checkbox" checked />
+                          <span>Export</span></label>
+                        <label class="spine-check"><input id="inspAttOptName" type="checkbox" />
+                          <span>Name</span></label>
+                        <label class="spine-check"><input id="inspAttOptMesh" type="checkbox" />
+                          <span>Mesh</span></label>
+                      </div>
+                    </div>
+                    <div class="spine-insp-row">
+                      <div class="spine-insp-key"><span class="insp-ico">◐</span> Color</div>
+                      <div class="spine-insp-val spine-color-val">
+                        <input id="inspAttColor" class="spine-color-swatch" type="color" value="#ffffff"
+                          title="Attachment RGB Color" />
+                        <input id="inspAttAlpha" class="spine-alpha-input" type="number" min="0" max="1" step="0.05"
+                          value="1" title="Alpha (0..1)" />
+                      </div>
+                    </div>
+                  </div>
+                  <div class="spine-insp-btnbar">
+                    <button id="inspAttEditMeshBtn" class="spine-btn" type="button"><span class="ico-cyan">◰</span> Edit
+                      Mesh</button>
+                    <button id="inspAttResetBtn" class="spine-btn" type="button"><span class="ico-orange">↩</span>
+                      Reset</button>
+                    <button id="inspAttSetParentBtn" class="spine-btn" type="button"><span class="ico-cyan">↖</span> Set
+                      Parent</button>
+                  </div>
+                  <div id="inspAttEditMeshSection" class="insp-subpanel hidden">
+                    <div class="insp-subpanel-hdr">
+                      <span>Edit Mesh</span>
+                      <button id="inspMeshVertToolBtn" class="spine-btn mini" type="button"
+                        title="Toggle Edit Mesh mode in Viewport">Edit Mesh Mode</button>
+                    </div>
+                    <div class="insp-mesh-mode-row" role="group" aria-label="Edit Mesh tool">
+                      <button class="spine-btn mini active" type="button" data-mesh-subtool="modify" title="Select, box-select &amp; move vertices">Modify</button>
+                      <button class="spine-btn mini" type="button" data-mesh-subtool="create" title="Split hull edge, add internal vertex, or draw orange edge">Create</button>
+                      <button class="spine-btn mini" type="button" data-mesh-subtool="delete" title="Click vertex or orange edge to delete">Delete</button>
+                    </div>
+                    <div class="insp-mesh-opts-row">
+                      <label class="spine-check" title="Setup Mode unchecked: updates cutout &amp; UVs. Checked: deforms mesh keeping UVs fixed.">
+                        <input id="meshDeformedCheck" type="checkbox" />
+                        <span>Deformed</span>
+                      </label>
+                      <button id="meshKeyDeformBtn" class="spine-btn mini primary hidden" type="button"
+                        title="Save current vertex deform keyframe at current animation frame">Key Deform</button>
+                    </div>
+                    <div class="insp-mesh-gen-row">
+                      <label for="meshGenerateDensity">Grid Density</label>
+                      <input id="meshGenerateDensity" type="number" min="5" max="100" value="50" />
+                      <button id="meshGenerateBtn" class="spine-btn mini" type="button"
+                        title="Generate internal vertices inside hull and triangulate">Generate</button>
+                    </div>
+                    <div class="insp-subpanel-actions">
+                      <button id="meshNewLinkedBtn" class="spine-btn" type="button"
+                        title="Create a Linked Mesh sharing vertices, edges, UVs &amp; weights">New Linked Mesh</button>
+                      <button id="deleteMeshBtn" class="spine-btn danger" type="button">Delete Mesh</button>
+                    </div>
+                    <details class="insp-mesh-trace-details" open>
+                      <summary>Trace (Auto Mesh)</summary>
+                      <div class="insp-automesh-grid">
+                        <label for="meshParamDetail">Detail</label>
+                        <input id="meshParamDetail" type="number" min="1" max="100" value="100" />
+                        <label for="meshParamConcavity">Concavity</label>
+                        <input id="meshParamConcavity" type="number" min="0" max="100" value="20" />
+                        <label for="meshParamRefinement">Refinement</label>
+                        <input id="meshParamRefinement" type="number" min="0" max="100" value="50" />
+                        <label for="meshParamAlpha">Alpha</label>
+                        <input id="meshParamAlpha" type="number" min="0" max="255" value="8" />
+                        <label for="meshParamPadding">Padding</label>
+                        <input id="meshParamPadding" type="number" min="0" max="16" value="1" />
+                      </div>
+                      <label class="spine-check insp-opt-check"><input id="meshParamOptional" type="checkbox" checked /> <span>Write
+                          edges, width, height</span></label>
+                      <div class="insp-subpanel-actions">
+                        <button id="autoMeshBtn" class="spine-btn primary" type="button">Trace</button>
+                        <button id="meshResetQuadBtn" class="spine-btn" type="button"
+                          title="Reset mesh back to 4-vertex quad">Reset Quad</button>
+                      </div>
+                    </details>
+                    <div class="insp-vertex-row">
+                      <input id="meshComponent" type="number" min="0" step="1" placeholder="Comp"
+                        title="Vertex component index" />
+                      <input id="meshValue" type="number" step="any" placeholder="Val" title="X/Y coordinate value" />
+                      <button id="applyMeshEdit" class="spine-btn mini" type="button">Set</button>
+                    </div>
+                    <p id="meshHint" class="insp-mini-hint">Right-click in viewport to cycle Modify / Create / Delete.</p>
+                  </div>
+                </div>
+
+                <!-- Bone Inspector -->
+                <div id="inspectorBoneView" class="spine-insp-view hidden">
+                  <div class="spine-insp-header">
+                    <span id="inspBoneHeaderTitle" class="spine-insp-title">Bone</span>
+                    <div class="spine-insp-header-actions">
+                      <button id="inspBoneSetParentBtn" class="spine-ico-btn" type="button"
+                        title="Set parent bone">↖</button>
+                      <button id="inspBoneRenameBtn" class="spine-ico-btn" type="button" title="Rename bone">R|</button>
+                      <button id="inspBoneDeleteBtn" class="spine-ico-btn danger" type="button"
+                        title="Delete bone">✕</button>
+                    </div>
+                  </div>
+                  <div class="spine-insp-table">
+                    <div class="spine-insp-row">
+                      <div class="spine-insp-key"><span class="insp-ico">⇅</span> Inherit</div>
+                      <div class="spine-insp-val spine-insp-checks cols-3">
+                        <label class="spine-check"><input id="inspBoneInhRot" type="checkbox" checked />
+                          <span>Rotation</span></label>
+                        <label class="spine-check"><input id="inspBoneInhScale" type="checkbox" checked />
+                          <span>Scale</span></label>
+                        <label class="spine-check"><input id="inspBoneInhReflect" type="checkbox" checked />
+                          <span>Reflection</span></label>
+                      </div>
+                    </div>
+                    <div class="spine-insp-row">
+                      <div class="spine-insp-key"><span class="insp-ico">↔</span> Length</div>
+                      <div class="spine-insp-val">
+                        <input id="inspBoneLength" class="spine-insp-input" type="number" step="any" min="0" />
+                      </div>
+                    </div>
+                    <div class="spine-insp-row">
+                      <div class="spine-insp-key"><span class="insp-ico">ⓘ</span> Icon</div>
+                      <div class="spine-insp-val spine-insp-checks cols-3">
+                        <span id="inspBoneShapeIco" class="insp-bone-glyph">⌖</span>
+                        <label class="spine-check"><input id="inspBoneOptName" type="checkbox" />
+                          <span>Name</span></label>
+                        <label class="spine-check"><input id="inspBoneOptSelect" type="checkbox" checked />
+                          <span>Select</span></label>
+                      </div>
+                    </div>
+                    <div class="spine-insp-row">
+                      <div class="spine-insp-key"><span class="insp-ico">◐</span> Color</div>
+                      <div class="spine-insp-val spine-color-val">
+                        <input id="inspBoneColor" class="spine-color-swatch" type="color" value="#9b9b9b"
+                          title="Bone RGB Color" />
+                        <input id="inspBoneAlpha" class="spine-alpha-input" type="number" min="0" max="1" step="0.05"
+                          value="1" title="Alpha (0..1)" />
+                      </div>
+                    </div>
+                  </div>
+                  <div class="spine-insp-btnbar center">
+                    <div class="spine-new-dropdown-wrap">
+                      <button id="inspBoneNewBtn" class="spine-btn spine-new-btn" type="button" aria-expanded="false">
+                        <span class="ico-plus">+</span> New...
+                      </button>
+                      <div id="inspBoneNewMenu" class="spine-new-menu hidden" role="menu">
+                        <button class="spine-new-item" type="button" data-new-constraint="ik"><span
+                            class="ico-ik">⋀</span> IK Constraint</button>
+                        <button class="spine-new-item" type="button" data-new-constraint="path"><span
+                            class="ico-path">⤨</span> Path Constraint</button>
+                        <button class="spine-new-item" type="button" data-new-constraint="transform"><span
+                            class="ico-tf">⤢</span> Transform Constraint</button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Slot Inspector (kept hidden unless explicitly referenced; Inspector shows only Bone/Attachment) -->
+                <div id="inspectorSlotView" class="spine-insp-view hidden">
+                  <div class="spine-insp-header">
+                    <span id="inspSlotHeaderTitle" class="spine-insp-title">Slot</span>
+                  </div>
+                  <div class="spine-insp-table">
+                    <div class="spine-insp-row">
+                      <div class="spine-insp-key">Bone</div>
+                      <div class="spine-insp-val"><select id="inspSlotBone" class="spine-insp-input"></select></div>
+                    </div>
+                    <div class="spine-insp-row">
+                      <div class="spine-insp-key">Color</div>
+                      <div class="spine-insp-val spine-color-val">
+                        <input id="slotColor" class="spine-color-swatch" type="color" value="#ffffff" />
+                        <input id="slotAlpha" class="spine-alpha-input" type="number" min="0" max="1" step="0.01"
+                          value="1" />
+                      </div>
+                    </div>
+                    <div class="spine-insp-row">
+                      <div class="spine-insp-key">Attachment</div>
+                      <div class="spine-insp-val"><input id="slotAttachment" class="spine-insp-input" type="text"
+                          placeholder="Leave empty to clear" /></div>
+                    </div>
+                  </div>
+                  <div class="spine-insp-btnbar">
+                    <button id="applySlotEdit" class="spine-btn primary" type="button">Apply Slot</button>
+                  </div>
+                </div>
+
+                <!-- Constraint Inspector -->
+                <div id="inspectorConstraintView" class="spine-insp-view hidden">
+                  <div class="spine-insp-header">
+                    <span id="inspConstraintHeaderTitle" class="spine-insp-title">Constraint</span>
+                    <div class="spine-insp-header-actions">
+                      <button id="inspConstraintDeleteBtn" class="spine-ico-btn danger" type="button"
+                        title="Delete constraint">✕</button>
+                    </div>
+                  </div>
+                  <div class="spine-insp-table">
+                    <div class="spine-insp-row">
+                      <div class="spine-insp-key">Property</div>
+                      <div class="spine-insp-val"><select id="constraintProperty" class="spine-insp-input"
+                          disabled></select></div>
+                    </div>
+                    <div class="spine-insp-row">
+                      <div class="spine-insp-key">Value</div>
+                      <div class="spine-insp-val"><input id="constraintValue" class="spine-insp-input" type="text"
+                          disabled /></div>
+                    </div>
+                  </div>
+                  <div class="spine-insp-btnbar">
+                    <button id="applyConstraintEdit" class="spine-btn primary" type="button" disabled>Apply
+                      Constraint</button>
+                  </div>
+                </div>
+
+                <!-- Timeline Keyframe Quick Section -->
+                <div id="inspectorKeyframeView" class="spine-insp-view hidden">
+                  <div class="spine-insp-header">
+                    <span class="spine-insp-title">Keyframe / Curve</span>
+                  </div>
+                  <div class="spine-insp-table">
+                    <div class="spine-insp-row">
+                      <div class="spine-insp-key">Timeline</div>
+                      <div class="spine-insp-val"><select id="timelineSelect" class="spine-insp-input"
+                          disabled></select></div>
+                    </div>
+                    <div class="spine-insp-row">
+                      <div class="spine-insp-key">Frame / Field</div>
+                      <div class="spine-insp-val spine-color-val">
+                        <input id="keyframeIndex" class="spine-alpha-input" type="number" min="0" step="1" disabled />
+                        <select id="keyframeProperty" class="spine-insp-input" disabled></select>
+                      </div>
+                    </div>
+                    <div class="spine-insp-row">
+                      <div class="spine-insp-key">Value</div>
+                      <div class="spine-insp-val"><input id="keyframeValue" class="spine-insp-input" type="text"
+                          disabled /></div>
+                    </div>
+                  </div>
+                  <div class="spine-insp-btnbar">
+                    <button id="applyKeyframeEdit" class="spine-btn primary" type="button" disabled>Apply
+                      Keyframe</button>
+                  </div>
+                </div>
+              </div>
+            </details>
+          </div>
+        </div>
+
+        <div id="dockSkinsContent" class="dock-tab-content">
+          <div class="dock-skins-layout">
+            <aside class="panel skin-browser-list">
+              <div class="detail-heading">
+                <div>
+                  <p class="eyebrow">SKIN LIBRARY</p>
+                  <h3>Skins</h3>
+                </div>
+                <span id="skinTabCount" class="count-pill">0</span>
+              </div>
+              <div class="skin-actions-bar">
+                <button id="applyAllSkinsBtn" class="button-action" type="button" title="Select all skins">Select
+                  All</button>
+                <button id="clearAllSkinsBtn" class="button-action" type="button" title="Clear all skins">Clear</button>
+              </div>
+              <div id="skinTabList" class="skin-tab-list empty-state">Select a skeleton to view skins.</div>
+            </aside>
+          </div>
+        </div>
+
+        <div id="dockGraphContent" class="dock-tab-content">
+          <section class="spine-graph-panel" aria-label="Graph Curve Editor">
+            <!-- Top Spine Graph Toolbar (hideable via View Settings) -->
+            <div id="graphToolbar" class="graph-top-toolbar">
+              <div class="graph-tb-left">
+                <div class="graph-type-group" role="group" aria-label="Curve type">
+                  <button id="graphTypeLinearBtn" class="graph-tool-btn" type="button" title="Linear: constant rate between keyframes">
+                    <svg viewBox="0 0 18 18" aria-hidden="true">
+                      <line x1="3" y1="15" x2="15" y2="3" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+                      <rect x="1.5" y="13.5" width="3" height="3" fill="currentColor" />
+                      <rect x="13.5" y="1.5" width="3" height="3" fill="currentColor" />
+                    </svg>
+                    <span>Linear</span>
+                  </button>
+                  <button id="graphTypeSteppedBtn" class="graph-tool-btn" type="button" title="Stepped: hold value until next keyframe">
+                    <svg viewBox="0 0 18 18" aria-hidden="true">
+                      <polyline points="3,14 11,14 11,4 15,4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+                      <rect x="1.5" y="12.5" width="3" height="3" fill="currentColor" />
+                      <rect x="13.5" y="2.5" width="3" height="3" fill="currentColor" />
+                    </svg>
+                    <span>Stepped</span>
+                  </button>
+                  <button id="graphTypeBezierBtn" class="graph-tool-btn" type="button" title="Bezier: manual smooth curve handles">
+                    <svg viewBox="0 0 18 18" aria-hidden="true">
+                      <path d="M3 15 C 9 15, 9 3, 15 3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+                      <line x1="3" y1="15" x2="9" y2="15" stroke="#5cc4ff" stroke-width="1.2" />
+                      <line x1="15" y1="3" x2="9" y2="3" stroke="#5cc4ff" stroke-width="1.2" />
+                      <circle cx="9" cy="15" r="1.8" fill="#5cc4ff" />
+                      <circle cx="9" cy="3" r="1.8" fill="#5cc4ff" />
+                    </svg>
+                    <span>Bezier</span>
+                  </button>
+                  <button id="graphTypeAutoBtn" class="graph-tool-btn" type="button" title="Auto: automatic smooth tangents without overshoot">
+                    <svg viewBox="0 0 18 18" aria-hidden="true">
+                      <path d="M2 13 C 6 13, 6 5, 9 5 C 12 5, 12 13, 16 13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+                      <polygon points="9,2.2 11.4,6.4 6.6,6.4" fill="#ffbe55" />
+                    </svg>
+                    <span>Auto</span>
+                  </button>
+                </div>
+
+                <span class="graph-util-sep" aria-hidden="true"></span>
+
+                <div class="graph-util-group">
+                  <button id="graphSeparateBtn" class="graph-mini-btn" type="button" aria-pressed="false"
+                    title="Separate handles (off = Aligned; hold Alt while dragging to toggle)">Separate</button>
+                  <button id="graphFlattenBtn" class="graph-mini-btn" type="button"
+                    title="Flatten tangents horizontally at selected keyframe(s)">Flat</button>
+                  <button id="graphShowHandlesBtn" class="graph-mini-btn" type="button" aria-pressed="false"
+                    title="Show Bezier handles for all keyframes">Handles</button>
+                  <span class="graph-util-sep" aria-hidden="true"></span>
+                  <button id="graphCopyBtn" class="graph-mini-btn" type="button" title="Copy current segment curve">Copy</button>
+                  <button id="graphPasteBtn" class="graph-mini-btn" type="button" title="Paste copied curve" disabled>Paste</button>
+                  <button id="graphFlipBtn" class="graph-mini-btn" type="button" title="Flip Ease-In ↔ Ease-Out">Flip</button>
+                  <button id="graphStoreBtn" class="graph-mini-btn" type="button" title="Store reference curve (Ghost)">Store</button>
+                  <button id="graphSwapBtn" class="graph-mini-btn" type="button" title="Swap current curve with stored curve" disabled>Swap</button>
+                </div>
+
+                <span class="graph-util-sep" aria-hidden="true"></span>
+
+                <div class="graph-inline-kv">
+                  <label class="graph-inline-field" title="Selected keyframe frame">
+                    <span>F</span>
+                    <input id="graphKeyFrameInput" type="number" step="1" min="0" disabled />
+                  </label>
+                  <label class="graph-inline-field" title="Selected keyframe value">
+                    <span>V</span>
+                    <input id="graphKeyValueInput" type="number" step="0.1" disabled />
+                  </label>
+                </div>
+
+                <div class="graph-popover-anchor">
+                  <button id="graphPresetsToggleBtn" class="graph-mini-btn" type="button" aria-expanded="false"
+                    title="Curve Presets &amp; Bezier handle coordinates">Presets ▾</button>
+                  <div id="graphPresetsPopover" class="graph-popover graph-presets-popover hidden" role="dialog" aria-label="Curve Presets">
+                    <div class="graph-coords-row" aria-label="Bezier handle normalized coordinates">
+                      <label class="graph-coord-field" title="X1 (cx1: 0..1)">
+                        <span>X1</span>
+                        <input id="graphC1Input" type="number" step="0.01" min="0" max="1" disabled />
+                      </label>
+                      <label class="graph-coord-field" title="Y1 (cy1: anticipation)">
+                        <span>Y1</span>
+                        <input id="graphC2Input" type="number" step="0.01" min="-10" max="10" disabled />
+                      </label>
+                      <label class="graph-coord-field" title="X2 (cx2: 0..1)">
+                        <span>X2</span>
+                        <input id="graphC3Input" type="number" step="0.01" min="0" max="1" disabled />
+                      </label>
+                      <label class="graph-coord-field" title="Y2 (cy2: overshoot)">
+                        <span>Y2</span>
+                        <input id="graphC4Input" type="number" step="0.01" min="-10" max="10" disabled />
+                      </label>
+                    </div>
+                    <div class="graph-presets-hdr">
+                      <span class="eyebrow">CURVE PRESETS</span>
+                      <div class="graph-presets-hdr-right">
+                        <label class="graph-default-wrap" title="Default curve type for new keyframes">
+                          <span>Default:</span>
+                          <select id="graphDefaultCurveSelect" class="graph-default-select">
+                            <option value="linear">Linear</option>
+                            <option value="stepped">Stepped</option>
+                            <option value="smooth">Smooth</option>
+                            <option value="graph">Match Graph</option>
+                          </select>
+                        </label>
+                        <button id="graphSavePresetBtn" class="graph-mini-btn" type="button"
+                          title="Save current Bezier curve as custom preset">+ Save</button>
+                      </div>
+                    </div>
+                    <div id="graphPresetsGrid" class="graph-presets-grid"></div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="graph-tb-right">
+                <div class="graph-popover-anchor">
+                  <button id="graphFilterBtn" class="graph-mini-btn graph-filter-btn" type="button" aria-expanded="false"
+                    title="Filter property types (Right-click to toggle filter on/off)">
+                    <svg viewBox="0 0 16 16" aria-hidden="true" width="11" height="11">
+                      <path d="M2 3h12L9.5 8.2v4.8L6.5 11.5V8.2z" fill="currentColor" />
+                    </svg>
+                    <span>Filter</span>
+                  </button>
+                  <div id="graphFilterPopover" class="graph-popover graph-filter-popover hidden" role="menu">
+                    <div class="graph-pop-title">Show Property Types</div>
+                    <label class="graph-pop-check"><input type="checkbox" data-graph-filter="rotate" checked /><span>↻ Rotate</span></label>
+                    <label class="graph-pop-check"><input type="checkbox" data-graph-filter="translatex" checked /><span>✥ Translate X</span></label>
+                    <label class="graph-pop-check"><input type="checkbox" data-graph-filter="translatey" checked /><span>✥ Translate Y</span></label>
+                    <label class="graph-pop-check"><input type="checkbox" data-graph-filter="scalex" checked /><span>▧ Scale X</span></label>
+                    <label class="graph-pop-check"><input type="checkbox" data-graph-filter="scaley" checked /><span>▧ Scale Y</span></label>
+                    <label class="graph-pop-check"><input type="checkbox" data-graph-filter="shearx" checked /><span>▱ Shear X</span></label>
+                    <label class="graph-pop-check"><input type="checkbox" data-graph-filter="sheary" checked /><span>▱ Shear Y</span></label>
+                    <label class="graph-pop-check"><input type="checkbox" data-graph-filter="other" checked /><span>⚙ Constraints / Other</span></label>
+                    <div class="graph-pop-div"></div>
+                    <button id="graphFilterResetBtn" class="graph-pop-btn" type="button">Show all properties</button>
+                  </div>
+                </div>
+
+                <button id="graphAutoZoomBtn" class="graph-mini-btn active" type="button" aria-pressed="true"
+                  title="Auto Zoom: automatically frame visible curves">Auto Zoom</button>
+                <button id="graphFitBtn" class="graph-mini-btn" type="button"
+                  title="Fit view to visible curves (or selected keys)">Fit</button>
+                <button id="graphLockBtn" class="graph-icon-btn" type="button" aria-pressed="false"
+                  title="Lock current Graph rows &amp; curves">🔓</button>
+                <button id="graphPrevKeyBtn" class="graph-icon-btn" type="button"
+                  title="Previous keyframe">◀</button>
+                <button id="graphNextKeyBtn" class="graph-icon-btn" type="button"
+                  title="Next keyframe">▶</button>
+
+                <div class="graph-popover-anchor">
+                  <button id="graphSettingsBtn" class="graph-icon-btn" type="button" aria-expanded="false"
+                    title="Graph view settings">⚙</button>
+                  <div id="graphSettingsPopover" class="graph-popover graph-settings-popover hidden" role="menu">
+                    <div class="graph-pop-title">Graph View Settings</div>
+                    <label class="graph-pop-check"><input id="graphOptHideToolbar" type="checkbox" /><span>Hide toolbar</span></label>
+                    <label class="graph-pop-check"><input id="graphOptHideRows" type="checkbox" /><span>Hide rows</span></label>
+                    <label class="graph-pop-check"><input id="graphOptShowAllHandles" type="checkbox" /><span>Show all handles</span></label>
+                    <label class="graph-pop-check"><input id="graphOptSeparateHandles" type="checkbox" /><span>Separate handles</span></label>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Main Two-Column Spine Graph Workspace: Left Rows Panel + Right Value-vs-Time Curve Canvas -->
+            <div class="graph-workspace-split">
+              <aside id="graphRowsPane" class="graph-rows-pane" aria-label="Graph rows">
+                <div class="graph-rows-hdr">
+                  <span class="graph-rows-eye" title="Curve visibility">👁</span>
+                  <span class="graph-rows-title">Rows</span>
+                  <button id="graphToggleRowsBtn" class="graph-rows-collapse-btn" type="button"
+                    title="Hide rows panel">◧</button>
+                </div>
+                <div id="graphOverviewRow" class="graph-overview-row" title="Overview row: click dot to toggle all rows">
+                  <button id="graphOverviewDot" class="graph-vis-dot active" type="button" aria-pressed="true"
+                    title="Toggle visibility of all curves"></button>
+                  <span id="graphOverviewName" class="graph-overview-name">Animation</span>
+                </div>
+                <div id="graphRowsList" class="graph-rows-list"></div>
+              </aside>
+              <div id="graphRowsResizer" class="graph-rows-resizer" title="Drag to resize Graph rows width"></div>
+
+              <div id="graphCanvasWrap" class="graph-canvas-wrap">
+                <canvas id="graphCurveCanvas" class="graph-curve-canvas"></canvas>
+                <div class="graph-canvas-corner-controls">
+                  <button id="graphRestoreRowsFab" class="graph-fab-btn hidden" type="button"
+                    title="Show Graph rows">◧ Rows</button>
+                  <button id="graphShowToolbarFab" class="graph-fab-btn hidden" type="button"
+                    title="Show Graph toolbar">⚙ Toolbar</button>
+                </div>
+                <div id="graphSelectionLabel" class="graph-status-pill" title="Active curve selection">No keyframe selected</div>
+                <div id="graphOverlayNotice" class="graph-overlay-notice hidden">
+                  <p id="graphOverlayText">Switch to Animate mode to view and edit animation curves.</p>
+                  <button id="graphSwitchAnimateBtn" class="spine-btn primary hidden" type="button">Switch to Animate</button>
+                </div>
+              </div>
+            </div>
+          </section>
+        </div>
+          </div>
+        </section>
+        <div id="resizerRightSplit" class="resizer-h spine-split-resizer hidden" data-split-resizer="right" title="Drag to resize split"></div>
+        <section id="dockPaneRightBottom" class="spine-dock-pane hidden" data-dock-id="right-bottom">
+          <div class="spine-dock-tabbar" data-dock-tabbar="right-bottom"></div>
+          <div class="spine-dock-body" data-dock-body="right-bottom"></div>
+        </section>
+      </aside>
+
+      <!-- Parking container for closed/minimized views (keeps canvases & listeners alive) -->
+      <div id="spineViewsPool" class="hidden" aria-hidden="true"></div>
+
+      <!-- Spine Views Orange Drop Target Preview + Floating Drag Ghost + Context Menu -->
+      <div id="spineViewDropPreview" class="spine-view-drop-preview hidden" aria-hidden="true"></div>
+      <div id="spineViewDragGhost" class="spine-view-drag-ghost hidden" aria-hidden="true"></div>
+      <div id="spineViewTabMenu" class="spine-view-tab-menu hidden" role="menu"></div>
+    </section>
+
+    <!-- Bone Create & Inspector Action Modals (top-level so nothing stacks over them) -->
+    <div id="boneCreateModal" class="spine-modal hidden" role="dialog" aria-modal="true"
+      aria-labelledby="boneCreateLabel">
+      <div class="spine-modal-card">
+        <label id="boneCreateLabel" for="boneCreateNameInput" class="spine-modal-prompt">Enter a new name for
+          the bone:</label>
+        <input id="boneCreateNameInput" class="spine-modal-input" type="text" autocomplete="off" />
+        <div class="spine-modal-actions">
+          <button id="boneCreateOkBtn" class="spine-modal-btn" type="button"><span class="ico-ok">✓</span>
+            OK</button>
+          <button id="boneCreateCancelBtn" class="spine-modal-btn" type="button"><span
+              class="ico-cancel">⊘</span> Cancel</button>
+        </div>
+      </div>
+    </div>
+    <div id="inspectorActionModal" class="spine-modal hidden" role="dialog" aria-modal="true"
+      aria-labelledby="inspectorModalLabel">
+      <div class="spine-modal-card">
+        <div id="inspectorModalLabel" class="spine-modal-prompt">Action</div>
+        <div id="inspectorModalFields" class="spine-modal-fields"></div>
+        <div class="spine-modal-actions">
+          <button id="inspectorModalOkBtn" class="spine-modal-btn" type="button"><span class="ico-ok">✓</span>
+            OK</button>
+          <button id="inspectorModalCancelBtn" class="spine-modal-btn" type="button"><span
+              class="ico-cancel">⊘</span> Cancel</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Import Data Modal -->
+    <div id="importDataModal" class="spine-modal hidden" role="dialog" aria-modal="true"
+      aria-labelledby="importDataModalTitle">
+      <div class="spine-modal-card spine-dialog-card import-dialog-card">
+        <div class="spine-dialog-hdr">
+          <span id="importDataModalTitle">Import Data</span>
+          <button id="importModalCloseBtn" class="spine-dialog-close" type="button" title="Close">✕</button>
+        </div>
+        <div class="spine-dialog-body">
+          <div class="spine-dialog-row">
+            <label class="spine-dialog-lbl" for="importFolderInput">Folder:</label>
+            <div class="spine-path-group">
+              <input id="importFolderInput" class="spine-dialog-input" type="text" placeholder="Import Folder"
+                autocomplete="off" />
+              <button id="importRecentBtn" class="spine-tool-ico star" type="button" title="Recent folders">★</button>
+              <button id="importBrowseBtn" class="spine-tool-ico folder" type="button" title="Browse folder">📁</button>
+            </div>
+          </div>
+          <div id="importRecentMenu" class="spine-recent-menu hidden"></div>
+          <div id="importDialogHint" class="spine-dialog-hint" aria-live="polite">
+          Folder must contain .skel/.json, .atlas, and .png texture files.
+        </div>
+        </div>
+        <div class="spine-modal-actions">
+          <button id="importConfirmBtn" class="spine-modal-btn" type="button">
+            <span class="dlg-btn-ico">
+              <svg viewBox="0 0 16 16" aria-hidden="true">
+                <path fill="#e3e7f1" d="M3 1.5h6.5L13 5v9.5H3V1.5z" />
+                <path fill="#5ee34e" d="M13.5 9.2H9V7.3L5.6 10.2 9 13.1v-1.9h4.5z" />
+              </svg>
+            </span>
+            Import
+          </button>
+          <button id="importCancelBtn" class="spine-modal-btn" type="button"><span class="ico-cancel">⊘</span>
+            Cancel</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Export Modal (Binary, JSON, GIF) -->
+    <div id="exportModal" class="spine-modal hidden" role="dialog" aria-modal="true" aria-labelledby="exportModalTitle">
+      <div id="exportDialogCard" class="spine-modal-card spine-dialog-card export-dialog-card">
+        <div class="spine-dialog-hdr">
+          <span id="exportModalTitle">Export</span>
+          <button id="exportModalCloseBtn" class="spine-dialog-close" type="button" title="Close">✕</button>
+        </div>
+        <div class="export-dialog-grid">
+          <aside class="export-type-sidebar" aria-label="Export output type">
+            <div class="export-cat-title">Data</div>
+            <label class="export-radio-item"><input type="radio" name="exportDataType" value="json" />
+              <span>JSON</span></label>
+            <label class="export-radio-item"><input type="radio" name="exportDataType" value="binary" checked />
+              <span>Binary</span></label>
+            <div class="export-cat-title">Image</div>
+            <label class="export-radio-item"><input type="radio" name="exportDataType" value="gif" />
+              <span>GIF</span></label>
+            <label class="export-radio-item"><input type="radio" name="exportDataType" value="png" />
+              <span>PNG</span></label>
+            <label class="export-radio-item"><input type="radio" name="exportDataType" value="apng" />
+              <span>APNG</span></label>
+            <label class="export-radio-item"><input type="radio" name="exportDataType" value="psd" />
+              <span>PSD</span></label>
+            <label class="export-radio-item"><input type="radio" name="exportDataType" value="jpeg" />
+              <span>JPEG</span></label>
+            <div class="export-cat-title">Video</div>
+            <label class="export-radio-item"><input type="radio" name="exportDataType" value="avi" />
+              <span>AVI</span></label>
+            <label class="export-radio-item"><input type="radio" name="exportDataType" value="mov" />
+              <span>MOV</span></label>
+            <label class="export-radio-item"><input type="radio" name="exportDataType" value="mp4" />
+              <span>MP4</span></label>
+          </aside>
+          <div class="export-options-pane">
+            <div id="exportPaneTitle" class="export-pane-title">Export Binary</div>
+            <div id="exportDataForm" class="export-form-grid">
+              <label class="spine-dialog-lbl" for="exportOutputFolder">Output folder:</label>
+              <div class="spine-path-group">
+                <input id="exportOutputFolder" class="spine-dialog-input" type="text" autocomplete="off" />
+                <button id="exportRecentBtn" class="spine-tool-ico star" type="button"
+                  title="Recent output folders">★</button>
+                <button id="exportBrowseBtn" class="spine-tool-ico folder" type="button"
+                  title="Browse output folder">📁</button>
+              </div>
+              <div id="exportRecentMenu" class="spine-recent-menu export-recent hidden"></div>
+
+              <label class="spine-dialog-lbl" for="exportExtensionInput">Extension:</label>
+              <div class="export-inline-val">
+                <input id="exportExtensionInput" class="spine-dialog-input short" type="text" value=".skel"
+                  autocomplete="off" />
+              </div>
+
+              <label id="exportFormatLabel" class="spine-dialog-lbl hidden" for="exportJsonFormatBtn">Format:</label>
+              <div id="exportFormatRow" class="export-inline-val hidden">
+                <div class="spine-select-wrap">
+                  <button id="exportJsonFormatBtn" class="spine-select-btn" type="button" aria-expanded="false">
+                    <span id="exportJsonFormatLabel">JSON</span>
+                  </button>
+                  <div id="exportJsonFormatMenu" class="spine-select-menu hidden" role="listbox">
+                    <button class="spine-select-opt selected" type="button" data-json-format="json">JSON</button>
+                    <button class="spine-select-opt" type="button" data-json-format="javascript">JavaScript</button>
+                    <button class="spine-select-opt" type="button" data-json-format="minimal">Minimal</button>
+                  </div>
+                </div>
+                <label class="spine-check"><input id="exportPrettyPrint" type="checkbox" checked /> <span>Pretty
+                    print</span></label>
+              </div>
+
+              <span class="spine-dialog-lbl">Output:</span>
+              <div class="export-checks-wrap">
+                <label class="spine-check"><input id="exportNonessential" type="checkbox" checked /> <span>Nonessential
+                    data</span></label>
+                <label class="spine-check"><input id="exportAnimCleanup" type="checkbox" /> <span>Animation clean
+                    up</span></label>
+                <label class="spine-check"><input id="exportWarnings" type="checkbox" checked />
+                  <span>Warnings</span></label>
+              </div>
+
+              <span class="spine-dialog-lbl">Texture atlas:</span>
+              <div class="export-atlas-wrap">
+                <div class="export-inline-val">
+                  <label class="spine-check"><input id="exportPackAtlas" type="checkbox" checked />
+                    <span>Pack</span></label>
+                  <select id="exportPackMode" class="spine-native-select compact"
+                    title="Pack only referenced attachments or all regions in atlas">
+                    <option value="attachments" selected>Attachments</option>
+                    <option value="all">All regions</option>
+                  </select>
+                  <div class="spine-select-wrap">
+                    <button id="exportVersionBtn" class="spine-select-btn" type="button" aria-expanded="false"
+                      title="Select Spine format version for export">
+                      <span id="exportVersionLabel">3.8.75</span>
+                    </button>
+                    <div id="exportVersionMenu" class="spine-select-menu hidden" role="listbox">
+                      <button class="spine-select-opt selected" type="button"
+                        data-export-version="3.8.75">3.8.75</button>
+                      <button class="spine-select-opt" type="button" data-export-version="4.1.24">4.1.24</button>
+                      <button class="spine-select-opt" type="button" data-export-version="4.3.26">4.3.26</button>
+                    </div>
+                  </div>
+                </div>
+                <div class="export-inline-val">
+                  <button id="exportPackSettingsBtn" class="spine-btn" type="button"
+                    title="Open Spine Texture Packer Settings">▤ Pack Settings...</button>
+                  <span id="exportPackSummaryTag" class="export-pack-summary-tag">Copy</span>
+                </div>
+              </div>
+            </div>
+            <div id="exportPackInfo" class="export-pack-info hidden"></div>
+
+            <!-- Export GIF Form -->
+            <div id="exportGifForm" class="export-form-grid export-gif-grid hidden">
+              <span class="spine-dialog-lbl">Animations:</span>
+              <div class="gif-inline-row gif-anim-row">
+                <label class="export-radio-item gif-radio"><input type="radio" name="gifAnimationsMode" value="current"
+                    checked /> <span>Current</span></label>
+                <label class="export-radio-item gif-radio"><input type="radio" name="gifAnimationsMode" value="all" />
+                  <span>All</span></label>
+                <label class="export-radio-item gif-radio gif-radio-select">
+                  <input type="radio" name="gifAnimationsMode" value="single" />
+                  <select id="gifAnimSelect" class="spine-native-select" aria-label="Select animation to export as GIF"></select>
+                </label>
+                <div class="gif-top-actions">
+                  <button id="gifDefaultsBtn" class="gif-action-btn" type="button"
+                    title="Reset GIF export settings to defaults">
+                    <svg class="gif-action-ico" viewBox="0 0 16 16" aria-hidden="true">
+                      <path fill="none" stroke="#f47b19" stroke-width="2" stroke-linecap="round"
+                        d="M5.2 4.3A4.8 4.8 0 1 1 3.4 9.5" />
+                      <path fill="#f47b19" d="M2.2 4.9L6.4 2.1L6.2 6.8Z" />
+                    </svg>
+                    <span>Defaults</span>
+                  </button>
+                  <button id="gifPreviewToggleBtn" class="gif-action-btn gif-preview-toggle" type="button"
+                    aria-pressed="false" title="Toggle GIF preview viewport and Crop editing">
+                    <svg class="gif-action-ico" viewBox="0 0 16 16" aria-hidden="true">
+                      <path fill="#28c4ff"
+                        d="M8 3.2C4.3 3.2 1.5 5.9 0.7 8c.8 2.1 3.6 4.8 7.3 4.8s6.5-2.7 7.3-4.8C14.5 5.9 11.7 3.2 8 3.2zm0 7.7A2.9 2.9 0 1 1 8 5.1a2.9 2.9 0 0 1 0 5.8z" />
+                      <circle cx="8" cy="8" r="1.45" fill="#28c4ff" />
+                    </svg>
+                    <span>Preview</span>
+                  </button>
+                </div>
+              </div>
+
+              <span class="spine-dialog-lbl">Skins:</span>
+              <div class="gif-inline-row">
+                <label class="export-radio-item gif-radio"><input type="radio" name="gifSkinsMode" value="current"
+                    checked /> <span>Current</span></label>
+                <label class="export-radio-item gif-radio"><input type="radio" name="gifSkinsMode" value="all" />
+                  <span>All</span></label>
+                <label class="export-radio-item gif-radio"><input type="radio" name="gifSkinsMode"
+                    value="all_plus_none" /> <span>All + &lt;none&gt;</span></label>
+                <label class="export-radio-item gif-radio gif-radio-select gif-radio-grow">
+                  <input type="radio" name="gifSkinsMode" value="single" />
+                  <select id="gifSkinSelect" class="spine-native-select grow" aria-label="Select skin to export as GIF"></select>
+                </label>
+              </div>
+
+              <label class="spine-dialog-lbl" for="gifOutputType">Output type:</label>
+              <div class="gif-inline-row">
+                <select id="gifOutputType" class="spine-native-select">
+                  <option value="single_file" selected>Single file</option>
+                  <option value="per_animation">File per animation</option>
+                  <option value="per_skin">File per skin</option>
+                  <option value="per_animation_and_skin">File per animation &amp; skin</option>
+                </select>
+              </div>
+
+              <label id="gifOutputLabel" class="spine-dialog-lbl" for="gifOutputPath">Output file:</label>
+              <div class="spine-path-group gif-path-wrap">
+                <input id="gifOutputPath" class="spine-dialog-input" type="text" autocomplete="off" />
+                <button id="gifRecentBtn" class="spine-tool-ico star" type="button"
+                  title="Recent GIF paths">★</button>
+                <button id="gifBrowseBtn" class="spine-tool-ico folder" type="button"
+                  title="Choose GIF output location">📁</button>
+                <div id="gifRecentMenu" class="spine-recent-menu gif-recent hidden"></div>
+              </div>
+
+              <label id="gifRepeatLbl" class="spine-dialog-lbl" for="gifRepeat">Animation repeat:</label>
+              <div id="gifRepeatRow" class="gif-slider-row">
+                <div class="spine-slider-field" data-min="1" data-max="10" data-step="1">
+                  <input id="gifRepeat" class="spine-slider-num" type="number" min="1" max="10" step="1" value="1" />
+                  <div class="spine-slider-track" role="slider" tabindex="0" aria-label="Animation repeat">
+                    <div class="spine-slider-fill"></div>
+                    <div class="spine-slider-thumb"></div>
+                  </div>
+                </div>
+              </div>
+
+              <label id="gifPauseAfterLbl" class="spine-dialog-lbl" for="gifPauseAfter">Pause after:</label>
+              <div id="gifPauseAfterRow" class="gif-slider-row">
+                <div class="spine-slider-field" data-min="0" data-max="10" data-step="0.1">
+                  <input id="gifPauseAfter" class="spine-slider-num" type="number" min="0" max="10" step="0.1"
+                    value="0" />
+                  <div class="spine-slider-track" role="slider" tabindex="0" aria-label="Pause after">
+                    <div class="spine-slider-fill"></div>
+                    <div class="spine-slider-thumb"></div>
+                  </div>
+                </div>
+                <span class="gif-suffix">seconds</span>
+              </div>
+
+              <span class="spine-dialog-lbl">Render:</span>
+              <div class="gif-inline-row gif-checks-row">
+                <label class="spine-check"><input id="gifRenderBones" type="checkbox" /> <span>Bones</span></label>
+                <label class="spine-check"><input id="gifRenderImages" type="checkbox" checked />
+                  <span>Images</span></label>
+                <label class="spine-check"><input id="gifRenderOthers" type="checkbox" /> <span>Others</span></label>
+                <label class="spine-check"><input id="gifLinearFiltering" type="checkbox" checked /> <span>Linear
+                    filtering</span></label>
+              </div>
+
+              <label class="spine-dialog-lbl" for="gifMsaa">Multisample AA:</label>
+              <div class="gif-inline-row">
+                <select id="gifMsaa" class="spine-native-select compact">
+                  <option value="1" selected>None</option>
+                  <option value="2">2x</option>
+                  <option value="4">4x</option>
+                  <option value="8">8x</option>
+                </select>
+              </div>
+
+              <span class="spine-dialog-lbl">Viewport:</span>
+              <div class="gif-inline-row">
+                <label class="spine-check"><input id="gifCropEnable" type="checkbox" /> <span>Crop</span></label>
+                <div id="gifCropFields" class="gif-crop-fields hidden">
+                  <input id="gifCropX" class="spine-dialog-input gif-num-box" type="number" step="1" title="Crop X"
+                    placeholder="X" />
+                  <input id="gifCropY" class="spine-dialog-input gif-num-box" type="number" step="1" title="Crop Y"
+                    placeholder="Y" />
+                  <input id="gifCropWidth" class="spine-dialog-input gif-num-box" type="number" min="1" step="1"
+                    title="Crop Width" placeholder="W" />
+                  <span class="gif-cross">x</span>
+                  <input id="gifCropHeight" class="spine-dialog-input gif-num-box" type="number" min="1" step="1"
+                    title="Crop Height" placeholder="H" />
+                </div>
+              </div>
+
+              <label class="spine-dialog-lbl" for="gifSizeValue">Size:</label>
+              <div class="gif-slider-row">
+                <select id="gifSizeMode" class="spine-native-select compact">
+                  <option value="scale" selected>Scale</option>
+                  <option value="width">Width</option>
+                  <option value="height">Height</option>
+                  <option value="fit">Fit</option>
+                </select>
+                <div id="gifSizeSlider" class="spine-slider-field" data-min="10" data-max="400" data-step="1">
+                  <input id="gifSizeValue" class="spine-slider-num" type="number" min="10" max="400" step="1"
+                    value="100" />
+                  <div class="spine-slider-track" role="slider" tabindex="0" aria-label="Size">
+                    <div class="spine-slider-fill"></div>
+                    <div class="spine-slider-thumb"></div>
+                  </div>
+                </div>
+              </div>
+
+              <span class="spine-dialog-lbl">Frames:</span>
+              <div class="gif-inline-row">
+                <label class="spine-check"><input id="gifRangeEnable" type="checkbox" /> <span>Range</span></label>
+                <div id="gifRangeFields" class="gif-range-fields hidden">
+                  <input id="gifRangeStart" class="spine-dialog-input gif-num-box" type="number" min="0" step="1"
+                    value="0" title="Start frame" />
+                  <input id="gifRangeEnd" class="spine-dialog-input gif-num-box" type="number" min="0" step="1"
+                    value="0" title="End frame" />
+                </div>
+              </div>
+
+              <div class="gif-divider"></div>
+
+              <label id="gifColorsLbl" class="spine-dialog-lbl" for="gifColors">Colors:</label>
+              <div id="gifColorsRow" class="gif-slider-row">
+                <div class="spine-slider-field" data-min="2" data-max="256" data-step="1">
+                  <input id="gifColors" class="spine-slider-num" type="number" min="2" max="256" step="1" value="256" />
+                  <div class="spine-slider-track" role="slider" tabindex="0" aria-label="Colors">
+                    <div class="spine-slider-fill"></div>
+                    <div class="spine-slider-thumb"></div>
+                  </div>
+                </div>
+              </div>
+
+              <label id="gifColorDitherLbl" class="spine-dialog-lbl" for="gifColorDither">Color dither:</label>
+              <div id="gifColorDitherRow" class="gif-slider-row">
+                <div class="spine-slider-field" data-min="0" data-max="100" data-step="1">
+                  <input id="gifColorDither" class="spine-slider-num" type="number" min="0" max="100" step="1"
+                    value="50" />
+                  <div class="spine-slider-track" role="slider" tabindex="0" aria-label="Color dither">
+                    <div class="spine-slider-fill"></div>
+                    <div class="spine-slider-thumb"></div>
+                  </div>
+                </div>
+              </div>
+
+              <label id="gifAlphaThresholdLbl" class="spine-dialog-lbl" for="gifAlphaThreshold">Alpha threshold:</label>
+              <div id="gifAlphaThresholdRow" class="gif-slider-row">
+                <div class="spine-slider-field" data-min="0" data-max="255" data-step="1">
+                  <input id="gifAlphaThreshold" class="spine-slider-num" type="number" min="0" max="255" step="1"
+                    value="8" />
+                  <div class="spine-slider-track" role="slider" tabindex="0" aria-label="Alpha threshold">
+                    <div class="spine-slider-fill"></div>
+                    <div class="spine-slider-thumb"></div>
+                  </div>
+                </div>
+              </div>
+
+              <label id="gifAlphaDitherLbl" class="spine-dialog-lbl" for="gifAlphaDither">Alpha dither:</label>
+              <div id="gifAlphaDitherRow" class="gif-slider-row">
+                <div class="spine-slider-field" data-min="0" data-max="100" data-step="1">
+                  <input id="gifAlphaDither" class="spine-slider-num" type="number" min="0" max="100" step="1"
+                    value="40" />
+                  <div class="spine-slider-track" role="slider" tabindex="0" aria-label="Alpha dither">
+                    <div class="spine-slider-fill"></div>
+                    <div class="spine-slider-thumb"></div>
+                  </div>
+                </div>
+              </div>
+
+              <label id="mediaEncodingLbl" class="spine-dialog-lbl hidden" for="mediaEncoding">Encoding:</label>
+              <div id="mediaEncodingRow" class="gif-inline-row hidden">
+                <select id="mediaEncoding" class="spine-native-select" aria-label="Video encoding">
+                  <option value="png" selected>PNG (Lossless, Alpha)</option>
+                  <option value="jpeg">JPEG (Motion JPEG)</option>
+                  <option value="raw">RAW (Uncompressed)</option>
+                </select>
+              </div>
+
+              <label id="mediaCompressionLbl" class="spine-dialog-lbl hidden" for="mediaCompression">Compression:</label>
+              <div id="mediaCompressionRow" class="gif-slider-row hidden">
+                <div id="mediaCompressionSlider" class="spine-slider-field" data-min="0" data-max="9" data-step="1">
+                  <input id="mediaCompression" class="spine-slider-num" type="number" min="0" max="9" step="1" value="6" />
+                  <div class="spine-slider-track" role="slider" tabindex="0" aria-label="Compression">
+                    <div class="spine-slider-fill"></div>
+                    <div class="spine-slider-thumb"></div>
+                  </div>
+                </div>
+                <span id="mediaCompressionLabel" class="gif-suffix">Balanced</span>
+              </div>
+
+              <label id="mediaQuality100Lbl" class="spine-dialog-lbl hidden" for="mediaQuality100">Quality:</label>
+              <div id="mediaQuality100Row" class="gif-slider-row hidden">
+                <div id="mediaQuality100Slider" class="spine-slider-field" data-min="1" data-max="100" data-step="1">
+                  <input id="mediaQuality100" class="spine-slider-num" type="number" min="1" max="100" step="1" value="90" />
+                  <div class="spine-slider-track" role="slider" tabindex="0" aria-label="Quality">
+                    <div class="spine-slider-fill"></div>
+                    <div class="spine-slider-thumb"></div>
+                  </div>
+                </div>
+                <span id="mediaQuality100Label" class="gif-suffix">90%</span>
+              </div>
+
+              <span id="mediaPsdLayersLbl" class="spine-dialog-lbl hidden">Layers:</span>
+              <div id="mediaPsdLayersRow" class="gif-inline-row hidden">
+                <label class="spine-check"><input id="mediaPsdLayered" type="checkbox" checked />
+                  <span>Layered (one layer per slot)</span></label>
+              </div>
+
+              <span id="mediaPngPackLbl" class="spine-dialog-lbl hidden">Texture atlas:</span>
+              <div id="mediaPngPackRow" class="gif-inline-row hidden">
+                <label class="spine-check"><input id="mediaPngPack" type="checkbox" />
+                  <span>Pack</span></label>
+                <button id="mediaPngPackSettingsBtn" class="spine-btn" type="button"
+                  title="Open Spine Texture Packer Settings">▤ Settings...</button>
+              </div>
+
+              <span id="gifBgLbl" class="spine-dialog-lbl">Background:</span>
+              <div id="gifBgRow" class="gif-inline-row">
+                <label id="gifTransparentBgWrap" class="spine-check"><input id="gifTransparentBg" type="checkbox" />
+                  <span>Transparent</span></label>
+                <label id="gifBgSwatchWrap" class="gif-bg-swatch-wrap" title="Choose background color">
+                  <input id="gifBgColor" type="color" value="#19e09b" />
+                  <span id="gifBgSwatch" class="gif-bg-swatch" style="background-color: #19e09b;"></span>
+                </label>
+              </div>
+
+              <label id="gifQualityLbl" class="spine-dialog-lbl" for="gifQuality">Quality:</label>
+              <div id="gifQualityRow" class="gif-slider-row">
+                <div class="spine-slider-field" data-min="1" data-max="10" data-step="1">
+                  <input id="gifQuality" class="spine-slider-num" type="number" min="1" max="10" step="1" value="10" />
+                  <div class="spine-slider-track" role="slider" tabindex="0" aria-label="Quality">
+                    <div class="spine-slider-fill"></div>
+                    <div class="spine-slider-thumb"></div>
+                  </div>
+                </div>
+                <span id="gifQualityLabel" class="gif-suffix">Maximum (slowest)</span>
+              </div>
+
+              <label class="spine-dialog-lbl" for="gifFps">FPS:</label>
+              <div class="gif-slider-row">
+                <div id="gifFpsSlider" class="spine-slider-field" data-min="24" data-max="90" data-step="1">
+                  <input id="gifFps" class="spine-slider-num" type="number" min="24" max="90" step="1" value="50" />
+                  <div class="spine-slider-track" role="slider" tabindex="0" aria-label="Export FPS">
+                    <div class="spine-slider-fill"></div>
+                    <div class="spine-slider-thumb"></div>
+                  </div>
+                </div>
+                <span id="gifFpsLabel" class="gif-suffix">0.02 seconds/frame</span>
+              </div>
+
+              <span id="gifPlaybackLbl" class="spine-dialog-lbl">Playback:</span>
+              <div id="gifPlaybackRow" class="gif-inline-row gif-checks-row">
+                <label id="gifForeverWrap" class="spine-check"><input id="gifForever" type="checkbox" checked />
+                  <span>Forever</span></label>
+                <label class="spine-check"><input id="gifIncludeLastFrame" type="checkbox" /> <span>Include last
+                    frame</span></label>
+              </div>
+            </div>
+          </div>
+
+          <!-- GIF Export Live Preview Viewport -->
+          <div id="gifPreviewPane" class="gif-preview-pane hidden">
+            <div id="gifPreviewStage" class="gif-preview-stage">
+              <canvas id="gifPreviewCanvas" class="gif-preview-canvas"></canvas>
+              <div class="gif-preview-zoom-bar" aria-label="Zoom preview">
+                <div class="gif-zoom-slider-box">
+                  <button id="gifPreviewZoomInBtn" class="gif-zoom-sign" type="button" title="Zoom in">+</button>
+                  <div id="gifPreviewZoomTrack" class="gif-zoom-track" role="slider" tabindex="0"
+                    aria-label="Preview zoom" aria-valuemin="25" aria-valuemax="800" aria-valuenow="100">
+                    <div class="gif-zoom-rail"></div>
+                    <div id="gifPreviewZoomThumb" class="gif-zoom-thumb"></div>
+                  </div>
+                  <button id="gifPreviewZoomOutBtn" class="gif-zoom-sign" type="button" title="Zoom out">−</button>
+                </div>
+                <button id="gifPreviewZoomResetBtn" class="gif-zoom-ico-btn" type="button" title="Reset zoom to 100%">
+                  <svg viewBox="0 0 16 16" aria-hidden="true">
+                    <circle cx="6.7" cy="6.7" r="4.3" fill="none" stroke="#8ad3ea" stroke-width="1.6" />
+                    <path d="M10.1 10.1L14 14" stroke="#8ad3ea" stroke-width="1.8" stroke-linecap="round" />
+                  </svg>
+                </button>
+                <button id="gifPreviewZoomFitBtn" class="gif-zoom-ico-btn fit" type="button" title="Fit to view">
+                  <svg viewBox="0 0 16 16" aria-hidden="true">
+                    <rect x="1.5" y="1.5" width="13" height="13" rx="1.6" fill="none" stroke="#68d6ef"
+                      stroke-width="1.3" />
+                    <path d="M4.2 6.4V4.2h2.2M11.8 6.4V4.2H9.6M4.2 9.6v2.2h2.2M11.8 9.6v2.2H9.6" fill="none"
+                      stroke="#68d6ef" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" />
+                  </svg>
+                </button>
+              </div>
+              <div id="gifPreviewMetaBadge" class="gif-preview-size-badge">—</div>
+              <div id="gifPreviewLoading" class="gif-preview-loading hidden">Loading preview...</div>
+            </div>
+            <div class="gif-preview-footer">
+              <label class="gif-preview-frame-lbl" for="gifPreviewFrameNum">Frame:</label>
+              <div id="gifPreviewFrameSlider" class="spine-slider-field gif-preview-frame-slider" data-min="0"
+                data-max="0" data-step="1">
+                <input id="gifPreviewFrameNum" class="spine-slider-num" type="number" min="0" max="0" step="1"
+                  value="0" />
+                <div class="spine-slider-track" role="slider" tabindex="0" aria-label="GIF preview frame">
+                  <div class="spine-slider-fill"></div>
+                  <div class="spine-slider-thumb"></div>
+                </div>
+              </div>
+              <div class="gif-preview-step-btns">
+                <button id="gifPreviewPrevBtn" class="gif-step-btn" type="button"
+                  title="Previous frame (press Space to Play/Pause)">
+                  <svg viewBox="0 0 16 16" aria-hidden="true">
+                    <rect x="3" y="3.2" width="1.9" height="9.6" fill="currentColor" />
+                    <path d="M12.6 3.4L6.2 8l6.4 4.6V3.4z" fill="currentColor" />
+                  </svg>
+                </button>
+                <button id="gifPreviewNextBtn" class="gif-step-btn" type="button"
+                  title="Next frame (press Space to Play/Pause)">
+                  <svg viewBox="0 0 16 16" aria-hidden="true">
+                    <path d="M3.4 3.4L9.8 8l-6.4 4.6V3.4z" fill="currentColor" />
+                    <rect x="11.1" y="3.2" width="1.9" height="9.6" fill="currentColor" />
+                  </svg>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="export-dialog-footer">
+          <div class="export-footer-left">
+            <button id="exportSavePresetBtn" class="spine-btn" type="button"><span class="ico-cyan">💾</span>
+              Save</button>
+            <button id="exportLoadPresetBtn" class="spine-btn" type="button"><span class="ico-ok">📂</span>
+              Load</button>
+          </div>
+          <label class="spine-check"><input id="exportOpenAfter" type="checkbox" /> <span>Open after
+              export</span></label>
+          <div class="export-footer-right">
+            <button id="exportConfirmBtn" class="spine-modal-btn" type="button">
+              <span class="dlg-btn-ico">
+                <svg viewBox="0 0 16 16" aria-hidden="true">
+                  <path fill="#e3e7f1" d="M3 1.5h6.5L13 5v9.5H3V1.5z" />
+                  <path fill="#f56e36" d="M6.5 9.2H11V7.3l3.4 2.9L11 13.1v-1.9H6.5z" />
+                </svg>
+              </span>
+              Export
+            </button>
+            <button id="exportCancelBtn" class="spine-modal-btn" type="button"><span class="ico-cancel">⊘</span>
+              Cancel</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- GIF Export Progress Dialog -->
+    <div id="gifExportProgressModal" class="spine-modal gif-progress-modal hidden" role="dialog" aria-modal="true"
+      aria-labelledby="gifProgressTitle">
+      <div class="gif-progress-card">
+        <div class="gif-progress-hdr">
+          <div id="gifProgressTitle" class="gif-progress-tab">Exporting...</div>
+        </div>
+        <div class="gif-progress-body">
+          <div class="gif-progress-meta">
+            <span id="gifProgressLabel" class="gif-progress-name">export</span>
+            <span id="gifProgressCount" class="gif-progress-count">0/0</span>
+          </div>
+          <div class="gif-progress-track">
+            <div id="gifProgressBar" class="gif-progress-fill" style="width: 0%;"></div>
+          </div>
+          <div class="gif-progress-bottom">
+            <span id="gifProgressPct" class="gif-progress-pct">0%</span>
+            <button id="gifProgressCancelBtn" class="spine-modal-btn gif-progress-cancel-btn" type="button">
+              <svg class="gif-cancel-ico" viewBox="0 0 16 16" aria-hidden="true">
+                <circle cx="8" cy="8" r="6" fill="none" stroke="#d9322c" stroke-width="2" />
+                <path d="M4.2 11.8L11.8 4.2" stroke="#d9322c" stroke-width="2" stroke-linecap="round" />
+              </svg>
+              <span>Cancel</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Texture Packer Settings Modal -->
+    <div id="packSettingsModal" class="spine-modal hidden" role="dialog" aria-modal="true"
+      aria-labelledby="packSettingsModalTitle">
+      <div class="spine-modal-card spine-dialog-card tp-dialog-card">
+        <div class="spine-dialog-hdr">
+          <span id="packSettingsModalTitle">Texture Packer Settings</span>
+          <button id="tpModalCloseBtn" class="spine-dialog-close" type="button" title="Close">✕</button>
+        </div>
+        <div class="tp-dialog-body">
+          <div id="tpStandaloneSection" class="tp-standalone-box hidden">
+            <div class="tp-section-title">Standalone Texture Packer / Unpacker</div>
+            <div class="tp-standalone-grid">
+              <label class="spine-dialog-lbl" for="tpInputPath">Input folder / .atlas:</label>
+              <div class="spine-path-group">
+                <input id="tpInputPath" class="spine-dialog-input" type="text"
+                  placeholder="PNG folder (for Pack) or .atlas file (for Unpack)" autocomplete="off" />
+                <button id="tpBrowseInputDirBtn" class="spine-tool-ico folder" type="button"
+                  title="Choose input PNG folder">📁</button>
+                <button id="tpBrowseAtlasFileBtn" class="spine-tool-ico" type="button"
+                  title="Choose .atlas file to unpack">📄</button>
+              </div>
+              <label class="spine-dialog-lbl" for="tpOutputDir">Output folder:</label>
+              <div class="spine-path-group">
+                <input id="tpOutputDir" class="spine-dialog-input" type="text" placeholder="Output folder"
+                  autocomplete="off" />
+                <button id="tpBrowseOutputBtn" class="spine-tool-ico folder" type="button"
+                  title="Choose output folder">📁</button>
+              </div>
+              <label class="spine-dialog-lbl" for="tpAtlasName">Atlas name:</label>
+              <div class="tp-inline-row">
+                <input id="tpAtlasName" class="spine-dialog-input short" type="text" value="atlas" autocomplete="off" />
+                <select id="tpTargetVersion" class="spine-native-select compact" title="Atlas text format version">
+                  <option value="4.3.26" selected>Spine 4.x (.atlas)</option>
+                  <option value="3.8.75">Spine 3.8 (.atlas)</option>
+                </select>
+                <button id="tpRunPackBtn" class="spine-btn primary" type="button">Pack Folder</button>
+                <button id="tpRunUnpackBtn" class="spine-btn" type="button">Unpack .atlas</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="tp-repack-banner">
+            <label class="spine-check">
+              <input id="tpRepack" type="checkbox" />
+              <span><strong>Repack atlas on Export</strong> — unpack source atlas regions and repack PNG pages with the settings below</span>
+            </label>
+          </div>
+
+          <div class="tp-columns">
+            <div class="tp-col">
+              <div class="tp-section-title">Packing</div>
+              <div class="tp-grid">
+                <label class="spine-dialog-lbl" for="tpPacking">Packing:</label>
+                <select id="tpPacking" class="spine-native-select">
+                  <option value="rectangles" selected>Rectangles (MaxRects)</option>
+                  <option value="polygons">Polygons</option>
+                  <option value="grid">Grid</option>
+                </select>
+
+                <label class="spine-dialog-lbl" for="tpPaddingX">Padding X / Y:</label>
+                <div class="tp-pair-nums">
+                  <input id="tpPaddingX" class="spine-dialog-input gif-num-box" type="number" min="0" max="64" value="2" />
+                  <input id="tpPaddingY" class="spine-dialog-input gif-num-box" type="number" min="0" max="64" value="2" />
+                </div>
+
+                <span class="spine-dialog-lbl">Options:</span>
+                <div class="tp-checks">
+                  <label class="spine-check"><input id="tpRotation" type="checkbox" checked /><span>Rotation (90°)</span></label>
+                  <label class="spine-check"><input id="tpEdgePadding" type="checkbox" checked /><span>Edge padding</span></label>
+                  <label class="spine-check"><input id="tpDuplicatePadding" type="checkbox" /><span>Duplicate padding</span></label>
+                  <label class="spine-check"><input id="tpFast" type="checkbox" /><span>Fast</span></label>
+                  <label class="spine-check"><input id="tpDebug" type="checkbox" /><span>Debug outlines</span></label>
+                </div>
+              </div>
+
+              <div class="tp-section-title">Regions</div>
+              <div class="tp-grid">
+                <span class="spine-dialog-lbl">Whitespace:</span>
+                <div class="tp-checks">
+                  <label class="spine-check"><input id="tpStripX" type="checkbox" /><span>Strip whitespace X</span></label>
+                  <label class="spine-check"><input id="tpStripY" type="checkbox" /><span>Strip whitespace Y</span></label>
+                </div>
+
+                <label class="spine-dialog-lbl" for="tpAlphaThreshold">Alpha threshold:</label>
+                <input id="tpAlphaThreshold" class="spine-dialog-input gif-num-box" type="number" min="0" max="255" value="0" />
+
+                <span class="spine-dialog-lbl">Deduplication:</span>
+                <div class="tp-checks">
+                  <label class="spine-check"><input id="tpAlias" type="checkbox" checked /><span>Alias (deduplicate identical)</span></label>
+                  <label class="spine-check"><input id="tpIgnoreBlank" type="checkbox" checked /><span>Ignore blank images</span></label>
+                </div>
+              </div>
+            </div>
+
+            <div class="tp-col">
+              <div class="tp-section-title">Page Size</div>
+              <div class="tp-grid">
+                <label class="spine-dialog-lbl" for="tpMinWidth">Min W / H:</label>
+                <div class="tp-pair-nums">
+                  <input id="tpMinWidth" class="spine-dialog-input gif-num-box" type="number" min="16" max="8192" value="16" />
+                  <input id="tpMinHeight" class="spine-dialog-input gif-num-box" type="number" min="16" max="8192" value="16" />
+                </div>
+
+                <label class="spine-dialog-lbl" for="tpMaxWidth">Max W / H:</label>
+                <div class="tp-pair-nums">
+                  <input id="tpMaxWidth" class="spine-dialog-input gif-num-box" type="number" min="16" max="8192" value="2048" />
+                  <input id="tpMaxHeight" class="spine-dialog-input gif-num-box" type="number" min="16" max="8192" value="2048" />
+                </div>
+
+                <span class="spine-dialog-lbl">Constraints:</span>
+                <div class="tp-checks">
+                  <label class="spine-check"><input id="tpPot" type="checkbox" /><span>Power of two</span></label>
+                  <label class="spine-check"><input id="tpMultipleOfFour" type="checkbox" /><span>Multiple of four</span></label>
+                  <label class="spine-check"><input id="tpSquare" type="checkbox" /><span>Square</span></label>
+                </div>
+              </div>
+
+              <div class="tp-section-title">Output &amp; Filtering</div>
+              <div class="tp-grid">
+                <label class="spine-dialog-lbl" for="tpFormat">Format:</label>
+                <select id="tpFormat" class="spine-native-select">
+                  <option value="RGBA8888" selected>RGBA8888</option>
+                  <option value="RGB888">RGB888</option>
+                  <option value="RGBA4444">RGBA4444</option>
+                  <option value="RGB565">RGB565</option>
+                  <option value="Alpha">Alpha</option>
+                </select>
+
+                <label class="spine-dialog-lbl" for="tpScale">Scale / Suffix:</label>
+                <div class="tp-pair-nums">
+                  <input id="tpScale" class="spine-dialog-input gif-num-box" type="number" min="0.05" max="8" step="0.05" value="1" />
+                  <input id="tpScaleSuffix" class="spine-dialog-input gif-num-box" type="text" placeholder="Suffix" />
+                </div>
+
+                <label class="spine-dialog-lbl" for="tpResampling">Resampling:</label>
+                <select id="tpResampling" class="spine-native-select">
+                  <option value="bicubic" selected>Bicubic</option>
+                  <option value="bilinear">Bilinear</option>
+                  <option value="nearest">Nearest</option>
+                </select>
+
+                <label class="spine-dialog-lbl" for="tpFilterMin">Filter Min / Mag:</label>
+                <div class="tp-pair-nums">
+                  <select id="tpFilterMin" class="spine-native-select compact">
+                    <option value="Linear" selected>Linear</option>
+                    <option value="Nearest">Nearest</option>
+                    <option value="MipMapLinearLinear">MipMapLinearLinear</option>
+                    <option value="MipMapLinearNearest">MipMapLinearNearest</option>
+                    <option value="MipMapNearestLinear">MipMapNearestLinear</option>
+                    <option value="MipMapNearestNearest">MipMapNearestNearest</option>
+                  </select>
+                  <select id="tpFilterMag" class="spine-native-select compact">
+                    <option value="Linear" selected>Linear</option>
+                    <option value="Nearest">Nearest</option>
+                  </select>
+                </div>
+
+                <label class="spine-dialog-lbl" for="tpWrapX">Wrap X / Y:</label>
+                <div class="tp-pair-nums">
+                  <select id="tpWrapX" class="spine-native-select compact">
+                    <option value="ClampToEdge" selected>ClampToEdge</option>
+                    <option value="Repeat">Repeat</option>
+                  </select>
+                  <select id="tpWrapY" class="spine-native-select compact">
+                    <option value="ClampToEdge" selected>ClampToEdge</option>
+                    <option value="Repeat">Repeat</option>
+                  </select>
+                </div>
+
+                <span class="spine-dialog-lbl">Alpha / Bleed:</span>
+                <div class="tp-checks">
+                  <label class="spine-check"><input id="tpPma" type="checkbox" /><span>Premultiply alpha (PMA)</span></label>
+                  <div class="tp-inline-row">
+                    <label class="spine-check"><input id="tpBleed" type="checkbox" checked /><span>Bleed</span></label>
+                    <input id="tpBleedIters" class="spine-dialog-input gif-num-box" type="number" min="1" max="8" value="2"
+                      title="Bleed iterations" />
+                  </div>
+                </div>
+
+                <label class="spine-dialog-lbl" for="tpAtlasExt">Atlas ext:</label>
+                <input id="tpAtlasExt" class="spine-dialog-input short" type="text" value=".atlas" />
+
+                <span class="spine-dialog-lbl">Paths:</span>
+                <div class="tp-checks">
+                  <label class="spine-check"><input id="tpFlattenPaths" type="checkbox" /><span>Flatten paths</span></label>
+                  <label class="spine-check"><input id="tpCombineSubdirs" type="checkbox" /><span>Combine subdirectories</span></label>
+                  <label class="spine-check"><input id="tpUseIndexes" type="checkbox" checked /><span>Use indexes</span></label>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div id="tpStatusMsg" class="tp-status-msg hidden" aria-live="polite"></div>
+        </div>
+        <div class="export-dialog-footer">
+          <div class="export-footer-left">
+            <button id="tpDefaultsBtn" class="spine-btn" type="button">Defaults</button>
+          </div>
+          <div class="export-footer-right">
+            <button id="tpOkBtn" class="spine-modal-btn" type="button"><span class="ico-ok">✓</span> OK</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Settings Modal (Files, General, Graphics) -->
+    <div id="settingsModal" class="spine-modal hidden" role="dialog" aria-modal="true"
+      aria-labelledby="settingsModalTitle">
+      <div class="spine-modal-card spine-dialog-card settings-dialog-card">
+        <div class="spine-dialog-hdr">
+          <span id="settingsModalTitle">Settings</span>
+          <button id="settingsModalCloseBtn" class="spine-dialog-close" type="button" title="Close">✕</button>
+        </div>
+        <div class="settings-dialog-grid">
+          <aside class="settings-nav-sidebar" role="tablist" aria-label="Settings categories">
+            <button id="settingsTabFiles" class="settings-nav-btn active" type="button" role="tab"
+              aria-selected="true" data-settings-tab="files">Files</button>
+            <button id="settingsTabGeneral" class="settings-nav-btn" type="button" role="tab"
+              aria-selected="false" data-settings-tab="general">General</button>
+            <button id="settingsTabGraphics" class="settings-nav-btn" type="button" role="tab"
+              aria-selected="false" data-settings-tab="graphics">Graphics</button>
+          </aside>
+          <div class="settings-options-pane">
+            <!-- Files Section -->
+            <section id="settingsPaneFiles" class="settings-section" role="tabpanel"
+              aria-labelledby="settingsTabFiles">
+              <div class="settings-section- hdr">Files</div>
+              <div id="settingsFilesWebNotice" class="settings-web-notice hidden">
+                This settings is only available for <a href="https://github.com/Minhbruh-Minhbip/SEDE/releases"><code>Desktop</code></a> version. Try it out!
+              </div>
+              <div id="settingsFilesRows" class="settings-rows-list">
+                <div class="settings-row">
+                  <div class="settings-row-info">
+                    <div class="settings-row-title">Backups</div>
+                    <div class="settings-row-desc">Contains copies of projects made just before each save and
+                      periodically if automatic backup is enabled.</div>
+                  </div>
+                  <div class="settings-row-ctrl">
+                    <button id="settingsOpenBackupsBtn" class="spine-btn settings-open-btn" type="button">
+                      <span class="ico-folder">📁</span> Open
+                    </button>
+                  </div>
+                </div>
+                <div class="settings-row">
+                  <div class="settings-row-info">
+                    <div class="settings-row-title">Hotkeys</div>
+                    <div class="settings-row-desc">Customize Spine's hotkeys by editing this file
+                      (<code>hotkeys.jsonl</code>).</div>
+                  </div>
+                  <div class="settings-row-ctrl">
+                    <button id="settingsOpenHotkeysBtn" class="spine-btn settings-open-btn" type="button">
+                      <span class="ico-folder">📁</span> Open
+                    </button>
+                  </div>
+                </div>
+                <div class="settings-row">
+                  <div class="settings-row-info">
+                    <div class="settings-row-title">Log</div>
+                    <div class="settings-row-desc">Provides details when something goes wrong. This file
+                      (<code>This_is.log</code>) is overwritten each time Spine runs.</div>
+                  </div>
+                  <div class="settings-row-ctrl">
+                    <button id="settingsOpenLogBtn" class="spine-btn settings-open-btn" type="button">
+                      <span class="ico-folder">📁</span> Open
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <!-- General Section -->
+            <section id="settingsPaneGeneral" class="settings-section hidden" role="tabpanel"
+              aria-labelledby="settingsTabGeneral">
+              <div class="settings-section-hdr">General</div>
+              <div class="settings-rows-list">
+                <div id="settingsAutoBackupRow" class="settings-row">
+                  <div class="settings-row-info">
+                    <div class="settings-row-title">Automatic backup</div>
+                    <div class="settings-row-desc">The interval in minutes at which the project is saved to the backup
+                      folder. Set to zero to disable. <span id="settingsAutoBackupWebHint"
+                        class="settings-inline-warn hidden">(This settings is only available for <a href="https://github.com/Minhbruh-Minhbip/SEDE/releases"><code>Desktop</code></a> version. Try it out!)</span></div>
+                  </div>
+                  <div class="settings-row-ctrl">
+                    <div id="settingsAutoBackupSlider" class="spine-slider-field settings-slider" data-min="0"
+                      data-max="60" data-step="1">
+                      <input id="settingsAutoBackup" class="spine-slider-num" type="number" min="0" max="60" step="1"
+                        value="0" />
+                      <div class="spine-slider-track" role="slider" tabindex="0" aria-label="Automatic backup interval">
+                        <div class="spine-slider-fill"></div>
+                        <div class="spine-slider-thumb"></div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div id="settingsMemoryLimitRow" class="settings-row">
+                  <div class="settings-row-info">
+                    <div class="settings-row-title">Memory Limit</div>
+                    <div class="settings-row-desc">Limit the amount of RAM used by the application (500 MB – 2 GB).
+                      <span id="settingsMemoryLimitWebHint" class="settings-inline-warn hidden">(Try <a href="https://github.com/Minhbruh-Minhbip/SEDE/releases"><code>Desktop</code></a> version to use more memory!)</span>
+                    </div>
+                  </div>
+                  <div class="settings-row-ctrl settings-mem-stack">
+                    <label class="spine-check"><input id="settingsMemoryLimitEnable" type="checkbox" /></label>
+                    <div id="settingsMemoryLimitControls" class="settings-mem-controls hidden">
+                      <div id="settingsMemoryLimitSlider" class="spine-slider-field settings-slider" data-min="500"
+                        data-max="2048" data-step="1">
+                        <input id="settingsMemoryLimitValue" class="spine-slider-num" type="number" min="500"
+                          max="2048" step="1" value="1024" />
+                        <div class="spine-slider-track" role="slider" tabindex="0" aria-label="Memory Limit">
+                          <div class="spine-slider-fill"></div>
+                          <div class="spine-slider-thumb"></div>
+                        </div>
+                      </div>
+                      <div class="settings-mem-unit-row">
+                        <div class="spine-select-wrap">
+                          <button id="settingsMemoryUnitBtn" class="spine-select-btn" type="button"
+                            aria-expanded="false" title="Select RAM display unit (MB / GB)">
+                            <span id="settingsMemoryUnitLabel">MB</span>
+                          </button>
+                          <div id="settingsMemoryUnitMenu" class="spine-select-menu hidden" role="listbox">
+                            <button class="spine-select-opt selected" type="button" data-memory-unit="MB">MB</button>
+                            <button class="spine-select-opt" type="button" data-memory-unit="GB">GB</button>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="settings-row">
+                  <div class="settings-row-info">
+                    <div class="settings-row-title">Delete confirmation</div>
+                    <div class="settings-row-desc">Ask if you are sure before every delete operation.</div>
+                  </div>
+                  <div class="settings-row-ctrl settings-ctrl-left">
+                    <label class="spine-check"><input id="settingsDeleteConfirm" type="checkbox" checked /></label>
+                  </div>
+                </div>
+
+                <div class="settings-row">
+                  <div class="settings-row-info">
+                    <div class="settings-row-title">Smooth scrolling</div>
+                    <div class="settings-row-desc">Animate scrolling for all scrollbars.</div>
+                  </div>
+                  <div class="settings-row-ctrl settings-ctrl-left">
+                    <label class="spine-check"><input id="settingsSmoothScrolling" type="checkbox" checked /></label>
+                  </div>
+                </div>
+
+                <div class="settings-row">
+                  <div class="settings-row-info">
+                    <div class="settings-row-title">Toolbar position</div>
+                    <div class="settings-row-desc">Customize the toolbar position (Transform, Options, Tools) to
+                      maximize the usable editor space for your window size.</div>
+                  </div>
+                  <div class="settings-row-ctrl settings-ctrl-left">
+                    <div class="spine-select-wrap">
+                      <button id="settingsToolbarPosBtn" class="spine-select-btn" type="button" aria-expanded="false">
+                        <span id="settingsToolbarPosLabel">Center</span>
+                      </button>
+                      <div id="settingsToolbarPosMenu" class="spine-select-menu hidden" role="listbox">
+                        <button class="spine-select-opt selected" type="button" data-toolbar-pos="center">Center</button>
+                        <button class="spine-select-opt" type="button" data-toolbar-pos="left">Left</button>
+                        <button class="spine-select-opt" type="button" data-toolbar-pos="right">Right</button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="settings-row">
+                  <div class="settings-row-info">
+                    <div class="settings-row-title">Toolbar text labels</div>
+                    <div class="settings-row-desc">The text labels can be hidden to take up less space. Automatic hides
+                      them when the toolbar no longer fits in the window.</div>
+                  </div>
+                  <div class="settings-row-ctrl settings-ctrl-left">
+                    <div class="spine-select-wrap">
+                      <button id="settingsToolbarLabelsBtn" class="spine-select-btn" type="button"
+                        aria-expanded="false">
+                        <span id="settingsToolbarLabelsLabel">Show</span>
+                      </button>
+                      <div id="settingsToolbarLabelsMenu" class="spine-select-menu hidden" role="listbox">
+                        <button class="spine-select-opt selected" type="button" data-toolbar-labels="show">Show</button>
+                        <button class="spine-select-opt" type="button" data-toolbar-labels="hide">Hide</button>
+                        <button class="spine-select-opt" type="button" data-toolbar-labels="auto">Automatic</button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <!-- Graphics Section -->
+            <section id="settingsPaneGraphics" class="settings-section hidden" role="tabpanel"
+              aria-labelledby="settingsTabGraphics">
+              <div class="settings-section-hdr">Graphics</div>
+              <div class="settings-rows-list">
+                <div class="settings-row">
+                  <div class="settings-row-info">
+                    <div class="settings-row-title">Background</div>
+                    <div class="settings-row-desc">Choose what is drawn in the background.</div>
+                  </div>
+                  <div class="settings-row-ctrl settings-bg-stack">
+                    <div class="spine-select-wrap">
+                      <button id="settingsBgModeBtn" class="spine-select-btn" type="button" aria-expanded="false">
+                        <span id="settingsBgModeLabel">Checkers</span>
+                      </button>
+                      <div id="settingsBgModeMenu" class="spine-select-menu hidden" role="listbox">
+                        <button class="spine-select-opt selected" type="button" data-bg-mode="checkers">Checkers</button>
+                        <button class="spine-select-opt" type="button" data-bg-mode="solid">Solid</button>
+                      </div>
+                    </div>
+                    <div class="settings-swatch-row">
+                      <label class="settings-color-swatch" title="Checker color 1">
+                        <input id="settingsBgColor1" type="color" value="#55565a" />
+                        <span id="settingsBgColor1Preview" class="settings-color-fill"
+                          style="background-color: #55565a;"></span>
+                      </label>
+                      <label class="settings-color-swatch" title="Checker color 2">
+                        <input id="settingsBgColor2" type="color" value="#5e5f63" />
+                        <span id="settingsBgColor2Preview" class="settings-color-fill"
+                          style="background-color: #5e5f63;"></span>
+                      </label>
+                      <label class="settings-color-swatch" title="Solid background color">
+                        <input id="settingsBgColor3" type="color" value="#45474e" />
+                        <span id="settingsBgColor3Preview" class="settings-color-fill"
+                          style="background-color: #45474e;"></span>
+                      </label>
+                    </div>
+                    <div id="settingsBgSizeSlider" class="spine-slider-field settings-slider" data-min="10"
+                      data-max="100" data-step="1">
+                      <input id="settingsBgCheckerSize" class="spine-slider-num" type="number" min="10" max="100"
+                        step="1" value="50" />
+                      <div class="spine-slider-track" role="slider" tabindex="0" aria-label="Checker size">
+                        <div class="spine-slider-fill"></div>
+                        <div class="spine-slider-thumb"></div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="settings-row">
+                  <div class="settings-row-info">
+                    <div class="settings-row-title">Renderer</div>
+                    <div class="settings-row-desc">Choose the graphics backend for rendering the viewport. <span
+                        id="settingsRendererInfo" class="settings-renderer-meta"></span></div>
+                  </div>
+                  <div class="settings-row-ctrl settings-ctrl-left settings-renderer-ctrl">
+                    <div class="spine-select-wrap">
+                      <button id="settingsRendererBtn" class="spine-select-btn" type="button" aria-expanded="false"
+                        title="Choose viewport rendering backend">
+                        <span id="settingsRendererLabel">Auto</span>
+                      </button>
+                      <div id="settingsRendererMenu" class="spine-select-menu hidden" role="listbox"></div>
+                    </div>
+                    <span id="rendererActiveBadge" class="renderer-badge">GPU</span>
+                  </div>
+                </div>
+
+                <div class="settings-row">
+                  <div class="settings-row-info">
+                    <div class="settings-row-title">Editor frame rate</div>
+                    <div class="settings-row-desc">Target editor frame rate for high refresh rate monitors. May be
+                      overridden by GPU settings. Does not affect timeline playback frame rate.</div>
+                  </div>
+                  <div class="settings-row-ctrl">
+                    <div id="settingsEditorFpsSlider" class="spine-slider-field settings-slider" data-min="24"
+                      data-max="240" data-step="1">
+                      <input id="settingsEditorFps" class="spine-slider-num" type="number" min="24" max="240" step="1"
+                        value="60" />
+                      <div class="spine-slider-track" role="slider" tabindex="0" aria-label="Editor frame rate">
+                        <div class="spine-slider-fill"></div>
+                        <div class="spine-slider-thumb"></div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="settings-row">
+                  <div class="settings-row-info">
+                    <div class="settings-row-title">Missing images</div>
+                    <div class="settings-row-desc">Display "missing" placeholder images when an image cannot be loaded.
+                    </div>
+                  </div>
+                  <div class="settings-row-ctrl settings-ctrl-left">
+                    <label class="spine-check"><input id="settingsMissingImages" type="checkbox" checked /></label>
+                  </div>
+                </div>
+
+                <div class="settings-row">
+                  <div class="settings-row-info">
+                    <div class="settings-row-title">Multisample anti-aliasing</div>
+                    <div class="settings-row-desc">Higher quality rendering in Spine. GPU support for the chosen setting
+                      is required, else it will have no effect.</div>
+                  </div>
+                  <div class="settings-row-ctrl settings-ctrl-left">
+                    <div class="spine-select-wrap">
+                      <button id="settingsMsaaBtn" class="spine-select-btn" type="button" aria-expanded="false">
+                        <span id="settingsMsaaLabel">None</span>
+                      </button>
+                      <div id="settingsMsaaMenu" class="spine-select-menu hidden" role="listbox">
+                        <button class="spine-select-opt selected" type="button" data-settings-msaa="1">None</button>
+                        <button class="spine-select-opt" type="button" data-settings-msaa="2">2x</button>
+                        <button class="spine-select-opt" type="button" data-settings-msaa="4">4x</button>
+                        <button class="spine-select-opt" type="button" data-settings-msaa="8">8x</button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="settings-row">
+                  <div class="settings-row-info">
+                    <div class="settings-row-title">Show FPS</div>
+                    <div class="settings-row-desc">Show the framerate in the title bar as frames per second.</div>
+                  </div>
+                  <div class="settings-row-ctrl settings-ctrl-left">
+                    <label class="spine-check"><input id="settingsShowFps" type="checkbox" /></label>
+                  </div>
+                </div>
+              </div>
+            </section>
+          </div>
+        </div>
+        <div class="export-dialog-footer">
+          <div class="export-footer-left">
+            <button id="settingsResetBtn" class="spine-btn" type="button">Reset defaults</button>
+          </div>
+          <div class="export-footer-right">
+            <button id="settingsCloseFooterBtn" class="spine-modal-btn" type="button"><span class="ico-ok">✓</span>
+              OK</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </main>
+  <script src="./web-bridge.js"></script>
+  <script src="./web-standalone.js"></script>
+  <script src="./gpu-renderer.js"></script>
+  <script src="./app.js"></script>
+</body>
+
+</html>

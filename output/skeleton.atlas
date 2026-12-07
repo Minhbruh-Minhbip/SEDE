@@ -1,0 +1,4855 @@
+skeleton.png
+size: 2048,2038
+format: RGBA8888
+filter: Linear,Linear
+repeat: none
+Arrow1
+  rotate: false
+  xy: 2, 2011
+  size: 214, 25
+  orig: 214, 25
+  offset: 0, 0
+  index: -1
+Eclipsor/eclipswingMid
+  rotate: false
+  xy: 673, 352
+  size: 350, 153
+  orig: 350, 153
+  offset: 0, 0
+  index: -1
+Eclipsor/foot_eclips@0.5x
+  rotate: false
+  xy: 1640, 1511
+  size: 143, 100
+  orig: 143, 100
+  offset: 0, 0
+  index: -1
+Eclipsor/head_eclips@0.5x
+  rotate: false
+  xy: 175, 211
+  size: 141, 175
+  orig: 141, 175
+  offset: 0, 0
+  index: -1
+Eclipsor/tail_eclips@0.5x
+  rotate: false
+  xy: 1338, 1995
+  size: 372, 41
+  orig: 372, 41
+  offset: 0, 0
+  index: -1
+Hammeron/hair-majmafia
+  rotate: false
+  xy: 805, 1939
+  size: 67, 65
+  orig: 67, 65
+  offset: 0, 0
+  index: -1
+Quiver
+  rotate: false
+  xy: 294, 550
+  size: 148, 153
+  orig: 148, 154
+  offset: 0, 0
+  index: -1
+Quiver1
+  rotate: false
+  xy: 1614, 541
+  size: 148, 153
+  orig: 148, 154
+  offset: 0, 0
+  index: -1
+Redsticks/minerarm1RED
+  rotate: false
+  xy: 1993, 1878
+  size: 30, 98
+  orig: 30, 98
+  offset: 0, 0
+  index: -1
+Shadowrath/minerarm1
+  rotate: false
+  xy: 1993, 1878
+  size: 30, 98
+  orig: 30, 98
+  offset: 0, 0
+  index: -1
+minerarm1
+  rotate: false
+  xy: 1993, 1878
+  size: 30, 98
+  orig: 30, 98
+  offset: 0, 0
+  index: -1
+Redsticks/minerfoot1RED
+  rotate: false
+  xy: 861, 2006
+  size: 51, 30
+  orig: 51, 30
+  offset: 0, 0
+  index: -1
+Shadowrath/minerfoot1
+  rotate: false
+  xy: 861, 2006
+  size: 51, 30
+  orig: 51, 30
+  offset: 0, 0
+  index: -1
+minerfoot1
+  rotate: false
+  xy: 861, 2006
+  size: 51, 30
+  orig: 51, 30
+  offset: 0, 0
+  index: -1
+Redsticks/minerhead1 (2)RED
+  rotate: false
+  xy: 1002, 1090
+  size: 130, 130
+  orig: 130, 130
+  offset: 0, 0
+  index: -1
+Redsticks/minerleg1RED
+  rotate: false
+  xy: 1907, 1581
+  size: 30, 114
+  orig: 30, 114
+  offset: 0, 0
+  index: -1
+Shadowrath/minerleg1
+  rotate: false
+  xy: 1907, 1581
+  size: 30, 114
+  orig: 30, 114
+  offset: 0, 0
+  index: -1
+minerleg1
+  rotate: false
+  xy: 1907, 1581
+  size: 30, 114
+  orig: 30, 114
+  offset: 0, 0
+  index: -1
+Redsticks/minertorso1RED
+  rotate: false
+  xy: 2001, 1396
+  size: 30, 177
+  orig: 30, 177
+  offset: 0, 0
+  index: -1
+Shadowrath/minertorso1
+  rotate: false
+  xy: 2001, 1396
+  size: 30, 177
+  orig: 30, 177
+  offset: 0, 0
+  index: -1
+minertorso1
+  rotate: false
+  xy: 2001, 1396
+  size: 30, 177
+  orig: 30, 177
+  offset: 0, 0
+  index: -1
+Shadowrath/shadow_head
+  rotate: false
+  xy: 1849, 1227
+  size: 127, 121
+  orig: 127, 121
+  offset: 0, 0
+  index: -1
+Shadowrath/shadow_scarf1
+  rotate: false
+  xy: 218, 2009
+  size: 324, 27
+  orig: 324, 27
+  offset: 0, 0
+  index: -1
+Star
+  rotate: false
+  xy: 474, 1118
+  size: 300, 120
+  orig: 300, 120
+  offset: 0, 0
+  index: -1
+StarEnemy
+  rotate: false
+  xy: 911, 813
+  size: 312, 133
+  orig: 320, 141
+  offset: 4, 4
+  index: -1
+Starwdropshadow
+  rotate: false
+  xy: 2, 730
+  size: 312, 133
+  orig: 320, 141
+  offset: 4, 4
+  index: -1
+archis/armlower-archis
+  rotate: false
+  xy: 1935, 1797
+  size: 38, 98
+  orig: 38, 98
+  offset: 0, 0
+  index: -1
+archis/head-archis
+  rotate: false
+  xy: 558, 1367
+  size: 115, 114
+  orig: 115, 115
+  offset: 0, 1
+  index: -1
+atreyos/atreyos-head
+  rotate: false
+  xy: 432, 1776
+  size: 89, 89
+  orig: 89, 89
+  offset: 0, 0
+  index: -1
+atreyos/atreyos-helm
+  rotate: false
+  xy: 1117, 291
+  size: 154, 165
+  orig: 154, 165
+  offset: 0, 0
+  index: -1
+atreyos/atreyos-shield
+  rotate: false
+  xy: 699, 675
+  size: 136, 154
+  orig: 136, 154
+  offset: 0, 0
+  index: -1
+beard
+  rotate: false
+  xy: 1156, 1457
+  size: 48, 118
+  orig: 48, 118
+  offset: 0, 0
+  index: -1
+chaos-skins/ancientgaze/ancientgaze-head-eclipse
+  rotate: false
+  xy: 2, 1147
+  size: 142, 122
+  orig: 142, 122
+  offset: 0, 0
+  index: -1
+chaos-skins/bloodclaw/bloodclaw-head_eclips
+  rotate: false
+  xy: 1107, 114
+  size: 145, 175
+  orig: 145, 175
+  offset: 0, 0
+  index: -1
+chaos-skins/frostbite/frostbite-head_eclips
+  rotate: false
+  xy: 1436, 63
+  size: 160, 176
+  orig: 160, 176
+  offset: 0, 0
+  index: -1
+chaos-skins/infected/infected-head_eclips
+  rotate: false
+  xy: 2, 69
+  size: 151, 175
+  orig: 151, 175
+  offset: 0, 0
+  index: -1
+chaos-skins/oozidic/oozidic-head_eclips
+  rotate: false
+  xy: 1300, 442
+  size: 149, 159
+  orig: 150, 159
+  offset: 1, 0
+  index: -1
+chaos-skins/steelspine/steelspine-head_eclips
+  rotate: false
+  xy: 1162, 458
+  size: 136, 168
+  orig: 136, 168
+  offset: 0, 0
+  index: -1
+chaos-skins/toxiclaw/toxiclaw-head_eclips
+  rotate: false
+  xy: 1612, 369
+  size: 133, 170
+  orig: 133, 170
+  offset: 0, 0
+  index: -1
+chaos-skins/viscidious/viscidious-head_eclips
+  rotate: false
+  xy: 1603, 192
+  size: 141, 175
+  orig: 141, 175
+  offset: 0, 0
+  index: -1
+ghosttail
+  rotate: false
+  xy: 2001, 258
+  size: 33, 217
+  orig: 33, 217
+  offset: 0, 0
+  index: -1
+king/crown3
+  rotate: false
+  xy: 715, 1471
+  size: 150, 104
+  orig: 150, 104
+  offset: 0, 0
+  index: -1
+king/king-royal-crown
+  rotate: false
+  xy: 1746, 143
+  size: 238, 166
+  orig: 238, 166
+  offset: 0, 0
+  index: -1
+king/king-wartorn-beard
+  rotate: false
+  xy: 1285, 936
+  size: 87, 142
+  orig: 87, 142
+  offset: 0, 0
+  index: -1
+king/king-young-beard
+  rotate: false
+  xy: 1707, 850
+  size: 90, 146
+  orig: 90, 146
+  offset: 0, 0
+  index: -1
+kytchu/armlower-kytchu
+  rotate: false
+  xy: 1883, 1707
+  size: 35, 98
+  orig: 35, 98
+  offset: 0, 0
+  index: -1
+kytchu/armlower-kytchu-royal-bracer
+  rotate: false
+  xy: 1975, 1778
+  size: 33, 98
+  orig: 35, 98
+  offset: 0, 0
+  index: -1
+kytchu/armlower-kytchu-wartorn-bracer
+  rotate: false
+  xy: 2010, 1778
+  size: 35, 98
+  orig: 35, 98
+  offset: 0, 0
+  index: -1
+kytchu/armupper-kytchu
+  rotate: false
+  xy: 1920, 1697
+  size: 30, 98
+  orig: 30, 98
+  offset: 0, 0
+  index: -1
+kytchu/cowl-kytchu
+  rotate: false
+  xy: 1784, 1980
+  size: 73, 56
+  orig: 73, 56
+  offset: 0, 0
+  index: -1
+kytchu/helm-kytchu
+  rotate: false
+  xy: 722, 831
+  size: 116, 145
+  orig: 116, 145
+  offset: 0, 0
+  index: -1
+kytchu/kytchu-royal-cowl
+  rotate: false
+  xy: 1884, 1350
+  size: 109, 117
+  orig: 109, 117
+  offset: 0, 0
+  index: -1
+kytchu/kytchu-wartorn-cowl
+  rotate: false
+  xy: 1621, 1282
+  size: 109, 118
+  orig: 109, 118
+  offset: 0, 0
+  index: -1
+kytchu/kytchu-young-cowl
+  rotate: false
+  xy: 1696, 1901
+  size: 122, 77
+  orig: 122, 77
+  offset: 0, 0
+  index: -1
+kytchu/kytchu-young-helm
+  rotate: false
+  xy: 333, 857
+  size: 252, 131
+  orig: 252, 131
+  offset: 0, 0
+  index: -1
+lavish-arm-1
+  rotate: false
+  xy: 1952, 1678
+  size: 43, 98
+  orig: 45, 100
+  offset: 1, 1
+  index: -1
+magis/magisArmUpper
+  rotate: false
+  xy: 1986, 60
+  size: 60, 196
+  orig: 60, 196
+  offset: 0, 0
+  index: -1
+magis/magisHat
+  rotate: false
+  xy: 1421, 1043
+  size: 160, 130
+  orig: 160, 130
+  offset: 0, 0
+  index: -1
+magis/magisRobe
+  rotate: false
+  xy: 1726, 1138
+  size: 96, 127
+  orig: 96, 127
+  offset: 0, 0
+  index: -1
+miner-head-eye
+  rotate: false
+  xy: 1583, 1027
+  size: 130, 130
+  orig: 130, 130
+  offset: 0, 0
+  index: -1
+minerbag (2)
+  rotate: false
+  xy: 579, 1483
+  size: 134, 103
+  orig: 134, 103
+  offset: 0, 0
+  index: -1
+minerhead1
+  rotate: false
+  xy: 677, 1856
+  size: 85, 85
+  orig: 85, 85
+  offset: 0, 0
+  index: -1
+minerhead1 (2)
+  rotate: false
+  xy: 2, 1015
+  size: 130, 130
+  orig: 130, 130
+  offset: 0, 0
+  index: -1
+shade/proto/foot-shade-proto
+  rotate: false
+  xy: 86, 1949
+  size: 105, 60
+  orig: 105, 60
+  offset: 0, 0
+  index: -1
+shade/proto/head-shade-proto
+  rotate: false
+  xy: 2, 414
+  size: 173, 160
+  orig: 173, 160
+  offset: 0, 0
+  index: -1
+shade/proto/shade-proto-shadow_scarf1
+  rotate: false
+  xy: 914, 2002
+  size: 422, 34
+  orig: 422, 34
+  offset: 0, 0
+  index: -1
+shade/scarf-shade
+  rotate: false
+  xy: 318, 208
+  size: 704, 142
+  orig: 704, 142
+  offset: 0, 0
+  index: -1
+shade/shadow_pouch
+  rotate: false
+  xy: 146, 1143
+  size: 94, 126
+  orig: 94, 126
+  offset: 0, 0
+  index: -1
+sicklebear/sicklebear-head
+  rotate: false
+  xy: 1451, 416
+  size: 159, 160
+  orig: 159, 160
+  offset: 0, 0
+  index: -1
+sicklebear/sicklebear-headdress
+  rotate: false
+  xy: 1767, 1387
+  size: 115, 112
+  orig: 115, 112
+  offset: 0, 0
+  index: -1
+skins/aquilons/aquilons-sicklehelm
+  rotate: false
+  xy: 460, 990
+  size: 182, 126
+  orig: 182, 126
+  offset: 0, 0
+  index: -1
+skins/bladerox/bladerox-sicklehelm
+  rotate: false
+  xy: 2, 1388
+  size: 180, 109
+  orig: 180, 109
+  offset: 0, 0
+  index: -1
+skins/bonelords/bonelords-sicklehelm
+  rotate: false
+  xy: 1544, 883
+  size: 161, 142
+  orig: 161, 142
+  offset: 0, 0
+  index: -1
+skins/cyberunks/cyberunks-sicklehelm
+  rotate: false
+  xy: 1323, 1324
+  size: 166, 116
+  orig: 166, 116
+  offset: 0, 0
+  index: -1
+skins/disciples/shadedisciple-shadow_head
+  rotate: false
+  xy: 1147, 1209
+  size: 127, 121
+  orig: 127, 121
+  offset: 0, 0
+  index: -1
+skins/disciples/shadedisciple-shadow_scarf1
+  rotate: false
+  xy: 544, 2009
+  size: 315, 27
+  orig: 315, 27
+  offset: 0, 0
+  index: -1
+skins/emberons/emberons-sicklehelm
+  rotate: false
+  xy: 402, 1485
+  size: 175, 101
+  orig: 175, 101
+  offset: 0, 0
+  index: -1
+skins/fur/miner-fur/miner-bag-fur-2
+  rotate: false
+  xy: 818, 507
+  size: 342, 152
+  orig: 342, 152
+  offset: 0, 0
+  index: -1
+skins/fur/miner-fur/miner-bag-fur-3
+  rotate: false
+  xy: 155, 49
+  size: 342, 157
+  orig: 342, 157
+  offset: 0, 0
+  index: -1
+skins/fur/miner-fur/miner-pickaxe-fur-2
+  rotate: false
+  xy: 1822, 954
+  size: 94, 140
+  orig: 95, 140
+  offset: 0, 0
+  index: -1
+skins/fur/miner-fur/miner-pickaxe-fur-3
+  rotate: false
+  xy: 1918, 940
+  size: 118, 141
+  orig: 118, 141
+  offset: 0, 0
+  index: -1
+skins/fur/spearton-fur/spearton-helm-fur-3
+  rotate: false
+  xy: 1177, 628
+  size: 129, 154
+  orig: 130, 154
+  offset: 0, 0
+  index: -1
+skins/fur/spearton-fur/spearton-shield-fur-3
+  rotate: false
+  xy: 508, 353
+  size: 163, 164
+  orig: 163, 164
+  offset: 0, 0
+  index: -1
+skins/fur/spearton-fur/spearton-spear-fur-3
+  rotate: false
+  xy: 2, 1786
+  size: 428, 79
+  orig: 429, 79
+  offset: 0, 0
+  index: -1
+skins/fur/swordwrath-fur/swordwrath-helm-fur-3
+  rotate: false
+  xy: 1820, 1898
+  size: 79, 79
+  orig: 79, 79
+  offset: 0, 0
+  index: -1
+skins/fur/swordwrath-fur/swordwrath-sword-fur-0
+  rotate: false
+  xy: 579, 519
+  size: 85, 166
+  orig: 85, 166
+  offset: 0, 0
+  index: -1
+skins/goldentree/goldentree-sicklehelm
+  rotate: false
+  xy: 1154, 1332
+  size: 167, 114
+  orig: 168, 114
+  offset: 1, 0
+  index: -1
+skins/hornden/hornden-sicklehelm
+  rotate: false
+  xy: 1374, 908
+  size: 168, 133
+  orig: 168, 133
+  offset: 0, 0
+  index: -1
+skins/ice/magikill-ice/magikill-hat-ice-3
+  rotate: false
+  xy: 1206, 1448
+  size: 142, 105
+  orig: 142, 105
+  offset: 0, 0
+  index: -1
+skins/ice/miner-ice/miner-pickaxe-ice-3
+  rotate: false
+  xy: 1942, 1083
+  size: 102, 134
+  orig: 102, 134
+  offset: 0, 0
+  index: -1
+skins/ice/spearton-ice/spearton-helmet-ice-3
+  rotate: false
+  xy: 1939, 1575
+  size: 105, 101
+  orig: 105, 101
+  offset: 0, 0
+  index: -1
+skins/ice/spearton-ice/spearton-spear-ice-3
+  rotate: false
+  xy: 870, 1665
+  size: 414, 85
+  orig: 414, 85
+  offset: 0, 0
+  index: -1
+skins/ice/swordwrath-ice/swordwrath-helm-ice-3
+  rotate: false
+  xy: 764, 1851
+  size: 82, 86
+  orig: 82, 86
+  offset: 0, 0
+  index: -1
+skins/lava/magikill-lava/magikill-hat-lava-3
+  rotate: false
+  xy: 872, 969
+  size: 127, 137
+  orig: 127, 137
+  offset: 0, 0
+  index: -1
+skins/lava/miner-lava/miner-pickaxe-lava-2
+  rotate: false
+  xy: 134, 1004
+  size: 98, 137
+  orig: 98, 137
+  offset: 0, 0
+  index: -1
+skins/lava/miner-lava/miner-pickaxe-lava-3
+  rotate: false
+  xy: 2, 871
+  size: 111, 142
+  orig: 111, 142
+  offset: 0, 0
+  index: -1
+skins/lava/spearton-lava/spearton-helm-lava-3
+  rotate: false
+  xy: 234, 998
+  size: 109, 130
+  orig: 109, 130
+  offset: 0, 0
+  index: -1
+skins/lava/spearton-lava/spearton-spear-lava-3
+  rotate: false
+  xy: 1152, 1752
+  size: 419, 82
+  orig: 420, 82
+  offset: 0, 0
+  index: -1
+skins/lava/swordwrath-lava/swordwrath-helm-lava-3
+  rotate: false
+  xy: 1193, 1925
+  size: 80, 75
+  orig: 80, 75
+  offset: 0, 0
+  index: -1
+skins/leaf/magikill-leaf/magikill-hat-leaf-3
+  rotate: false
+  xy: 587, 840
+  size: 133, 142
+  orig: 133, 142
+  offset: 0, 0
+  index: -1
+skins/leaf/miner-leaf/miner-pickaxe-leaf-3
+  rotate: false
+  xy: 468, 704
+  size: 112, 151
+  orig: 112, 151
+  offset: 0, 0
+  index: -1
+skins/leaf/spearton-leaf/spearton-helm-leaf-3
+  rotate: false
+  xy: 345, 992
+  size: 113, 130
+  orig: 113, 130
+  offset: 0, 0
+  index: -1
+skins/leaf/spearton-leaf/spearton-shield-leaf-3
+  rotate: false
+  xy: 1441, 241
+  size: 160, 173
+  orig: 160, 173
+  offset: 0, 0
+  index: -1
+skins/leaf/spearton-leaf/spearton-spear-leaf-3
+  rotate: false
+  xy: 358, 1588
+  size: 422, 85
+  orig: 422, 85
+  offset: 0, 0
+  index: -1
+skins/leaf/swordwrath-leaf/swordwrath-helm-leaf-3
+  rotate: false
+  xy: 527, 1860
+  size: 85, 83
+  orig: 85, 83
+  offset: 0, 0
+  index: -1
+skins/metalions/metalions-sicklehelm
+  rotate: false
+  xy: 387, 1372
+  size: 169, 111
+  orig: 169, 111
+  offset: 0, 0
+  index: -1
+skins/moltonblades/moltonblades-sicklehelm
+  rotate: false
+  xy: 1627, 1402
+  size: 138, 107
+  orig: 139, 107
+  offset: 1, 0
+  index: -1
+skins/overgrowz/overgrowz-sicklehelm
+  rotate: false
+  xy: 184, 1388
+  size: 130, 109
+  orig: 132, 109
+  offset: 2, 0
+  index: -1
+skins/purple/magikill-purple/magikill-hat-purple-3
+  rotate: false
+  xy: 1742, 1613
+  size: 129, 98
+  orig: 129, 98
+  offset: 0, 0
+  index: -1
+skins/purple/miner-purple/miner-bag-purple-2
+  rotate: false
+  xy: 499, 48
+  size: 352, 158
+  orig: 352, 158
+  offset: 0, 0
+  index: -1
+skins/purple/miner-purple/miner-pickaxe-purple-2
+  rotate: false
+  xy: 1799, 805
+  size: 92, 147
+  orig: 92, 147
+  offset: 0, 0
+  index: -1
+skins/purple/miner-purple/miner-pickaxe-purple-3
+  rotate: false
+  xy: 1788, 649
+  size: 102, 154
+  orig: 102, 154
+  offset: 0, 0
+  index: -1
+skins/purple/spearton-purple/spearton-helm-purple-2
+  rotate: false
+  xy: 1442, 1550
+  size: 101, 104
+  orig: 101, 104
+  offset: 0, 0
+  index: -1
+skins/purple/spearton-purple/spearton-spear-purple-2
+  rotate: false
+  xy: 727, 1761
+  size: 423, 81
+  orig: 423, 81
+  offset: 0, 0
+  index: -1
+skins/purple/spearton-purple/spearton-spear-purple-3
+  rotate: false
+  xy: 782, 1577
+  size: 432, 86
+  orig: 432, 86
+  offset: 0, 0
+  index: -1
+skins/purple/swordwrath-purple/swordwrath-helm-purple-3
+  rotate: false
+  xy: 874, 1930
+  size: 97, 70
+  orig: 97, 70
+  offset: 0, 0
+  index: -1
+skins/redblades/redblades-sicklehelm
+  rotate: false
+  xy: 1286, 1656
+  size: 144, 94
+  orig: 144, 94
+  offset: 0, 0
+  index: -1
+skins/ribartos/ribartos-sicklehelm
+  rotate: false
+  xy: 76, 1599
+  size: 151, 99
+  orig: 151, 99
+  offset: 0, 0
+  index: -1
+skins/scalions/scalions-sicklehelm
+  rotate: false
+  xy: 675, 1358
+  size: 167, 111
+  orig: 167, 111
+  offset: 0, 0
+  index: -1
+skins/steelron/steelron-sicklehelm
+  rotate: false
+  xy: 844, 1358
+  size: 205, 111
+  orig: 206, 118
+  offset: 1, 0
+  index: -1
+skins/subzeroz/subzeroz-sicklehelm
+  rotate: false
+  xy: 242, 1130
+  size: 156, 123
+  orig: 156, 123
+  offset: 0, 0
+  index: -1
+skins/technoids/technoids-sicklehelm
+  rotate: false
+  xy: 1491, 1302
+  size: 128, 116
+  orig: 128, 116
+  offset: 0, 0
+  index: -1
+skins/voltaic/magikill-voltaic/magikill-hat-volt-3
+  rotate: false
+  xy: 776, 1112
+  size: 165, 125
+  orig: 165, 125
+  offset: 0, 0
+  index: -1
+skins/voltaic/miner-voltaic/miner-bag-volt-3
+  rotate: false
+  xy: 837, 661
+  size: 338, 150
+  orig: 338, 150
+  offset: 0, 0
+  index: -1
+skins/voltaic/miner-voltaic/miner-pickaxe-volt-3
+  rotate: false
+  xy: 582, 687
+  size: 115, 151
+  orig: 115, 151
+  offset: 0, 0
+  index: -1
+skins/voltaic/spearton-voltaic/spearton-helm-volt-3
+  rotate: false
+  xy: 644, 984
+  size: 116, 132
+  orig: 116, 132
+  offset: 0, 0
+  index: -1
+skins/voltaic/swordwrath-voltaic/swordwrath-hat-volt-3
+  rotate: false
+  xy: 1901, 1897
+  size: 90, 79
+  orig: 90, 79
+  offset: 0, 0
+  index: -1
+skins/wingblades/wingblades-sicklehelm
+  rotate: false
+  xy: 1350, 1442
+  size: 147, 106
+  orig: 147, 106
+  offset: 0, 0
+  index: -1
+skins/woodnturf/woodnturf-sicklehelm
+  rotate: false
+  xy: 115, 865
+  size: 216, 131
+  orig: 216, 131
+  offset: 0, 0
+  index: -1
+spearos/scarfSpearos
+  rotate: false
+  xy: 1647, 1715
+  size: 100, 91
+  orig: 100, 91
+  offset: 0, 0
+  index: -1
+spearos/spearos-ice-helm-1
+  rotate: false
+  xy: 1872, 477
+  size: 162, 157
+  orig: 200, 200
+  offset: 19, 21
+  index: -1
+spearos/spearos-ice-scarf
+  rotate: false
+  xy: 1275, 1917
+  size: 141, 76
+  orig: 141, 76
+  offset: 0, 0
+  index: -1
+spearos/spearos-jeweled-helm-1
+  rotate: false
+  xy: 338, 374
+  size: 168, 163
+  orig: 200, 200
+  offset: 15, 8
+  index: -1
+spearos/spearos-jeweled-scarf
+  rotate: false
+  xy: 1749, 1713
+  size: 132, 92
+  orig: 132, 92
+  offset: 0, 0
+  index: -1
+spearos/spearos-pict-scarf
+  rotate: false
+  xy: 1937, 1978
+  size: 89, 58
+  orig: 89, 58
+  offset: 0, 0
+  index: -1
+spearos/spearos-royal-helm-1
+  rotate: false
+  xy: 1254, 104
+  size: 180, 168
+  orig: 200, 200
+  offset: 10, 12
+  index: -1
+spearos/spearos-royal-scarf
+  rotate: false
+  xy: 681, 1943
+  size: 122, 64
+  orig: 124, 64
+  offset: 0, 0
+  index: -1
+spearos/spearos-wartorn-scarf
+  rotate: false
+  xy: 973, 1929
+  size: 148, 71
+  orig: 148, 71
+  offset: 0, 0
+  index: -1
+strider/messenger-fake_feather
+  rotate: false
+  xy: 867, 1471
+  size: 179, 104
+  orig: 179, 104
+  offset: 0, 0
+  index: -1
+strider/messenger-royal_feather
+  rotate: false
+  xy: 193, 1946
+  size: 204, 61
+  orig: 204, 61
+  offset: 0, 0
+  index: -1
+strider/messenger-royal_hat
+  rotate: false
+  xy: 827, 1239
+  size: 201, 117
+  orig: 201, 117
+  offset: 0, 0
+  index: -1
+strider/messenger-zilaros_feather
+  rotate: false
+  xy: 399, 1946
+  size: 204, 61
+  orig: 204, 61
+  offset: 0, 0
+  index: -1
+strider/messenger-zilaros_hat
+  rotate: false
+  xy: 1276, 1205
+  size: 201, 117
+  orig: 201, 117
+  offset: 0, 0
+  index: -1
+strider/messenger_hat
+  rotate: false
+  xy: 624, 1240
+  size: 201, 116
+  orig: 201, 117
+  offset: 0, 0
+  index: -1
+strider/messenger_scroll
+  rotate: false
+  xy: 1418, 1917
+  size: 276, 76
+  orig: 276, 76
+  offset: 0, 0
+  index: -1
+upgrades/BroShield
+  rotate: false
+  xy: 1308, 603
+  size: 150, 151
+  orig: 150, 151
+  offset: 0, 0
+  index: -1
+upgrades/CheerHelmet
+  rotate: false
+  xy: 1715, 998
+  size: 105, 138
+  orig: 105, 138
+  offset: 0, 0
+  index: -1
+upgrades/CheerShield
+  rotate: false
+  xy: 666, 519
+  size: 150, 154
+  orig: 150, 154
+  offset: 0, 0
+  index: -1
+upgrades/Climber
+  rotate: false
+  xy: 1893, 788
+  size: 150, 150
+  orig: 150, 150
+  offset: 0, 0
+  index: -1
+upgrades/CrazyJay
+  rotate: false
+  xy: 1324, 756
+  size: 150, 150
+  orig: 150, 150
+  offset: 0, 0
+  index: -1
+upgrades/FootballerHelmet
+  rotate: false
+  xy: 1732, 1267
+  size: 115, 118
+  orig: 115, 118
+  offset: 0, 0
+  index: -1
+upgrades/FootballerShield
+  rotate: false
+  xy: 1536, 731
+  size: 150, 150
+  orig: 150, 150
+  offset: 0, 0
+  index: -1
+upgrades/Goth
+  rotate: false
+  xy: 853, 29
+  size: 160, 177
+  orig: 160, 177
+  offset: 0, 0
+  index: -1
+upgrades/Grandma
+  rotate: false
+  xy: 316, 705
+  size: 150, 150
+  orig: 150, 150
+  offset: 0, 0
+  index: -1
+upgrades/NativeHead
+  rotate: false
+  xy: 1573, 1740
+  size: 72, 94
+  orig: 72, 94
+  offset: 0, 0
+  index: -1
+upgrades/NativeHead2
+  rotate: false
+  xy: 1225, 784
+  size: 97, 150
+  orig: 97, 150
+  offset: 0, 0
+  index: -1
+upgrades/NativeWeapon
+  rotate: false
+  xy: 848, 1844
+  size: 420, 79
+  orig: 420, 79
+  offset: 0, 0
+  index: -1
+upgrades/Racer
+  rotate: false
+  xy: 1892, 636
+  size: 150, 150
+  orig: 150, 150
+  offset: 0, 0
+  index: -1
+upgrades/SkateHelmet
+  rotate: false
+  xy: 1030, 1222
+  size: 115, 124
+  orig: 115, 124
+  offset: 0, 0
+  index: -1
+upgrades/Sword3
+  rotate: false
+  xy: 1024, 144
+  size: 81, 181
+  orig: 81, 181
+  offset: 0, 0
+  index: -1
+upgrades/archidonhelm2
+  rotate: false
+  xy: 1545, 1528
+  size: 93, 113
+  orig: 93, 113
+  offset: 0, 0
+  index: -1
+upgrades/archidonhelm3
+  rotate: false
+  xy: 523, 1769
+  size: 85, 89
+  orig: 85, 89
+  offset: 0, 0
+  index: -1
+upgrades/archidonleafhelm
+  rotate: false
+  xy: 399, 1681
+  size: 102, 93
+  orig: 102, 93
+  offset: 0, 0
+  index: -1
+upgrades/castlearcherhelm1
+  rotate: false
+  xy: 316, 1381
+  size: 69, 116
+  orig: 69, 116
+  offset: 0, 0
+  index: -1
+upgrades/castlearcherhelm2
+  rotate: false
+  xy: 840, 821
+  size: 69, 146
+  orig: 69, 146
+  offset: 0, 0
+  index: -1
+upgrades/castlearcherhelm3
+  rotate: false
+  xy: 2, 1868
+  size: 86, 79
+  orig: 86, 79
+  offset: 0, 0
+  index: -1
+upgrades/magikillhat1
+  rotate: false
+  xy: 1432, 1656
+  size: 114, 94
+  orig: 114, 94
+  offset: 0, 0
+  index: -1
+upgrades/magikillhat2
+  rotate: false
+  xy: 229, 1599
+  size: 127, 99
+  orig: 127, 99
+  offset: 0, 0
+  index: -1
+upgrades/magikillhat3
+  rotate: false
+  xy: 610, 1765
+  size: 115, 89
+  orig: 115, 89
+  offset: 0, 0
+  index: -1
+upgrades/magikillleafhat
+  rotate: false
+  xy: 1499, 1420
+  size: 126, 106
+  orig: 126, 106
+  offset: 0, 0
+  index: -1
+upgrades/miner1
+  rotate: false
+  xy: 180, 566
+  size: 112, 162
+  orig: 112, 162
+  offset: 0, 0
+  index: -1
+upgrades/miner2
+  rotate: false
+  xy: 1025, 327
+  size: 90, 178
+  orig: 90, 178
+  offset: 0, 0
+  index: -1
+upgrades/miner3
+  rotate: false
+  xy: 444, 539
+  size: 133, 163
+  orig: 133, 163
+  offset: 0, 0
+  index: -1
+upgrades/minerbag1
+  rotate: false
+  xy: 2, 1271
+  size: 280, 115
+  orig: 280, 115
+  offset: 0, 0
+  index: -1
+upgrades/minerbag2
+  rotate: false
+  xy: 1747, 311
+  size: 252, 164
+  orig: 252, 164
+  offset: 0, 0
+  index: -1
+upgrades/minerbag3
+  rotate: false
+  xy: 1134, 1080
+  size: 285, 123
+  orig: 285, 123
+  offset: 0, 0
+  index: -1
+upgrades/minergoldbag
+  rotate: false
+  xy: 1001, 948
+  size: 282, 130
+  orig: 282, 130
+  offset: 0, 0
+  index: -1
+upgrades/minergoldpick
+  rotate: false
+  xy: 1764, 478
+  size: 106, 169
+  orig: 106, 169
+  offset: 0, 0
+  index: -1
+upgrades/minerleafbag
+  rotate: false
+  xy: 284, 1255
+  size: 224, 115
+  orig: 224, 115
+  offset: 0, 0
+  index: -1
+upgrades/minerleafpick
+  rotate: false
+  xy: 400, 1124
+  size: 72, 129
+  orig: 72, 129
+  offset: 0, 0
+  index: -1
+upgrades/minionhelm
+  rotate: false
+  xy: 614, 1858
+  size: 61, 85
+  orig: 61, 85
+  offset: 0, 0
+  index: -1
+upgrades/minionsword
+  rotate: false
+  xy: 1476, 743
+  size: 58, 163
+  orig: 59, 164
+  offset: 1, 1
+  index: -1
+upgrades/nativesword
+  rotate: false
+  xy: 1598, 2
+  size: 103, 188
+  orig: 103, 188
+  offset: 0, 0
+  index: -1
+upgrades/speartangoldhelm
+  rotate: false
+  xy: 1737, 1808
+  size: 92, 88
+  orig: 92, 88
+  offset: 0, 0
+  index: -1
+upgrades/speartangoldshield
+  rotate: false
+  xy: 1460, 578
+  size: 152, 151
+  orig: 152, 151
+  offset: 0, 0
+  index: -1
+upgrades/speartanhelm2
+  rotate: false
+  xy: 1548, 1643
+  size: 95, 95
+  orig: 95, 96
+  offset: 0, 1
+  index: -1
+upgrades/speartanhelm3
+  rotate: false
+  xy: 1051, 1348
+  size: 101, 121
+  orig: 101, 121
+  offset: 0, 0
+  index: -1
+upgrades/speartanleafhelm
+  rotate: false
+  xy: 510, 1247
+  size: 112, 118
+  orig: 112, 118
+  offset: 0, 0
+  index: -1
+upgrades/speartanleafshield
+  rotate: false
+  xy: 1273, 274
+  size: 166, 166
+  orig: 166, 166
+  offset: 0, 0
+  index: -1
+upgrades/speartanleafspear
+  rotate: false
+  xy: 2, 1700
+  size: 395, 84
+  orig: 395, 85
+  offset: 0, 0
+  index: -1
+upgrades/speartanmadhelm
+  rotate: false
+  xy: 1479, 1175
+  size: 102, 125
+  orig: 102, 125
+  offset: 0, 0
+  index: -1
+upgrades/speartanmadshield
+  rotate: false
+  xy: 2, 246
+  size: 171, 166
+  orig: 171, 166
+  offset: 0, 0
+  index: -1
+upgrades/speartanmadspear
+  rotate: false
+  xy: 503, 1675
+  size: 365, 84
+  orig: 365, 84
+  offset: 0, 0
+  index: -1
+upgrades/speartannativehelm
+  rotate: false
+  xy: 762, 978
+  size: 108, 132
+  orig: 108, 132
+  offset: 0, 0
+  index: -1
+upgrades/speartannativeshield
+  rotate: false
+  xy: 2, 576
+  size: 176, 152
+  orig: 176, 152
+  offset: 0, 0
+  index: -1
+upgrades/speartannativespear
+  rotate: false
+  xy: 1270, 1836
+  size: 400, 79
+  orig: 400, 79
+  offset: 0, 0
+  index: -1
+upgrades/speartanspear2
+  rotate: false
+  xy: 90, 1867
+  size: 435, 77
+  orig: 435, 77
+  offset: 0, 0
+  index: -1
+upgrades/speartanspear3
+  rotate: false
+  xy: 2, 1499
+  size: 398, 87
+  orig: 398, 87
+  offset: 0, 0
+  index: -1
+upgrades/swordhelm1
+  rotate: false
+  xy: 1859, 1979
+  size: 76, 57
+  orig: 76, 57
+  offset: 0, 0
+  index: -1
+upgrades/swordhelm2
+  rotate: false
+  xy: 605, 1945
+  size: 74, 62
+  orig: 74, 62
+  offset: 0, 0
+  index: -1
+upgrades/swordhelm3
+  rotate: false
+  xy: 1712, 1982
+  size: 70, 54
+  orig: 70, 54
+  offset: 0, 0
+  index: -1
+upgrades/swordleafhelm
+  rotate: false
+  xy: 2, 1951
+  size: 82, 58
+  orig: 82, 58
+  offset: 0, 0
+  index: -1
+upgrades/swordwrathnativehead
+  rotate: false
+  xy: 1688, 696
+  size: 98, 152
+  orig: 98, 152
+  offset: 0, 0
+  index: -1
+wrathnar/arm-Wrathnar
+  rotate: false
+  xy: 1883, 1096
+  size: 57, 129
+  orig: 57, 129
+  offset: 0, 0
+  index: -1
+wrathnar/arm-Wrathnar-royal-glove
+  rotate: false
+  xy: 1978, 1219
+  size: 57, 129
+  orig: 57, 129
+  offset: 0, 0
+  index: -1
+wrathnar/arm-Wrathnar-tribal-glove
+  rotate: false
+  xy: 943, 1108
+  size: 57, 129
+  orig: 57, 129
+  offset: 0, 0
+  index: -1
+wrathnar/arm-Wrathnar-ultimate-glove
+  rotate: false
+  xy: 1824, 1096
+  size: 57, 129
+  orig: 57, 129
+  offset: 0, 0
+  index: -1
+wrathnar/head-Wrathnar
+  rotate: false
+  xy: 1645, 1617
+  size: 95, 96
+  orig: 95, 96
+  offset: 0, 0
+  index: -1
+wrathnar/scarf-Wrathnar
+  rotate: false
+  xy: 1123, 1929
+  size: 68, 71
+  orig: 68, 71
+  offset: 0, 0
+  index: -1
+wrathnar/wrathnar-royal-scarf
+  rotate: false
+  xy: 1785, 1501
+  size: 106, 104
+  orig: 106, 104
+  offset: 0, 0
+  index: -1
+wrathnar/wrathnar-tribal-scarf
+  rotate: false
+  xy: 1048, 1471
+  size: 106, 104
+  orig: 106, 104
+  offset: 0, 0
+  index: -1
+wrathnar/wrathnar-ultimate-scarf
+  rotate: false
+  xy: 1893, 1469
+  size: 106, 104
+  orig: 106, 104
+  offset: 0, 0
+  index: -1
+xiphos/head-xiphos
+  rotate: false
+  xy: 177, 388
+  size: 159, 160
+  orig: 159, 160
+  offset: 0, 0
+  index: -1
+xiphos/lowerarm-xiphos-royal-bracer
+  rotate: false
+  xy: 1997, 1678
+  size: 35, 98
+  orig: 35, 98
+  offset: 0, 0
+  index: -1
+xiphos/lowerarm-xiphos-royal-mark
+  rotate: false
+  xy: 1873, 1607
+  size: 32, 98
+  orig: 35, 98
+  offset: 2, 0
+  index: -1
+xiphos/lowerarm-xiphos-wartorn
+  rotate: false
+  xy: 2, 1600
+  size: 35, 98
+  orig: 35, 98
+  offset: 0, 0
+  index: -1
+xiphos/lowerarm-young-bracer
+  rotate: false
+  xy: 39, 1600
+  size: 35, 98
+  orig: 35, 98
+  offset: 0, 0
+  index: -1
+xiphos/pauldron-xiphos
+  rotate: false
+  xy: 1831, 1807
+  size: 102, 88
+  orig: 102, 88
+  offset: 0, 0
+  index: -1
+xiphos/xiphos-royal-pauldron
+  rotate: false
+  xy: 1583, 1159
+  size: 141, 121
+  orig: 142, 121
+  offset: 0, 0
+  index: -1
+xiphos/xiphos-wartorn-pauldron
+  rotate: false
+  xy: 1216, 1555
+  size: 111, 99
+  orig: 111, 99
+  offset: 0, 0
+  index: -1
+xiphos/xiphos-young-pauldron
+  rotate: false
+  xy: 1329, 1555
+  size: 111, 99
+  orig: 111, 99
+  offset: 0, 0
+  index: -1
+zarekBeard
+  rotate: false
+  xy: 1672, 1813
+  size: 63, 86
+  orig: 63, 86
+  offset: 0, 0
+  index: -1
+
+skeleton_2.png
+size: 2048,1994
+format: RGBA8888
+filter: Linear,Linear
+repeat: none
+Bow_Full1
+  rotate: false
+  xy: 1949, 137
+  size: 51, 281
+  orig: 51, 281
+  offset: 0, 0
+  index: -1
+Hammeron/arm-majmafia
+  rotate: false
+  xy: 225, 1452
+  size: 69, 196
+  orig: 69, 196
+  offset: 0, 0
+  index: -1
+Redsticks/minerbagredHQ
+  rotate: false
+  xy: 724, 82
+  size: 300, 236
+  orig: 300, 236
+  offset: 0, 0
+  index: -1
+Sicklewrath/aquilons-sickle
+  rotate: false
+  xy: 1885, 1605
+  size: 101, 194
+  orig: 101, 194
+  offset: 0, 0
+  index: -1
+Sicklewrath/bladerox-sickle
+  rotate: false
+  xy: 1625, 1207
+  size: 82, 210
+  orig: 82, 210
+  offset: 0, 0
+  index: -1
+Sicklewrath/bonelords-sickle
+  rotate: false
+  xy: 1249, 1227
+  size: 83, 207
+  orig: 83, 208
+  offset: 0, 1
+  index: -1
+Sicklewrath/cyberunks-sickle
+  rotate: false
+  xy: 1791, 1184
+  size: 87, 217
+  orig: 87, 222
+  offset: 0, 5
+  index: -1
+Sicklewrath/emberons-sickle
+  rotate: false
+  xy: 1943, 1385
+  size: 91, 202
+  orig: 91, 202
+  offset: 0, 0
+  index: -1
+Sicklewrath/metalions-sickle
+  rotate: false
+  xy: 677, 1236
+  size: 82, 203
+  orig: 82, 203
+  offset: 0, 0
+  index: -1
+Sicklewrath/moltonblades-sickle
+  rotate: false
+  xy: 845, 1231
+  size: 86, 204
+  orig: 86, 204
+  offset: 0, 0
+  index: -1
+Sicklewrath/overgrowz-sickle
+  rotate: false
+  xy: 1047, 784
+  size: 85, 228
+  orig: 85, 228
+  offset: 0, 0
+  index: -1
+Sicklewrath/redblades-sickle
+  rotate: false
+  xy: 1943, 1165
+  size: 96, 218
+  orig: 96, 218
+  offset: 0, 0
+  index: -1
+Sicklewrath/scalions-sickle
+  rotate: false
+  xy: 1482, 1218
+  size: 78, 208
+  orig: 78, 208
+  offset: 0, 0
+  index: -1
+Sicklewrath/technoids-sickle
+  rotate: false
+  xy: 1709, 1205
+  size: 80, 211
+  orig: 80, 211
+  offset: 0, 0
+  index: -1
+Sicklewrath/wingblades-sickle
+  rotate: false
+  xy: 567, 1022
+  size: 76, 218
+  orig: 76, 218
+  offset: 0, 0
+  index: -1
+Sicklewrath/woodnturf-sickle
+  rotate: false
+  xy: 252, 1248
+  size: 80, 202
+  orig: 80, 202
+  offset: 0, 0
+  index: -1
+Trumpet
+  rotate: false
+  xy: 1469, 1820
+  size: 250, 172
+  orig: 250, 172
+  offset: 0, 0
+  index: -1
+bowyer-hook-and-rope
+  rotate: false
+  xy: 1603, 1626
+  size: 79, 192
+  orig: 100, 200
+  offset: 16, 4
+  index: -1
+chaos-skins/abyss/abyss-head_eclips
+  rotate: false
+  xy: 1684, 1619
+  size: 199, 192
+  orig: 199, 192
+  offset: 0, 0
+  index: -1
+chaos-skins/ancientgaze/ancientgaze-pick
+  rotate: false
+  xy: 377, 91
+  size: 190, 240
+  orig: 190, 240
+  offset: 0, 0
+  index: -1
+chaos-skins/bloodclaw/bloodclaw-pick
+  rotate: false
+  xy: 1437, 42
+  size: 180, 243
+  orig: 181, 243
+  offset: 0, 0
+  index: -1
+chaos-skins/boulderplate/boulderplate-head_eclips
+  rotate: false
+  xy: 1334, 1221
+  size: 146, 205
+  orig: 146, 205
+  offset: 0, 0
+  index: -1
+chaos-skins/boulderplate/boulderplate-pick
+  rotate: false
+  xy: 1465, 287
+  size: 204, 236
+  orig: 204, 236
+  offset: 0, 0
+  index: -1
+chaos-skins/brambleweave/brambleweave-head_eclips
+  rotate: false
+  xy: 718, 1441
+  size: 204, 196
+  orig: 205, 196
+  offset: 0, 0
+  index: -1
+chaos-skins/bushbark/bushbark-head_eclips
+  rotate: false
+  xy: 2, 1454
+  size: 140, 194
+  orig: 140, 194
+  offset: 0, 0
+  index: -1
+chaos-skins/crimsonthorn/crimsonthorn-head_eclips
+  rotate: false
+  xy: 1180, 1634
+  size: 216, 185
+  orig: 216, 185
+  offset: 0, 0
+  index: -1
+chaos-skins/infected/infected-pick
+  rotate: false
+  xy: 1671, 245
+  size: 227, 236
+  orig: 238, 237
+  offset: 0, 0
+  index: -1
+chaos-skins/ironblade/ironblade-head_eclips
+  rotate: false
+  xy: 363, 1642
+  size: 165, 182
+  orig: 165, 183
+  offset: 0, 0
+  index: -1
+chaos-skins/pyroblaze/pyroblaze-head_eclips
+  rotate: false
+  xy: 569, 85
+  size: 153, 241
+  orig: 154, 241
+  offset: 1, 0
+  index: -1
+chaos-skins/razorthorn/razorthorn-head_eclips
+  rotate: false
+  xy: 1358, 538
+  size: 134, 235
+  orig: 135, 235
+  offset: 0, 0
+  index: -1
+chaos-skins/treeturous/treeturous-pick
+  rotate: false
+  xy: 1249, 304
+  size: 214, 232
+  orig: 214, 236
+  offset: 0, 4
+  index: -1
+chaos-skins/viscidious/viscidious-pick
+  rotate: false
+  xy: 689, 560
+  size: 213, 228
+  orig: 216, 228
+  offset: 1, 0
+  index: -1
+classic-spearton-helm-0
+  rotate: false
+  xy: 1535, 757
+  size: 208, 227
+  orig: 210, 227
+  offset: 1, 0
+  index: -1
+classic-spearton-helm-2
+  rotate: false
+  xy: 1398, 1627
+  size: 203, 191
+  orig: 205, 191
+  offset: 1, 0
+  index: -1
+classic-spearton-helm-3
+  rotate: false
+  xy: 592, 792
+  size: 203, 221
+  orig: 203, 221
+  offset: 0, 0
+  index: -1
+classic-spearton-helm-hd
+  rotate: false
+  xy: 645, 1015
+  size: 220, 214
+  orig: 228, 227
+  offset: 8, 12
+  index: -1
+classic-spearton-helm-silver-hd
+  rotate: false
+  xy: 367, 1028
+  size: 198, 212
+  orig: 210, 227
+  offset: 12, 14
+  index: -1
+classic-spearton-shield-0
+  rotate: false
+  xy: 904, 552
+  size: 203, 230
+  orig: 203, 230
+  offset: 0, 0
+  index: -1
+classic-spearton-shield-1
+  rotate: false
+  xy: 1494, 525
+  size: 203, 230
+  orig: 203, 230
+  offset: 0, 0
+  index: -1
+classic-spearton-shield-2
+  rotate: false
+  xy: 400, 333
+  size: 203, 230
+  orig: 203, 230
+  offset: 0, 0
+  index: -1
+classic-spearton-shield-3
+  rotate: false
+  xy: 605, 328
+  size: 203, 230
+  orig: 203, 230
+  offset: 0, 0
+  index: -1
+hat
+  rotate: false
+  xy: 530, 1642
+  size: 245, 181
+  orig: 245, 181
+  offset: 0, 0
+  index: -1
+king/king-wartorn-crown
+  rotate: false
+  xy: 339, 1826
+  size: 238, 166
+  orig: 238, 167
+  offset: 0, 0
+  index: -1
+king/king-young-crown
+  rotate: false
+  xy: 867, 1014
+  size: 299, 214
+  orig: 299, 214
+  offset: 0, 0
+  index: -1
+kytchu/quiver-kytchu
+  rotate: false
+  xy: 1562, 1208
+  size: 61, 218
+  orig: 61, 218
+  offset: 0, 0
+  index: -1
+lavish/hair
+  rotate: false
+  xy: 2, 1041
+  size: 201, 209
+  orig: 201, 209
+  offset: 0, 0
+  index: -1
+magis/magisArmLower
+  rotate: false
+  xy: 924, 1437
+  size: 94, 196
+  orig: 95, 196
+  offset: 1, 0
+  index: -1
+magis/magisArmor
+  rotate: false
+  xy: 1552, 986
+  size: 205, 217
+  orig: 206, 217
+  offset: 0, 0
+  index: -1
+pickaxe1
+  rotate: false
+  xy: 1633, 1419
+  size: 115, 198
+  orig: 115, 198
+  offset: 0, 0
+  index: -1
+shade/armlower-shade
+  rotate: false
+  xy: 1020, 1437
+  size: 66, 196
+  orig: 66, 196
+  offset: 0, 0
+  index: -1
+shade/proto/arm-shade-proto
+  rotate: false
+  xy: 1088, 1437
+  size: 66, 196
+  orig: 66, 196
+  offset: 0, 0
+  index: -1
+shade/proto/leglower-shade-proto
+  rotate: false
+  xy: 1156, 1436
+  size: 66, 196
+  orig: 66, 196
+  offset: 0, 0
+  index: -1
+sicklebear/scarf
+  rotate: false
+  xy: 968, 1635
+  size: 210, 184
+  orig: 210, 184
+  offset: 0, 0
+  index: -1
+skins/aquilons/aquilons-hat
+  rotate: false
+  xy: 185, 581
+  size: 250, 225
+  orig: 250, 225
+  offset: 0, 0
+  index: -1
+skins/aquilons/aquilons-staff
+  rotate: false
+  xy: 2014, 354
+  size: 24, 293
+  orig: 24, 293
+  offset: 0, 0
+  index: -1
+skins/bladerox/bladerox-hat
+  rotate: false
+  xy: 1303, 1001
+  size: 247, 215
+  orig: 249, 216
+  offset: 1, 0
+  index: -1
+skins/cyberunks/cyberunks-hat
+  rotate: false
+  xy: 2, 113
+  size: 250, 235
+  orig: 250, 235
+  offset: 0, 0
+  index: -1
+skins/disciples/shadedisciple-arm
+  rotate: false
+  xy: 296, 1452
+  size: 60, 196
+  orig: 60, 196
+  offset: 0, 0
+  index: -1
+skins/emberons/emberons-hat
+  rotate: false
+  xy: 1619, 2
+  size: 250, 241
+  orig: 250, 241
+  offset: 0, 0
+  index: -1
+skins/fur/archidon-fur/archidon-quiver-fur-3
+  rotate: false
+  xy: 761, 1236
+  size: 82, 203
+  orig: 82, 203
+  offset: 0, 0
+  index: -1
+skins/fur/magikill-fur/magikill-hat-fur-3
+  rotate: false
+  xy: 1734, 483
+  size: 175, 237
+  orig: 175, 237
+  offset: 0, 0
+  index: -1
+skins/fur/swordwrath-fur/swordwrath-sword-fur-4
+  rotate: false
+  xy: 1759, 962
+  size: 109, 220
+  orig: 109, 220
+  offset: 0, 0
+  index: -1
+skins/hornden/hornden-hat
+  rotate: false
+  xy: 1109, 545
+  size: 247, 228
+  orig: 250, 238
+  offset: 1, 0
+  index: -1
+skins/ice/archidon-ice/archidon-quiver-ice-3
+  rotate: false
+  xy: 1938, 940
+  size: 89, 223
+  orig: 89, 223
+  offset: 0, 0
+  index: -1
+skins/ice/miner-ice/miner-bag-ice-3
+  rotate: false
+  xy: 2, 1650
+  size: 359, 174
+  orig: 360, 174
+  offset: 1, 0
+  index: -1
+skins/ice/swordwrath-ice/swordwrath-sword-ice-4
+  rotate: false
+  xy: 1913, 700
+  size: 99, 238
+  orig: 99, 238
+  offset: 0, 0
+  index: -1
+skins/lava/archidon-lava/archidon-quiver-lava-3
+  rotate: false
+  xy: 437, 803
+  size: 86, 223
+  orig: 86, 223
+  offset: 0, 0
+  index: -1
+skins/lava/miner-lava/miner-bag-lava-2
+  rotate: false
+  xy: 2, 1829
+  size: 335, 163
+  orig: 335, 163
+  offset: 0, 0
+  index: -1
+skins/lava/miner-lava/miner-bag-lava-3
+  rotate: false
+  xy: 1132, 1821
+  size: 335, 171
+  orig: 335, 171
+  offset: 0, 0
+  index: -1
+skins/lava/spearton-lava/spearton-shield-lava-3
+  rotate: false
+  xy: 1721, 1813
+  size: 172, 179
+  orig: 172, 179
+  offset: 0, 0
+  index: -1
+skins/lava/swordwrath-lava/swordwrath-sword-lava-4
+  rotate: false
+  xy: 947, 787
+  size: 98, 225
+  orig: 98, 225
+  offset: 0, 0
+  index: -1
+skins/leaf/archidon-leaf/archidon-quiver-leaf-3
+  rotate: false
+  xy: 1745, 728
+  size: 81, 232
+  orig: 81, 232
+  offset: 0, 0
+  index: -1
+skins/leaf/miner-leaf/miner-bag-leaf-3
+  rotate: false
+  xy: 358, 1446
+  size: 358, 194
+  orig: 358, 194
+  offset: 0, 0
+  index: -1
+skins/moltonblades/moltonblades-hat
+  rotate: false
+  xy: 437, 565
+  size: 250, 225
+  orig: 250, 225
+  offset: 0, 0
+  index: -1
+skins/overgrowz/overgrowz-hat
+  rotate: false
+  xy: 185, 808
+  size: 250, 218
+  orig: 250, 218
+  offset: 0, 0
+  index: -1
+skins/purple/archidon-purple/archidon-quiver-purple-3
+  rotate: false
+  xy: 1870, 959
+  size: 66, 222
+  orig: 66, 222
+  offset: 0, 0
+  index: -1
+skins/purple/magikill-purple/magikill-staff-purple-2
+  rotate: false
+  xy: 1911, 445
+  size: 53, 253
+  orig: 53, 253
+  offset: 0, 0
+  index: -1
+skins/purple/miner-purple/miner-bag-purple-3
+  rotate: false
+  xy: 579, 1825
+  size: 369, 167
+  orig: 369, 167
+  offset: 0, 0
+  index: -1
+skins/purple/spearton-purple/spearton-shield-purple-3
+  rotate: false
+  xy: 797, 790
+  size: 148, 222
+  orig: 148, 222
+  offset: 0, 0
+  index: -1
+skins/purple/swordwrath-purple/swordwrath-sword-purple-3
+  rotate: false
+  xy: 933, 1231
+  size: 94, 204
+  orig: 94, 204
+  offset: 0, 0
+  index: -1
+skins/purple/swordwrath-purple/swordwrath-sword-purple-4
+  rotate: false
+  xy: 1134, 775
+  size: 112, 228
+  orig: 112, 228
+  offset: 0, 0
+  index: -1
+skins/ribartos/ribartos-staff
+  rotate: false
+  xy: 2014, 649
+  size: 27, 289
+  orig: 27, 289
+  offset: 0, 0
+  index: -1
+skins/scalions/scalions-axe
+  rotate: false
+  xy: 254, 339
+  size: 144, 240
+  orig: 144, 245
+  offset: 0, 0
+  index: -1
+skins/scalions/scalions-hat
+  rotate: false
+  xy: 1382, 1428
+  size: 249, 196
+  orig: 250, 196
+  offset: 0, 0
+  index: -1
+skins/scalions/scalions-staff
+  rotate: false
+  xy: 2002, 65
+  size: 33, 287
+  orig: 33, 287
+  offset: 0, 0
+  index: -1
+skins/steelron/steelron-hat
+  rotate: false
+  xy: 2, 1252
+  size: 248, 198
+  orig: 249, 198
+  offset: 1, 0
+  index: -1
+skins/subzeroz/subzeroz-hat
+  rotate: false
+  xy: 1248, 775
+  size: 250, 224
+  orig: 250, 224
+  offset: 0, 0
+  index: -1
+skins/technoids/technoids-axe
+  rotate: false
+  xy: 1026, 68
+  size: 158, 242
+  orig: 158, 242
+  offset: 0, 0
+  index: -1
+skins/technoids/technoids-hat
+  rotate: false
+  xy: 1186, 63
+  size: 249, 239
+  orig: 249, 239
+  offset: 0, 0
+  index: -1
+skins/voltaic/spearton-voltaic/spearton-shield-volt-3
+  rotate: false
+  xy: 777, 1639
+  size: 189, 182
+  orig: 189, 182
+  offset: 0, 0
+  index: -1
+skins/wingblades/wingblades-hat
+  rotate: false
+  xy: 2, 350
+  size: 250, 229
+  orig: 250, 229
+  offset: 0, 0
+  index: -1
+sparshield0002
+  rotate: false
+  xy: 254, 96
+  size: 121, 241
+  orig: 135, 241
+  offset: 5, 0
+  index: -1
+spartanHelmet0002
+  rotate: false
+  xy: 810, 320
+  size: 229, 230
+  orig: 233, 235
+  offset: 2, 2
+  index: -1
+spartan_weapon0002
+  rotate: false
+  xy: 1500, 760
+  size: 33, 239
+  orig: 33, 239
+  offset: 0, 0
+  index: -1
+spartan_weapon0004
+  rotate: false
+  xy: 1699, 516
+  size: 33, 239
+  orig: 33, 239
+  offset: 0, 0
+  index: -1
+spearos/helmSpearos
+  rotate: false
+  xy: 1029, 1230
+  size: 218, 204
+  orig: 220, 204
+  offset: 1, 0
+  index: -1
+spearos/spearos-wartorn-helm-1
+  rotate: false
+  xy: 950, 1823
+  size: 180, 169
+  orig: 200, 200
+  offset: 10, 7
+  index: -1
+upgrades/BroWeapon
+  rotate: false
+  xy: 334, 1242
+  size: 250, 202
+  orig: 250, 202
+  offset: 0, 0
+  index: -1
+upgrades/Sword1
+  rotate: false
+  xy: 1750, 1418
+  size: 93, 199
+  orig: 93, 199
+  offset: 0, 0
+  index: -1
+upgrades/Sword2
+  rotate: false
+  xy: 1845, 1403
+  size: 96, 200
+  orig: 96, 200
+  offset: 0, 0
+  index: -1
+upgrades/arch-helmet-gold
+  rotate: false
+  xy: 205, 1030
+  size: 160, 210
+  orig: 160, 211
+  offset: 0, 0
+  index: -1
+upgrades/arch-helmet-gold2
+  rotate: false
+  xy: 2, 584
+  size: 181, 232
+  orig: 181, 232
+  offset: 0, 0
+  index: -1
+upgrades/archidonhelm1
+  rotate: false
+  xy: 1895, 1801
+  size: 140, 191
+  orig: 140, 191
+  offset: 0, 0
+  index: -1
+upgrades/archidonleafquiver
+  rotate: false
+  xy: 1168, 1008
+  size: 64, 220
+  orig: 64, 220
+  offset: 0, 0
+  index: -1
+upgrades/archidonquiver3
+  rotate: false
+  xy: 1988, 1589
+  size: 58, 210
+  orig: 58, 210
+  offset: 0, 0
+  index: -1
+upgrades/castlearcherquiver0
+  rotate: false
+  xy: 1880, 1183
+  size: 61, 218
+  orig: 61, 218
+  offset: 0, 0
+  index: -1
+upgrades/castlearcherquiver1
+  rotate: false
+  xy: 1828, 722
+  size: 83, 235
+  orig: 83, 235
+  offset: 0, 0
+  index: -1
+upgrades/castlearcherquiver2
+  rotate: false
+  xy: 525, 796
+  size: 65, 224
+  orig: 65, 224
+  offset: 0, 0
+  index: -1
+upgrades/castlearcherquiver3
+  rotate: false
+  xy: 1234, 1005
+  size: 67, 220
+  orig: 67, 220
+  offset: 0, 0
+  index: -1
+upgrades/golden-spearton-helm
+  rotate: false
+  xy: 2, 818
+  size: 181, 221
+  orig: 181, 221
+  offset: 0, 0
+  index: -1
+upgrades/golden-spearton-shield
+  rotate: false
+  xy: 1041, 312
+  size: 206, 231
+  orig: 206, 231
+  offset: 0, 0
+  index: -1
+upgrades/magikillleafstaff
+  rotate: false
+  xy: 1966, 420
+  size: 46, 278
+  orig: 46, 278
+  offset: 0, 0
+  index: -1
+upgrades/magikillstaff1
+  rotate: false
+  xy: 1900, 165
+  size: 47, 278
+  orig: 47, 278
+  offset: 0, 0
+  index: -1
+upgrades/speartanleafsword
+  rotate: false
+  xy: 586, 1242
+  size: 89, 202
+  orig: 89, 202
+  offset: 0, 0
+  index: -1
+xiphos/lowerarm-xiphos
+  rotate: false
+  xy: 144, 1453
+  size: 79, 195
+  orig: 79, 195
+  offset: 0, 0
+  index: -1
+zilaros/zilarosArmLower
+  rotate: false
+  xy: 1224, 1436
+  size: 94, 196
+  orig: 95, 196
+  offset: 1, 0
+  index: -1
+zilaros/zilarosArmUpper
+  rotate: false
+  xy: 1320, 1436
+  size: 60, 196
+  orig: 60, 196
+  offset: 0, 0
+  index: -1
+
+skeleton_3.png
+size: 2048,2035
+format: RGBA8888
+filter: Linear,Linear
+repeat: none
+Hammeron/bag-majmafia
+  rotate: false
+  xy: 400, 14
+  size: 446, 353
+  orig: 446, 353
+  offset: 0, 0
+  index: -1
+Hammeron/cape-majmafia
+  rotate: false
+  xy: 848, 2
+  size: 217, 365
+  orig: 217, 365
+  offset: 0, 0
+  index: -1
+Hammeron/pick-majmafia
+  rotate: false
+  xy: 1743, 12
+  size: 258, 392
+  orig: 258, 392
+  offset: 0, 0
+  index: -1
+Shadowrath/shadow_staff
+  rotate: false
+  xy: 1974, 904
+  size: 21, 829
+  orig: 21, 829
+  offset: 0, 0
+  index: -1
+Shadowrath/shadow_sword
+  rotate: false
+  xy: 2003, 17
+  size: 43, 395
+  orig: 43, 396
+  offset: 0, 0
+  index: -1
+atreyos/atreyos-jeweled-cape
+  rotate: false
+  xy: 33, 150
+  size: 331, 500
+  orig: 331, 500
+  offset: 0, 0
+  index: -1
+chaos-skins/bloodclaw/bloodclaw-eclipswingUp
+  rotate: false
+  xy: 982, 413
+  size: 559, 554
+  orig: 559, 554
+  offset: 0, 0
+  index: -1
+chaos-skins/bushbark/bushbark-eclipswingUp
+  rotate: false
+  xy: 379, 1459
+  size: 573, 574
+  orig: 573, 574
+  offset: 0, 0
+  index: -1
+chaos-skins/frostbite/frostbite-eclipswingUp
+  rotate: false
+  xy: 967, 969
+  size: 583, 532
+  orig: 583, 532
+  offset: 0, 0
+  index: -1
+chaos-skins/ironblade/ironblade-eclipswingUp
+  rotate: false
+  xy: 400, 369
+  size: 580, 521
+  orig: 580, 521
+  offset: 0, 0
+  index: -1
+chaos-skins/pyroblaze/pyroblaze-deadquiver
+  rotate: false
+  xy: 1929, 1735
+  size: 117, 298
+  orig: 118, 298
+  offset: 1, 0
+  index: -1
+chaos-skins/pyroblaze/pyroblaze-eclipswingUp
+  rotate: false
+  xy: 400, 892
+  size: 565, 565
+  orig: 565, 565
+  offset: 0, 0
+  index: -1
+chaos-skins/steelspine/steelspine-eclipswingUp
+  rotate: false
+  xy: 954, 1503
+  size: 605, 530
+  orig: 605, 530
+  offset: 0, 0
+  index: -1
+king/cape
+  rotate: false
+  xy: 33, 652
+  size: 365, 575
+  orig: 365, 575
+  offset: 0, 0
+  index: -1
+king/king-royal-cape
+  rotate: false
+  xy: 1561, 1464
+  size: 366, 569
+  orig: 370, 569
+  offset: 2, 0
+  index: -1
+king/king-wartorn-cape
+  rotate: false
+  xy: 1552, 894
+  size: 366, 568
+  orig: 372, 568
+  offset: 3, 0
+  index: -1
+king/king-young-cape
+  rotate: false
+  xy: 1543, 406
+  size: 366, 486
+  orig: 368, 486
+  offset: 1, 0
+  index: -1
+lavish/pickaxe
+  rotate: false
+  xy: 1067, 36
+  size: 328, 375
+  orig: 328, 375
+  offset: 0, 0
+  index: -1
+shade/proto/shade-proto-shadow_staff
+  rotate: false
+  xy: 1997, 904
+  size: 21, 829
+  orig: 21, 829
+  offset: 0, 0
+  index: -1
+sicklebear/cape
+  rotate: false
+  xy: 2, 1229
+  size: 375, 804
+  orig: 375, 804
+  offset: 0, 0
+  index: -1
+skins/bladerox/bladerox-spear
+  rotate: false
+  xy: 2020, 1225
+  size: 26, 508
+  orig: 26, 508
+  offset: 0, 0
+  index: -1
+skins/bonelords/bonelords-sword
+  rotate: false
+  xy: 1911, 414
+  size: 135, 478
+  orig: 135, 479
+  offset: 0, 0
+  index: -1
+skins/cyberunks/cyberunks-spear
+  rotate: false
+  xy: 366, 149
+  size: 32, 501
+  orig: 32, 501
+  offset: 0, 0
+  index: -1
+skins/goldentree/golden-spear
+  rotate: false
+  xy: 1920, 930
+  size: 52, 532
+  orig: 53, 533
+  offset: 1, 0
+  index: -1
+skins/redblades/redblades-shield
+  rotate: false
+  xy: 1397, 54
+  size: 344, 350
+  orig: 346, 350
+  offset: 1, 0
+  index: -1
+upgrades/spearton-pike-1
+  rotate: false
+  xy: 2, 277
+  size: 29, 950
+  orig: 29, 950
+  offset: 0, 0
+  index: -1
+
+skeleton_4.png
+size: 2048,2009
+format: RGBA8888
+filter: Linear,Linear
+repeat: none
+Eclipsor/eclipswingDown
+  rotate: false
+  xy: 2, 67
+  size: 350, 330
+  orig: 350, 330
+  offset: 0, 0
+  index: -1
+Eclipsor/eclipswingUp
+  rotate: false
+  xy: 354, 67
+  size: 350, 330
+  orig: 350, 330
+  offset: 0, 0
+  index: -1
+Eclipsor/quiver_eclips@0.5x
+  rotate: false
+  xy: 1694, 18
+  size: 97, 376
+  orig: 97, 376
+  offset: 0, 0
+  index: -1
+Redsticks/wizhatRED
+  rotate: false
+  xy: 1393, 71
+  size: 299, 294
+  orig: 299, 294
+  offset: 0, 0
+  index: -1
+archis/archis-royal-quiver
+  rotate: false
+  xy: 1596, 396
+  size: 183, 579
+  orig: 183, 579
+  offset: 0, 0
+  index: -1
+archis/archis-wartorn-cape
+  rotate: false
+  xy: 1732, 1406
+  size: 300, 601
+  orig: 300, 601
+  offset: 0, 0
+  index: -1
+archis/archis-wartorn-quiver
+  rotate: false
+  xy: 1403, 367
+  size: 191, 596
+  orig: 192, 597
+  offset: 0, 0
+  index: -1
+archis/archis-young-cape
+  rotate: false
+  xy: 1104, 376
+  size: 297, 587
+  orig: 297, 587
+  offset: 0, 0
+  index: -1
+archis/archis-young-quiver
+  rotate: false
+  xy: 1781, 490
+  size: 210, 562
+  orig: 212, 562
+  offset: 1, 0
+  index: -1
+atreyos/atreyos-fisher-cape
+  rotate: false
+  xy: 1404, 977
+  size: 323, 500
+  orig: 323, 500
+  offset: 0, 0
+  index: -1
+atreyos/atreyos-fisher-shield
+  rotate: false
+  xy: 706, 84
+  size: 329, 350
+  orig: 329, 350
+  offset: 0, 0
+  index: -1
+chaos-skins/abyss/abyss-eclipsewingUp
+  rotate: false
+  xy: 2, 399
+  size: 546, 526
+  orig: 546, 526
+  offset: 0, 0
+  index: -1
+chaos-skins/boulderplate/boulderplate-eclipswingUp
+  rotate: false
+  xy: 1174, 1479
+  size: 556, 528
+  orig: 556, 528
+  offset: 0, 0
+  index: -1
+chaos-skins/brambleweave/brambleweave-eclipswingUp
+  rotate: false
+  xy: 2, 927
+  size: 535, 563
+  orig: 535, 563
+  offset: 0, 0
+  index: -1
+chaos-skins/crimsonthorn/crimsonthorn-eclipswingUp
+  rotate: false
+  xy: 550, 436
+  size: 552, 515
+  orig: 552, 515
+  offset: 0, 0
+  index: -1
+chaos-skins/infected/infected-bag
+  rotate: false
+  xy: 1037, 91
+  size: 354, 283
+  orig: 354, 283
+  offset: 0, 0
+  index: -1
+chaos-skins/infected/infected-eclipswingUp
+  rotate: false
+  xy: 611, 1475
+  size: 561, 532
+  orig: 561, 532
+  offset: 0, 0
+  index: -1
+chaos-skins/oozidic/oozidic-eclipswingUp
+  rotate: false
+  xy: 539, 953
+  size: 550, 520
+  orig: 550, 520
+  offset: 0, 0
+  index: -1
+chaos-skins/treeturous/treeturous-eclipswingUp
+  rotate: false
+  xy: 2, 1492
+  size: 607, 515
+  orig: 607, 515
+  offset: 0, 0
+  index: -1
+classic-spearton-spear-3
+  rotate: false
+  xy: 1993, 462
+  size: 53, 590
+  orig: 53, 590
+  offset: 0, 0
+  index: -1
+king/sceptre
+  rotate: false
+  xy: 1990, 91
+  size: 56, 369
+  orig: 56, 369
+  offset: 0, 0
+  index: -1
+kytchu/kytchu-wartorn-cape
+  rotate: false
+  xy: 1091, 965
+  size: 311, 508
+  orig: 311, 508
+  offset: 0, 0
+  index: -1
+skins/bonelords/bonelords-shield
+  rotate: false
+  xy: 1729, 1054
+  size: 317, 350
+  orig: 318, 350
+  offset: 1, 0
+  index: -1
+skins/ribartos/ribartos-sword
+  rotate: false
+  xy: 1793, 2
+  size: 195, 486
+  orig: 196, 486
+  offset: 0, 0
+  index: -1
+
+skeleton_5.png
+size: 2045,2046
+format: RGBA8888
+filter: Linear,Linear
+repeat: none
+archis/archis-royal-cape
+  rotate: false
+  xy: 551, 1010
+  size: 268, 557
+  orig: 268, 557
+  offset: 0, 0
+  index: -1
+atreyos/atreyos-jeweled-shield
+  rotate: false
+  xy: 1153, 380
+  size: 318, 350
+  orig: 318, 350
+  offset: 0, 0
+  index: -1
+atreyos/atreyos-wartorn-cape
+  rotate: false
+  xy: 1118, 1544
+  size: 323, 500
+  orig: 323, 500
+  offset: 0, 0
+  index: -1
+atreyos/atreyos-wartorn-shield
+  rotate: false
+  xy: 1079, 732
+  size: 320, 350
+  orig: 320, 350
+  offset: 0, 0
+  index: -1
+atreyos/atreyos-wartorn-spear
+  rotate: false
+  xy: 1666, 1544
+  size: 35, 500
+  orig: 35, 500
+  offset: 0, 0
+  index: -1
+chaos-skins/abyss/abyss-bag
+  rotate: false
+  xy: 860, 6
+  size: 337, 259
+  orig: 337, 260
+  offset: 0, 0
+  index: -1
+chaos-skins/brambleweave/brambleweave-pick
+  rotate: false
+  xy: 548, 270
+  size: 192, 243
+  orig: 193, 244
+  offset: 0, 0
+  index: -1
+chaos-skins/crimsonthorn/crimsonthorn-bag
+  rotate: false
+  xy: 523, 2
+  size: 335, 263
+  orig: 335, 263
+  offset: 0, 0
+  index: -1
+chaos-skins/steelspine/steelspine-bag
+  rotate: false
+  xy: 1199, 87
+  size: 377, 291
+  orig: 377, 291
+  offset: 0, 0
+  index: -1
+chaos-skins/toxiclaw/toxiclaw-eclipswingUp
+  rotate: false
+  xy: 551, 1569
+  size: 565, 475
+  orig: 565, 475
+  offset: 0, 0
+  index: -1
+chaos-skins/viscidious/viscidious-eclipswingUp
+  rotate: false
+  xy: 2, 1548
+  size: 547, 496
+  orig: 547, 496
+  offset: 0, 0
+  index: -1
+kytchu/kytchu-royal-cape
+  rotate: false
+  xy: 2, 1054
+  size: 303, 492
+  orig: 303, 492
+  offset: 0, 0
+  index: -1
+kytchu/kytchu-young-cape
+  rotate: false
+  xy: 821, 1084
+  size: 281, 483
+  orig: 281, 483
+  offset: 0, 0
+  index: -1
+shade/shade-shadow_staff
+  rotate: false
+  xy: 525, 267
+  size: 21, 829
+  orig: 21, 829
+  offset: 0, 0
+  index: -1
+skins/cyberunks/cyberunks-shield
+  rotate: false
+  xy: 1401, 840
+  size: 304, 350
+  orig: 304, 350
+  offset: 0, 0
+  index: -1
+skins/emberons/emberons-sword
+  rotate: false
+  xy: 1869, 44
+  size: 168, 502
+  orig: 168, 502
+  offset: 0, 0
+  index: -1
+skins/goldentree/golden-shield
+  rotate: false
+  xy: 818, 267
+  size: 333, 341
+  orig: 350, 350
+  offset: 0, 9
+  index: -1
+skins/hornden/hornden-shield
+  rotate: false
+  xy: 1578, 137
+  size: 289, 349
+  orig: 289, 350
+  offset: 0, 0
+  index: -1
+skins/metalions/metalions-sword
+  rotate: false
+  xy: 548, 515
+  size: 201, 493
+  orig: 201, 493
+  offset: 0, 0
+  index: -1
+skins/overgrowz/overgrowz-helm
+  rotate: false
+  xy: 261, 18
+  size: 260, 250
+  orig: 260, 250
+  offset: 0, 0
+  index: -1
+skins/overgrowz/overgrowz-shield
+  rotate: false
+  xy: 1704, 1694
+  size: 284, 350
+  orig: 284, 350
+  offset: 0, 0
+  index: -1
+skins/ribartos/ribartos-shield
+  rotate: false
+  xy: 1473, 488
+  size: 290, 350
+  orig: 290, 350
+  offset: 0, 0
+  index: -1
+skins/ribartos/ribartos-spear
+  rotate: false
+  xy: 751, 504
+  size: 65, 504
+  orig: 65, 505
+  offset: 0, 0
+  index: -1
+skins/wingblades/wingblades-shield
+  rotate: false
+  xy: 303, 279
+  size: 214, 349
+  orig: 214, 350
+  offset: 0, 1
+  index: -1
+spartan_weapon0001
+  rotate: false
+  xy: 262, 270
+  size: 39, 782
+  orig: 46, 782
+  offset: 0, 0
+  index: -1
+spearos/spearos-damage-spear
+  rotate: false
+  xy: 1994, 999
+  size: 44, 453
+  orig: 44, 453
+  offset: 0, 0
+  index: -1
+spearos/spearos-ice-cape
+  rotate: false
+  xy: 1443, 1599
+  size: 221, 445
+  orig: 223, 451
+  offset: 1, 3
+  index: -1
+spearos/spearos-ice-shield
+  rotate: false
+  xy: 1704, 1342
+  size: 284, 350
+  orig: 284, 350
+  offset: 0, 0
+  index: -1
+spearos/spearos-jeweled-cape
+  rotate: false
+  xy: 1765, 548
+  size: 221, 444
+  orig: 221, 444
+  offset: 0, 0
+  index: -1
+spearos/spearos-jeweled-shield
+  rotate: false
+  xy: 1394, 1192
+  size: 308, 350
+  orig: 310, 350
+  offset: 2, 0
+  index: -1
+spearos/spearos-royal-cape
+  rotate: false
+  xy: 307, 1098
+  size: 238, 448
+  orig: 238, 448
+  offset: 0, 0
+  index: -1
+spearos/spearos-royal-shield
+  rotate: false
+  xy: 1707, 994
+  size: 285, 346
+  orig: 285, 350
+  offset: 0, 4
+  index: -1
+spearos/spearos-wartorn-cape
+  rotate: false
+  xy: 307, 630
+  size: 216, 466
+  orig: 216, 466
+  offset: 0, 0
+  index: -1
+upgrades/golden-spearton-spear
+  rotate: false
+  xy: 1990, 1454
+  size: 53, 590
+  orig: 53, 590
+  offset: 0, 0
+  index: -1
+xiphos/xiphos-royal-cape
+  rotate: false
+  xy: 2, 580
+  size: 258, 472
+  orig: 258, 472
+  offset: 0, 0
+  index: -1
+xiphos/xiphos-wartorn-cape
+  rotate: false
+  xy: 821, 610
+  size: 256, 472
+  orig: 256, 472
+  offset: 0, 0
+  index: -1
+xiphos/xiphos-young-cape
+  rotate: false
+  xy: 2, 106
+  size: 257, 472
+  orig: 257, 472
+  offset: 0, 0
+  index: -1
+zilaros/zilarosRobe
+  rotate: false
+  xy: 1104, 1161
+  size: 288, 381
+  orig: 288, 381
+  offset: 0, 0
+  index: -1
+zilaros/zilarosStaff
+  rotate: false
+  xy: 1988, 579
+  size: 51, 413
+  orig: 51, 413
+  offset: 0, 0
+  index: -1
+
+skeleton_6.png
+size: 2047,2040
+format: RGBA8888
+filter: Linear,Linear
+repeat: none
+Shadowrath/shadow_scabbard
+  rotate: false
+  xy: 1881, 173
+  size: 37, 297
+  orig: 37, 298
+  offset: 0, 0
+  index: -1
+Swooshes/Circle-Swoosh
+  rotate: false
+  xy: 1498, 779
+  size: 210, 254
+  orig: 210, 254
+  offset: 0, 0
+  index: -1
+atreyos/atreyos-fisher-helm
+  rotate: false
+  xy: 256, 1550
+  size: 255, 249
+  orig: 255, 250
+  offset: 0, 1
+  index: -1
+atreyos/atreyos-jeweled-helm
+  rotate: false
+  xy: 513, 1542
+  size: 224, 249
+  orig: 235, 250
+  offset: 11, 1
+  index: -1
+atreyos/atreyos-wartorn-helm
+  rotate: false
+  xy: 739, 1542
+  size: 254, 249
+  orig: 254, 250
+  offset: 0, 1
+  index: -1
+chaos-skins/bloodclaw/bloodclaw-bag
+  rotate: false
+  xy: 1296, 264
+  size: 321, 257
+  orig: 321, 257
+  offset: 0, 0
+  index: -1
+chaos-skins/bushbark/bushbark-pick
+  rotate: false
+  xy: 445, 785
+  size: 231, 251
+  orig: 232, 252
+  offset: 1, 0
+  index: -1
+chaos-skins/crimsonthorn/crimsonthorn-pick
+  rotate: false
+  xy: 1296, 1792
+  size: 224, 246
+  orig: 224, 246
+  offset: 0, 0
+  index: -1
+chaos-skins/ironblade/ironblade-pick
+  rotate: false
+  xy: 159, 536
+  size: 229, 256
+  orig: 229, 257
+  offset: 0, 1
+  index: -1
+chaos-skins/razorthorn/razorthorn-pick
+  rotate: false
+  xy: 920, 782
+  size: 183, 253
+  orig: 183, 260
+  offset: 0, 7
+  index: -1
+chaos-skins/steelspine/steelspine-pick
+  rotate: false
+  xy: 626, 1793
+  size: 184, 245
+  orig: 185, 246
+  offset: 0, 0
+  index: -1
+chaos-skins/toxiclaw/toxiclaw-pick
+  rotate: false
+  xy: 678, 784
+  size: 240, 252
+  orig: 241, 253
+  offset: 0, 1
+  index: -1
+chaos-skins/treeturous/treeturous-head_eclips
+  rotate: false
+  xy: 1710, 768
+  size: 234, 254
+  orig: 235, 254
+  offset: 0, 0
+  index: -1
+minerbagHQ
+  rotate: false
+  xy: 2, 1802
+  size: 300, 236
+  orig: 300, 236
+  offset: 0, 0
+  index: -1
+shade/head-shade
+  rotate: false
+  xy: 812, 1793
+  size: 264, 245
+  orig: 264, 245
+  offset: 0, 0
+  index: -1
+skins/aquilons/aquilons-axe
+  rotate: false
+  xy: 1619, 250
+  size: 164, 258
+  orig: 164, 258
+  offset: 0, 0
+  index: -1
+skins/aquilons/aquilons-helm
+  rotate: false
+  xy: 237, 1298
+  size: 243, 250
+  orig: 243, 250
+  offset: 0, 0
+  index: -1
+skins/bladerox/bladerox-axe
+  rotate: false
+  xy: 325, 11
+  size: 173, 258
+  orig: 173, 258
+  offset: 0, 0
+  index: -1
+skins/bladerox/bladerox-bag
+  rotate: false
+  xy: 390, 528
+  size: 321, 254
+  orig: 321, 254
+  offset: 0, 0
+  index: -1
+skins/bladerox/bladerox-helm
+  rotate: false
+  xy: 1522, 1791
+  size: 227, 247
+  orig: 231, 250
+  offset: 0, 3
+  index: -1
+skins/bladerox/bladerox-quiver
+  rotate: false
+  xy: 1946, 618
+  size: 79, 284
+  orig: 79, 284
+  offset: 0, 0
+  index: -1
+skins/bonelords/bonelords-axe
+  rotate: false
+  xy: 995, 1542
+  size: 149, 249
+  orig: 150, 249
+  offset: 0, 0
+  index: -1
+skins/bonelords/bonelords-bag
+  rotate: false
+  xy: 713, 526
+  size: 322, 254
+  orig: 322, 254
+  offset: 0, 0
+  index: -1
+skins/bonelords/bonelords-hat
+  rotate: false
+  xy: 1751, 1790
+  size: 247, 248
+  orig: 247, 248
+  offset: 0, 0
+  index: -1
+skins/bonelords/bonelords-helm
+  rotate: false
+  xy: 482, 1290
+  size: 247, 250
+  orig: 247, 250
+  offset: 0, 0
+  index: -1
+skins/cyberunks/cyberunks-bag
+  rotate: false
+  xy: 325, 271
+  size: 322, 255
+  orig: 322, 255
+  offset: 0, 0
+  index: -1
+skins/cyberunks/cyberunks-helm
+  rotate: false
+  xy: 731, 1290
+  size: 264, 250
+  orig: 265, 250
+  offset: 0, 0
+  index: -1
+skins/emberons/emberons-bag
+  rotate: false
+  xy: 2, 21
+  size: 321, 257
+  orig: 321, 257
+  offset: 0, 0
+  index: -1
+skins/emberons/emberons-helm
+  rotate: false
+  xy: 997, 1289
+  size: 252, 250
+  orig: 253, 250
+  offset: 0, 0
+  index: -1
+skins/goldentree/golden-helm
+  rotate: false
+  xy: 1251, 1288
+  size: 222, 250
+  orig: 222, 250
+  offset: 0, 0
+  index: -1
+skins/goldentree/golden-tree-hat
+  rotate: false
+  xy: 1146, 1541
+  size: 249, 249
+  orig: 249, 249
+  offset: 0, 0
+  index: -1
+skins/goldentree/goldentree-bag
+  rotate: false
+  xy: 500, 9
+  size: 321, 258
+  orig: 321, 258
+  offset: 0, 0
+  index: -1
+skins/hornden/hornden-helm
+  rotate: false
+  xy: 1475, 1287
+  size: 324, 250
+  orig: 324, 250
+  offset: 0, 0
+  index: -1
+skins/ice/spearton-ice/spearton-shield-ice-3
+  rotate: false
+  xy: 823, 6
+  size: 192, 258
+  orig: 192, 259
+  offset: 0, 1
+  index: -1
+skins/lava/magikill-lava/magikill-staff-lava-3
+  rotate: false
+  xy: 1881, 472
+  size: 62, 294
+  orig: 63, 294
+  offset: 0, 0
+  index: -1
+skins/leaf/magikill-leaf/magikill-staff-leaf-3
+  rotate: false
+  xy: 1951, 904
+  size: 92, 273
+  orig: 92, 273
+  offset: 0, 0
+  index: -1
+skins/leaf/swordwrath-leaf/swordwrath-sword-leaf-4
+  rotate: false
+  xy: 1886, 1530
+  size: 105, 258
+  orig: 105, 258
+  offset: 0, 0
+  index: -1
+skins/metalions/metalions-bag
+  rotate: false
+  xy: 649, 269
+  size: 321, 255
+  orig: 321, 255
+  offset: 0, 0
+  index: -1
+skins/metalions/metalions-hat
+  rotate: false
+  xy: 1397, 1540
+  size: 249, 249
+  orig: 250, 249
+  offset: 0, 0
+  index: -1
+skins/metalions/metalions-helm
+  rotate: false
+  xy: 1648, 1539
+  size: 236, 249
+  orig: 236, 250
+  offset: 0, 0
+  index: -1
+skins/moltonblades/moltonblades-axe
+  rotate: false
+  xy: 2, 539
+  size: 155, 256
+  orig: 155, 256
+  offset: 0, 0
+  index: -1
+skins/moltonblades/moltonblades-helm
+  rotate: false
+  xy: 2, 1552
+  size: 252, 248
+  orig: 252, 250
+  offset: 0, 2
+  index: -1
+skins/moltonblades/moltonblades-sword
+  rotate: false
+  xy: 1920, 49
+  size: 115, 269
+  orig: 115, 269
+  offset: 0, 0
+  index: -1
+skins/overgrowz/overgrowz-bag
+  rotate: false
+  xy: 1017, 4
+  size: 322, 258
+  orig: 322, 258
+  offset: 0, 0
+  index: -1
+skins/purple/magikill-purple/magikill-staff-purple-3
+  rotate: false
+  xy: 1785, 214
+  size: 59, 294
+  orig: 59, 294
+  offset: 0, 0
+  index: -1
+skins/redblades/redblades-hat
+  rotate: false
+  xy: 209, 1046
+  size: 244, 250
+  orig: 244, 250
+  offset: 0, 0
+  index: -1
+skins/redblades/redblades-helm
+  rotate: false
+  xy: 455, 1038
+  size: 237, 250
+  orig: 238, 250
+  offset: 1, 0
+  index: -1
+skins/redblades/redblades-staff
+  rotate: false
+  xy: 2000, 1745
+  size: 42, 293
+  orig: 42, 298
+  offset: 0, 5
+  index: -1
+skins/ribartos/ribartos-hat
+  rotate: false
+  xy: 694, 1038
+  size: 243, 250
+  orig: 243, 250
+  offset: 0, 0
+  index: -1
+skins/ribartos/ribartos-helm
+  rotate: false
+  xy: 1157, 1036
+  size: 315, 250
+  orig: 316, 250
+  offset: 1, 0
+  index: -1
+skins/scalions/scalions-helm
+  rotate: false
+  xy: 2, 1049
+  size: 205, 250
+  orig: 205, 250
+  offset: 0, 0
+  index: -1
+skins/steelron/steelron-bag
+  rotate: false
+  xy: 972, 266
+  size: 322, 256
+  orig: 322, 256
+  offset: 0, 0
+  index: -1
+skins/steelron/steelron-helm
+  rotate: false
+  xy: 939, 1037
+  size: 216, 250
+  orig: 216, 250
+  offset: 0, 0
+  index: -1
+skins/steelron/steelron-pick
+  rotate: false
+  xy: 1341, 2
+  size: 163, 260
+  orig: 164, 260
+  offset: 1, 0
+  index: -1
+skins/steelron/steelron-quiver
+  rotate: false
+  xy: 1945, 323
+  size: 71, 293
+  orig: 71, 293
+  offset: 0, 0
+  index: -1
+skins/subzeroz/subzeroz-axe
+  rotate: false
+  xy: 1105, 781
+  size: 161, 253
+  orig: 161, 253
+  offset: 0, 0
+  index: -1
+skins/subzeroz/subzeroz-helm
+  rotate: false
+  xy: 1078, 1793
+  size: 216, 245
+  orig: 218, 250
+  offset: 0, 3
+  index: -1
+skins/subzeroz/subzeroz-staff
+  rotate: false
+  xy: 1993, 1449
+  size: 28, 294
+  orig: 28, 294
+  offset: 0, 0
+  index: -1
+skins/technoids/technoids-bag
+  rotate: false
+  xy: 1037, 524
+  size: 322, 254
+  orig: 322, 254
+  offset: 0, 0
+  index: -1
+skins/technoids/technoids-helm
+  rotate: false
+  xy: 1474, 1035
+  size: 263, 250
+  orig: 263, 250
+  offset: 0, 0
+  index: -1
+skins/technoids/technoids-staff
+  rotate: false
+  xy: 2018, 320
+  size: 27, 296
+  orig: 27, 296
+  offset: 0, 0
+  index: -1
+skins/voltaic/archidon-voltaic/archidon-quiver-volt-3
+  rotate: false
+  xy: 1969, 1179
+  size: 69, 268
+  orig: 69, 268
+  offset: 0, 0
+  index: -1
+skins/wingblades/wingblades-axe
+  rotate: false
+  xy: 1685, 510
+  size: 194, 256
+  orig: 194, 256
+  offset: 0, 0
+  index: -1
+skins/wingblades/wingblades-bag
+  rotate: false
+  xy: 1361, 523
+  size: 322, 254
+  orig: 322, 254
+  offset: 0, 0
+  index: -1
+skins/wingblades/wingblades-helm
+  rotate: false
+  xy: 1739, 1024
+  size: 210, 250
+  orig: 210, 250
+  offset: 0, 0
+  index: -1
+skins/wingblades/wingblades-staff
+  rotate: false
+  xy: 1846, 210
+  size: 33, 298
+  orig: 33, 300
+  offset: 0, 1
+  index: -1
+skins/woodnturf/woodnturf-axe
+  rotate: false
+  xy: 1801, 1276
+  size: 166, 252
+  orig: 166, 252
+  offset: 0, 0
+  index: -1
+skins/woodnturf/woodnturf-bag
+  rotate: false
+  xy: 2, 280
+  size: 321, 254
+  orig: 321, 254
+  offset: 0, 0
+  index: -1
+skins/woodnturf/woodnturf-hat
+  rotate: false
+  xy: 2, 1301
+  size: 233, 249
+  orig: 233, 249
+  offset: 0, 0
+  index: -1
+skins/woodnturf/woodnturf-helm
+  rotate: false
+  xy: 195, 794
+  size: 248, 250
+  orig: 248, 250
+  offset: 0, 0
+  index: -1
+spearos/spearos-pict-head
+  rotate: false
+  xy: 1268, 780
+  size: 228, 253
+  orig: 228, 253
+  offset: 0, 0
+  index: -1
+spearos/spearos-pict-shield
+  rotate: false
+  xy: 2, 797
+  size: 191, 250
+  orig: 191, 250
+  offset: 0, 0
+  index: -1
+zilaros/zilarosHat
+  rotate: false
+  xy: 304, 1801
+  size: 320, 237
+  orig: 320, 259
+  offset: 0, 22
+  index: -1
+
+skeleton_7.png
+size: 2047,1978
+format: RGBA8888
+filter: Linear,Linear
+repeat: none
+blood_blade
+  rotate: false
+  xy: 1368, 13
+  size: 133, 301
+  orig: 160, 350
+  offset: 18, 6
+  index: -1
+chaos-skins/abyss/abyss-deadquiver
+  rotate: false
+  xy: 1699, 2
+  size: 118, 305
+  orig: 118, 305
+  offset: 0, 0
+  index: -1
+chaos-skins/abyss/abyss-pick
+  rotate: false
+  xy: 1840, 1707
+  size: 151, 269
+  orig: 151, 269
+  offset: 0, 0
+  index: -1
+chaos-skins/ancientgaze/ancientgaze-bag
+  rotate: false
+  xy: 2, 1447
+  size: 321, 268
+  orig: 321, 268
+  offset: 0, 0
+  index: -1
+chaos-skins/ancientgaze/ancientgaze-deadquiver
+  rotate: false
+  xy: 1605, 1161
+  size: 109, 275
+  orig: 109, 275
+  offset: 0, 0
+  index: -1
+chaos-skins/bloodclaw/bloodclaw-deadquiver
+  rotate: false
+  xy: 2, 899
+  size: 106, 275
+  orig: 106, 275
+  offset: 0, 0
+  index: -1
+chaos-skins/boulderplate/boulderplate-bag
+  rotate: false
+  xy: 875, 892
+  size: 343, 274
+  orig: 343, 274
+  offset: 0, 0
+  index: -1
+chaos-skins/boulderplate/boulderplate-deadquiver
+  rotate: false
+  xy: 1906, 518
+  size: 109, 280
+  orig: 109, 287
+  offset: 0, 7
+  index: -1
+chaos-skins/brambleweave/brambleweave-bag
+  rotate: false
+  xy: 1083, 324
+  size: 340, 284
+  orig: 340, 284
+  offset: 0, 0
+  index: -1
+chaos-skins/brambleweave/brambleweave-deadquiver
+  rotate: false
+  xy: 110, 899
+  size: 115, 275
+  orig: 117, 275
+  offset: 1, 0
+  index: -1
+chaos-skins/bushbark/bushbark-bag
+  rotate: false
+  xy: 633, 1171
+  size: 323, 271
+  orig: 323, 271
+  offset: 0, 0
+  index: -1
+chaos-skins/crimsonthorn/crimsonthorn-deadquiver
+  rotate: false
+  xy: 861, 25
+  size: 136, 300
+  orig: 136, 300
+  offset: 0, 0
+  index: -1
+chaos-skins/frostbite/frostbite-bag
+  rotate: false
+  xy: 481, 36
+  size: 328, 298
+  orig: 328, 298
+  offset: 0, 0
+  index: -1
+chaos-skins/frostbite/frostbite-deadquiver
+  rotate: false
+  xy: 1696, 602
+  size: 146, 279
+  orig: 146, 279
+  offset: 0, 0
+  index: -1
+chaos-skins/frostbite/frostbite-pick
+  rotate: false
+  xy: 2, 341
+  size: 200, 278
+  orig: 201, 278
+  offset: 0, 0
+  index: -1
+chaos-skins/infected/infected-deadquiver
+  rotate: false
+  xy: 1220, 889
+  size: 106, 275
+  orig: 106, 275
+  offset: 0, 0
+  index: -1
+chaos-skins/ironblade/ironblade-bag
+  rotate: false
+  xy: 1282, 1166
+  size: 321, 273
+  orig: 321, 273
+  offset: 0, 0
+  index: -1
+chaos-skins/ironblade/ironblade-deadquiver
+  rotate: false
+  xy: 1328, 889
+  size: 139, 275
+  orig: 139, 275
+  offset: 0, 0
+  index: -1
+chaos-skins/oozidic/oozidic-bag
+  rotate: false
+  xy: 1177, 1711
+  size: 321, 265
+  orig: 321, 265
+  offset: 0, 0
+  index: -1
+chaos-skins/oozidic/oozidic-deadquiver
+  rotate: false
+  xy: 1469, 889
+  size: 106, 275
+  orig: 106, 275
+  offset: 0, 0
+  index: -1
+chaos-skins/oozidic/oozidic-pick
+  rotate: false
+  xy: 1661, 1710
+  size: 177, 266
+  orig: 177, 266
+  offset: 0, 0
+  index: -1
+chaos-skins/pyroblaze/pyroblaze-bag
+  rotate: false
+  xy: 325, 1445
+  size: 331, 266
+  orig: 331, 266
+  offset: 0, 0
+  index: -1
+chaos-skins/pyroblaze/pyroblaze-pick
+  rotate: false
+  xy: 871, 327
+  size: 210, 286
+  orig: 211, 287
+  offset: 0, 0
+  index: -1
+chaos-skins/razorthorn/razorthorn-bag
+  rotate: false
+  xy: 184, 621
+  size: 321, 275
+  orig: 321, 275
+  offset: 0, 0
+  index: -1
+chaos-skins/razorthorn/razorthorn-deadquiver
+  rotate: false
+  xy: 1711, 883
+  size: 138, 275
+  orig: 138, 275
+  offset: 0, 0
+  index: -1
+chaos-skins/steelspine/steelspine-deadquiver
+  rotate: false
+  xy: 2, 622
+  size: 180, 275
+  orig: 181, 275
+  offset: 1, 0
+  index: -1
+chaos-skins/toxiclaw/toxiclaw-bag
+  rotate: false
+  xy: 658, 1444
+  size: 335, 267
+  orig: 335, 267
+  offset: 0, 0
+  index: -1
+chaos-skins/toxiclaw/toxiclaw-deadquiver
+  rotate: false
+  xy: 1577, 884
+  size: 132, 275
+  orig: 132, 275
+  offset: 0, 0
+  index: -1
+chaos-skins/treeturous/treeturous-bag
+  rotate: false
+  xy: 532, 336
+  size: 337, 281
+  orig: 337, 282
+  offset: 0, 0
+  index: -1
+chaos-skins/treeturous/treeturous-deadquiver
+  rotate: false
+  xy: 1174, 610
+  size: 182, 277
+  orig: 182, 278
+  offset: 0, 1
+  index: -1
+chaos-skins/viscidious/viscidious-bag
+  rotate: false
+  xy: 995, 1441
+  size: 341, 268
+  orig: 341, 268
+  offset: 0, 0
+  index: -1
+chaos-skins/viscidious/viscidious-deadquiver
+  rotate: false
+  xy: 1922, 800
+  size: 106, 275
+  orig: 106, 275
+  offset: 0, 0
+  index: -1
+kytchu/kytchu-royal-helm
+  rotate: false
+  xy: 507, 619
+  size: 216, 275
+  orig: 216, 275
+  offset: 0, 0
+  index: -1
+kytchu/kytchu-wartorn-helm
+  rotate: false
+  xy: 1358, 610
+  size: 216, 277
+  orig: 216, 277
+  offset: 0, 0
+  index: -1
+lavish/beard2
+  rotate: false
+  xy: 1079, 22
+  size: 200, 300
+  orig: 200, 300
+  offset: 0, 0
+  index: -1
+pickaxe1 (2)
+  rotate: false
+  xy: 2, 42
+  size: 176, 297
+  orig: 176, 297
+  offset: 0, 0
+  index: -1
+shade/shadow_scabbard2
+  rotate: false
+  xy: 1930, 1406
+  size: 40, 299
+  orig: 40, 299
+  offset: 0, 0
+  index: -1
+skins/aquilons/aquilons-bag
+  rotate: false
+  xy: 204, 338
+  size: 326, 279
+  orig: 327, 279
+  offset: 0, 0
+  index: -1
+skins/bladerox/bladerox-staff
+  rotate: false
+  xy: 1877, 546
+  size: 27, 309
+  orig: 27, 309
+  offset: 0, 0
+  index: -1
+skins/bonelords/bonelords-quiver
+  rotate: false
+  xy: 1903, 217
+  size: 104, 299
+  orig: 104, 299
+  offset: 0, 0
+  index: -1
+skins/bonelords/bonelords-staff
+  rotate: false
+  xy: 2009, 143
+  size: 31, 323
+  orig: 31, 323
+  offset: 0, 0
+  index: -1
+skins/cyberunks/cyberunks-axe
+  rotate: false
+  xy: 1674, 309
+  size: 158, 291
+  orig: 158, 291
+  offset: 0, 0
+  index: -1
+skins/cyberunks/cyberunks-quiver
+  rotate: false
+  xy: 1834, 240
+  size: 67, 304
+  orig: 67, 304
+  offset: 0, 0
+  index: -1
+skins/cyberunks/cyberunks-staff
+  rotate: false
+  xy: 2017, 468
+  size: 27, 330
+  orig: 27, 330
+  offset: 0, 0
+  index: -1
+skins/emberons/emberons-axe
+  rotate: false
+  xy: 725, 619
+  size: 148, 275
+  orig: 148, 275
+  offset: 0, 0
+  index: -1
+skins/emberons/emberons-quiver
+  rotate: false
+  xy: 999, 25
+  size: 78, 300
+  orig: 78, 300
+  offset: 0, 0
+  index: -1
+skins/goldentree/goldentree-pick
+  rotate: false
+  xy: 1500, 1711
+  size: 159, 265
+  orig: 159, 266
+  offset: 0, 0
+  index: -1
+skins/goldentree/goldentree-quiver
+  rotate: false
+  xy: 1959, 1077
+  size: 67, 299
+  orig: 67, 299
+  offset: 0, 0
+  index: -1
+skins/goldentree/goldentree-sword
+  rotate: false
+  xy: 1576, 604
+  size: 118, 278
+  orig: 118, 278
+  offset: 0, 0
+  index: -1
+skins/hornden/hornden-axe
+  rotate: false
+  xy: 493, 1713
+  size: 179, 263
+  orig: 179, 263
+  offset: 0, 0
+  index: -1
+skins/hornden/hornden-bag
+  rotate: false
+  xy: 958, 1168
+  size: 322, 271
+  orig: 325, 271
+  offset: 0, 0
+  index: -1
+skins/hornden/hornden-quiver
+  rotate: false
+  xy: 1503, 13
+  size: 97, 301
+  orig: 97, 301
+  offset: 0, 0
+  index: -1
+skins/ice/magikill-ice/magikill-staff-ice-3
+  rotate: false
+  xy: 1972, 1378
+  size: 73, 298
+  orig: 73, 298
+  offset: 0, 0
+  index: -1
+skins/metalions/metalions-axe
+  rotate: false
+  xy: 1716, 1160
+  size: 210, 273
+  orig: 210, 273
+  offset: 0, 0
+  index: -1
+skins/metalions/metalions-staff
+  rotate: false
+  xy: 1844, 552
+  size: 31, 303
+  orig: 31, 303
+  offset: 0, 0
+  index: -1
+skins/moltonblades/moltonblades-bag
+  rotate: false
+  xy: 2, 1717
+  size: 322, 259
+  orig: 322, 259
+  offset: 0, 0
+  index: -1
+skins/moltonblades/moltonblades-quiver
+  rotate: false
+  xy: 1851, 857
+  size: 69, 301
+  orig: 69, 301
+  offset: 0, 0
+  index: -1
+skins/overgrowz/overgrowz-axe
+  rotate: false
+  xy: 326, 1714
+  size: 165, 262
+  orig: 165, 264
+  offset: 0, 1
+  index: -1
+skins/redblades/redblades-axe
+  rotate: false
+  xy: 875, 615
+  size: 161, 275
+  orig: 163, 275
+  offset: 1, 0
+  index: -1
+skins/redblades/redblades-bag
+  rotate: false
+  xy: 674, 1713
+  size: 321, 263
+  orig: 321, 263
+  offset: 0, 0
+  index: -1
+skins/ribartos/ribartos-axe
+  rotate: false
+  xy: 997, 1712
+  size: 178, 264
+  orig: 179, 264
+  offset: 1, 0
+  index: -1
+skins/ribartos/ribartos-bag
+  rotate: false
+  xy: 227, 898
+  size: 323, 273
+  orig: 323, 273
+  offset: 0, 0
+  index: -1
+skins/ribartos/ribartos-quiver
+  rotate: false
+  xy: 1038, 615
+  size: 134, 275
+  orig: 134, 275
+  offset: 0, 0
+  index: -1
+skins/scalions/scalions-bag
+  rotate: false
+  xy: 552, 896
+  size: 321, 273
+  orig: 321, 273
+  offset: 0, 0
+  index: -1
+skins/steelron/steelron-staff
+  rotate: false
+  xy: 1928, 1103
+  size: 29, 301
+  orig: 29, 301
+  offset: 0, 0
+  index: -1
+skins/subzeroz/subzeroz-bag
+  rotate: false
+  xy: 1338, 1441
+  size: 321, 268
+  orig: 321, 268
+  offset: 0, 0
+  index: -1
+skins/technoids/technoids-quiver
+  rotate: false
+  xy: 1281, 22
+  size: 85, 300
+  orig: 85, 300
+  offset: 0, 0
+  index: -1
+skins/wingblades/wingblades-quiver
+  rotate: false
+  xy: 1602, 6
+  size: 95, 301
+  orig: 95, 301
+  offset: 0, 0
+  index: -1
+spearos/capeSpearos
+  rotate: false
+  xy: 1661, 1438
+  size: 125, 270
+  orig: 125, 270
+  offset: 0, 0
+  index: -1
+spearos/headSpearos
+  rotate: false
+  xy: 251, 1174
+  size: 253, 269
+  orig: 253, 269
+  offset: 0, 0
+  index: -1
+spearos/headSpearos-ice
+  rotate: false
+  xy: 1425, 316
+  size: 247, 286
+  orig: 278, 350
+  offset: 14, 41
+  index: -1
+spearos/headSpearos-wartorn
+  rotate: false
+  xy: 2, 1176
+  size: 247, 269
+  orig: 278, 350
+  offset: 0, 41
+  index: -1
+upgrades/SkateShield
+  rotate: false
+  xy: 1788, 1435
+  size: 140, 270
+  orig: 140, 270
+  offset: 0, 0
+  index: -1
+upgrades/magikillstaff2
+  rotate: false
+  xy: 1993, 1678
+  size: 45, 298
+  orig: 45, 298
+  offset: 0, 0
+  index: -1
+upgrades/magikillstaff3
+  rotate: false
+  xy: 811, 29
+  size: 48, 305
+  orig: 48, 305
+  offset: 0, 0
+  index: -1
+wizhat
+  rotate: false
+  xy: 180, 42
+  size: 299, 294
+  orig: 299, 294
+  offset: 0, 0
+  index: -1
+wrathnar/cape-Wrathnar
+  rotate: false
+  xy: 506, 1173
+  size: 125, 270
+  orig: 125, 270
+  offset: 0, 0
+  index: -1
+
+skeleton_8.png
+size: 2046,2030
+format: RGBA8888
+filter: Linear,Linear
+repeat: none
+Hammeron/body-majmafia
+  rotate: false
+  xy: 1780, 1345
+  size: 61, 356
+  orig: 61, 356
+  offset: 0, 0
+  index: -1
+Swooshes/swoosh-straight1
+  rotate: false
+  xy: 1927, 947
+  size: 39, 382
+  orig: 39, 384
+  offset: 0, 1
+  index: -1
+Swooshes/swoosh-straight2
+  rotate: false
+  xy: 178, 633
+  size: 70, 397
+  orig: 70, 399
+  offset: 0, 1
+  index: -1
+Swordbasic
+  rotate: false
+  xy: 2, 179
+  size: 128, 469
+  orig: 128, 469
+  offset: 0, 0
+  index: -1
+archis/cape-archis
+  rotate: false
+  xy: 1081, 1710
+  size: 181, 318
+  orig: 181, 318
+  offset: 0, 0
+  index: -1
+atreyos/atreyos-cape
+  rotate: false
+  xy: 1508, 1709
+  size: 181, 319
+  orig: 181, 319
+  offset: 0, 0
+  index: -1
+atreyos/atreyos-fisher-spear
+  rotate: false
+  xy: 1538, 33
+  size: 86, 500
+  orig: 86, 500
+  offset: 0, 0
+  index: -1
+atreyos/atreyos-jeweled-spear
+  rotate: false
+  xy: 1462, 62
+  size: 43, 500
+  orig: 43, 500
+  offset: 0, 0
+  index: -1
+bossblade3
+  rotate: false
+  xy: 381, 613
+  size: 165, 400
+  orig: 165, 400
+  offset: 0, 0
+  index: -1
+kytchu/cape-kytchu
+  rotate: false
+  xy: 1264, 1710
+  size: 181, 318
+  orig: 181, 318
+  offset: 0, 0
+  index: -1
+kytchu/kytchu-royal-quiver
+  rotate: false
+  xy: 1809, 950
+  size: 116, 379
+  orig: 116, 400
+  offset: 0, 21
+  index: -1
+kytchu/kytchu-wartorn-quiver
+  rotate: false
+  xy: 2, 650
+  size: 129, 380
+  orig: 129, 381
+  offset: 0, 1
+  index: -1
+kytchu/kytchu-young-quiver
+  rotate: false
+  xy: 250, 622
+  size: 129, 399
+  orig: 130, 400
+  offset: 0, 1
+  index: -1
+magis/magisBeard
+  rotate: false
+  xy: 1557, 987
+  size: 78, 369
+  orig: 78, 369
+  offset: 0, 0
+  index: -1
+magis/magisStaff
+  rotate: false
+  xy: 1192, 595
+  size: 118, 409
+  orig: 118, 409
+  offset: 0, 0
+  index: -1
+magis/magisTorso
+  rotate: false
+  xy: 1656, 1352
+  size: 60, 354
+  orig: 60, 354
+  offset: 0, 0
+  index: -1
+pickaxe
+  rotate: false
+  xy: 767, 1718
+  size: 86, 310
+  orig: 86, 310
+  offset: 0, 0
+  index: -1
+shade/body-shade
+  rotate: false
+  xy: 1906, 1331
+  size: 62, 357
+  orig: 62, 357
+  offset: 0, 0
+  index: -1
+shade/proto/body-shade-proto
+  rotate: false
+  xy: 1970, 1328
+  size: 62, 357
+  orig: 62, 357
+  offset: 0, 0
+  index: -1
+shade/shadow_sword_white
+  rotate: false
+  xy: 1968, 931
+  size: 43, 395
+  orig: 43, 396
+  offset: 0, 0
+  index: -1
+skins/aquilons/aquilons-quiver
+  rotate: false
+  xy: 244, 1723
+  size: 141, 305
+  orig: 141, 305
+  offset: 0, 0
+  index: -1
+skins/aquilons/aquilons-shield
+  rotate: false
+  xy: 1103, 1359
+  size: 272, 349
+  orig: 273, 350
+  offset: 1, 0
+  index: -1
+skins/aquilons/aquilons-spear
+  rotate: false
+  xy: 1951, 444
+  size: 35, 485
+  orig: 35, 485
+  offset: 0, 0
+  index: -1
+skins/bladerox/bladerox-shield
+  rotate: false
+  xy: 542, 1370
+  size: 198, 349
+  orig: 198, 350
+  offset: 0, 1
+  index: -1
+skins/bladerox/bladerox-sword
+  rotate: false
+  xy: 1354, 71
+  size: 106, 491
+  orig: 106, 491
+  offset: 0, 0
+  index: -1
+skins/cyberunks/cyberunks-sword
+  rotate: false
+  xy: 1714, 3
+  size: 64, 500
+  orig: 64, 500
+  offset: 0, 0
+  index: -1
+skins/disciples/shadedisciple-body
+  rotate: false
+  xy: 1843, 1332
+  size: 61, 356
+  orig: 61, 356
+  offset: 0, 0
+  index: -1
+skins/disciples/shadedisciple-shadow_sword
+  rotate: false
+  xy: 133, 635
+  size: 43, 395
+  orig: 43, 396
+  offset: 0, 0
+  index: -1
+skins/emberons/emberons-shield
+  rotate: false
+  xy: 1377, 1358
+  size: 277, 349
+  orig: 277, 350
+  offset: 0, 1
+  index: -1
+skins/emberons/emberons-staff
+  rotate: false
+  xy: 774, 1363
+  size: 40, 353
+  orig: 40, 353
+  offset: 0, 0
+  index: -1
+skins/fur/magikill-fur/magikill-staff-fur-3
+  rotate: false
+  xy: 1007, 1711
+  size: 72, 317
+  orig: 72, 317
+  offset: 0, 0
+  index: -1
+skins/goldentree/golden-tree-staff
+  rotate: false
+  xy: 1855, 1698
+  size: 34, 330
+  orig: 34, 337
+  offset: 0, 7
+  index: -1
+skins/hornden/hornden-staff
+  rotate: false
+  xy: 855, 1717
+  size: 44, 311
+  orig: 44, 311
+  offset: 0, 0
+  index: -1
+skins/hornden/hornden-sword
+  rotate: false
+  xy: 519, 131
+  size: 176, 479
+  orig: 186, 479
+  offset: 5, 0
+  index: -1
+skins/metalions/metalions-quiver
+  rotate: false
+  xy: 1891, 1690
+  size: 103, 338
+  orig: 103, 339
+  offset: 0, 1
+  index: -1
+skins/metalions/metalions-shield
+  rotate: false
+  xy: 773, 1010
+  size: 274, 350
+  orig: 274, 350
+  offset: 0, 0
+  index: -1
+skins/metalions/metalions-spear
+  rotate: false
+  xy: 1988, 341
+  size: 45, 487
+  orig: 45, 487
+  offset: 0, 0
+  index: -1
+skins/moltonblades/moltonblades-shield
+  rotate: false
+  xy: 504, 1015
+  size: 267, 350
+  orig: 267, 350
+  offset: 0, 0
+  index: -1
+skins/moltonblades/moltonblades-staff
+  rotate: false
+  xy: 382, 1376
+  size: 29, 345
+  orig: 29, 345
+  offset: 0, 0
+  index: -1
+skins/overgrowz/overgrowz-quiver
+  rotate: false
+  xy: 387, 1723
+  size: 105, 305
+  orig: 105, 305
+  offset: 0, 0
+  index: -1
+skins/overgrowz/overgrowz-staff
+  rotate: false
+  xy: 1996, 1687
+  size: 35, 341
+  orig: 35, 341
+  offset: 0, 0
+  index: -1
+skins/overgrowz/overgrowz-sword
+  rotate: false
+  xy: 1129, 105
+  size: 147, 488
+  orig: 147, 489
+  offset: 0, 0
+  index: -1
+skins/redblades/redblades-quiver
+  rotate: false
+  xy: 413, 1374
+  size: 127, 345
+  orig: 127, 345
+  offset: 0, 0
+  index: -1
+skins/redblades/redblades-spear
+  rotate: false
+  xy: 1278, 86
+  size: 74, 489
+  orig: 74, 500
+  offset: 0, 0
+  index: -1
+skins/scalions/scalions-quiver
+  rotate: false
+  xy: 2, 1386
+  size: 122, 339
+  orig: 122, 340
+  offset: 0, 1
+  index: -1
+skins/scalions/scalions-shield
+  rotate: false
+  xy: 1049, 1007
+  size: 243, 350
+  orig: 243, 350
+  offset: 0, 0
+  index: -1
+skins/scalions/scalions-spear
+  rotate: false
+  xy: 1626, 24
+  size: 38, 500
+  orig: 38, 500
+  offset: 0, 0
+  index: -1
+skins/scalions/scalions-sword
+  rotate: false
+  xy: 1780, 2
+  size: 124, 491
+  orig: 124, 492
+  offset: 0, 0
+  index: -1
+skins/steelron/steelron-shield
+  rotate: false
+  xy: 2, 1032
+  size: 251, 349
+  orig: 251, 350
+  offset: 0, 1
+  index: -1
+skins/steelron/steelron-spear
+  rotate: false
+  xy: 1666, 18
+  size: 46, 504
+  orig: 51, 516
+  offset: 5, 0
+  index: -1
+skins/subzeroz/subzeroz-quiver
+  rotate: false
+  xy: 1691, 1708
+  size: 76, 320
+  orig: 76, 320
+  offset: 0, 0
+  index: -1
+skins/subzeroz/subzeroz-shield
+  rotate: false
+  xy: 126, 1383
+  size: 254, 338
+  orig: 254, 350
+  offset: 0, 12
+  index: -1
+skins/subzeroz/subzeroz-sword
+  rotate: false
+  xy: 359, 134
+  size: 158, 477
+  orig: 160, 478
+  offset: 1, 0
+  index: -1
+skins/technoids/technoids-shield
+  rotate: false
+  xy: 255, 1023
+  size: 247, 349
+  orig: 247, 350
+  offset: 0, 0
+  index: -1
+skins/technoids/technoids-spear
+  rotate: false
+  xy: 2013, 830
+  size: 31, 496
+  orig: 31, 496
+  offset: 0, 0
+  index: -1
+skins/technoids/technoids-sword
+  rotate: false
+  xy: 132, 160
+  size: 92, 471
+  orig: 92, 471
+  offset: 0, 0
+  index: -1
+skins/voltaic/magikill-voltaic/magikill-staff-volt-3
+  rotate: false
+  xy: 1769, 1703
+  size: 84, 325
+  orig: 84, 325
+  offset: 0, 0
+  index: -1
+skins/voltaic/spearton-voltaic/spearton-spear-volt-3
+  rotate: false
+  xy: 1312, 577
+  size: 44, 427
+  orig: 44, 427
+  offset: 0, 0
+  index: -1
+skins/voltaic/swordwrath-voltaic/swordwrath-sword-volt-4
+  rotate: false
+  xy: 1447, 1710
+  size: 59, 318
+  orig: 59, 318
+  offset: 0, 0
+  index: -1
+skins/wingblades/wingblades-spear
+  rotate: false
+  xy: 1507, 43
+  size: 29, 519
+  orig: 29, 520
+  offset: 0, 0
+  index: -1
+skins/woodnturf/woodnturf-quiver
+  rotate: false
+  xy: 901, 1713
+  size: 104, 315
+  orig: 104, 316
+  offset: 0, 1
+  index: -1
+skins/woodnturf/woodnturf-shield
+  rotate: false
+  xy: 1294, 1006
+  size: 261, 350
+  orig: 261, 350
+  offset: 0, 0
+  index: -1
+skins/woodnturf/woodnturf-staff
+  rotate: false
+  xy: 742, 1367
+  size: 30, 349
+  orig: 30, 349
+  offset: 0, 0
+  index: -1
+skins/woodnturf/woodnturf-sword
+  rotate: false
+  xy: 697, 125
+  size: 164, 480
+  orig: 165, 480
+  offset: 0, 0
+  index: -1
+sparshield0001
+  rotate: false
+  xy: 494, 1721
+  size: 271, 307
+  orig: 271, 483
+  offset: 0, 121
+  index: -1
+spearos/headSpearos-royal
+  rotate: false
+  xy: 2, 1727
+  size: 240, 301
+  orig: 278, 350
+  offset: 7, 13
+  index: -1
+spearos/spearos-ice-spear
+  rotate: false
+  xy: 1714, 505
+  size: 65, 460
+  orig: 65, 460
+  offset: 0, 0
+  index: -1
+spearos/spearos-jeweled-spear
+  rotate: false
+  xy: 1538, 535
+  size: 86, 450
+  orig: 86, 450
+  offset: 0, 0
+  index: -1
+spearos/spearos-pict-cape
+  rotate: false
+  xy: 1781, 495
+  size: 168, 450
+  orig: 168, 450
+  offset: 0, 0
+  index: -1
+spearos/spearos-pict-spear
+  rotate: false
+  xy: 1672, 524
+  size: 40, 455
+  orig: 41, 455
+  offset: 1, 0
+  index: -1
+spearos/spearos-royal-spear
+  rotate: false
+  xy: 1626, 526
+  size: 44, 453
+  orig: 44, 453
+  offset: 0, 0
+  index: -1
+spearos/spearos-wartorn-shield
+  rotate: false
+  xy: 816, 1362
+  size: 285, 346
+  orig: 285, 350
+  offset: 0, 4
+  index: -1
+wrathnar/sword-Wrathnar
+  rotate: false
+  xy: 1717, 967
+  size: 90, 376
+  orig: 90, 376
+  offset: 0, 0
+  index: -1
+wrathnar/wrathnar-royal-cape
+  rotate: false
+  xy: 548, 612
+  size: 212, 401
+  orig: 212, 401
+  offset: 0, 0
+  index: -1
+wrathnar/wrathnar-tribal-cape
+  rotate: false
+  xy: 762, 607
+  size: 213, 401
+  orig: 213, 401
+  offset: 0, 0
+  index: -1
+wrathnar/wrathnar-ultimate-cape
+  rotate: false
+  xy: 977, 604
+  size: 213, 401
+  orig: 213, 401
+  offset: 0, 0
+  index: -1
+xiphos/cape-xiphos
+  rotate: false
+  xy: 1358, 564
+  size: 178, 440
+  orig: 178, 440
+  offset: 0, 0
+  index: -1
+xiphos/xiphos-royal-sword
+  rotate: false
+  xy: 996, 116
+  size: 131, 486
+  orig: 131, 486
+  offset: 0, 0
+  index: -1
+xiphos/xiphos-wartorn-sword
+  rotate: false
+  xy: 226, 136
+  size: 131, 484
+  orig: 131, 484
+  offset: 0, 0
+  index: -1
+xiphos/xiphos-young-sword
+  rotate: false
+  xy: 863, 117
+  size: 131, 485
+  orig: 131, 485
+  offset: 0, 0
+  index: -1
+zilaros/zilarosBeard
+  rotate: false
+  xy: 1637, 981
+  size: 78, 369
+  orig: 78, 369
+  offset: 0, 0
+  index: -1
+zilaros/zilarosTorso
+  rotate: false
+  xy: 1718, 1347
+  size: 60, 354
+  orig: 60, 354
+  offset: 0, 0
+  index: -1
+
+skeleton_9.png
+size: 1090,1195
+format: RGBA8888
+filter: Linear,Linear
+repeat: none
+Eclipsor/bow_eclips@0.5x
+  rotate: false
+  xy: 518, 654
+  size: 139, 539
+  orig: 139, 539
+  offset: 0, 0
+  index: -1
+classic-spearton-spear-0
+  rotate: false
+  xy: 632, 58
+  size: 29, 594
+  orig: 29, 594
+  offset: 0, 0
+  index: -1
+classic-spearton-spear-1
+  rotate: false
+  xy: 744, 100
+  size: 29, 594
+  orig: 29, 594
+  offset: 0, 0
+  index: -1
+classic-spearton-spear-2
+  rotate: false
+  xy: 663, 101
+  size: 79, 593
+  orig: 80, 593
+  offset: 0, 0
+  index: -1
+king/king-royal-sceptre
+  rotate: false
+  xy: 66, 530
+  size: 87, 663
+  orig: 87, 663
+  offset: 0, 0
+  index: -1
+king/king-wartorn-sceptre
+  rotate: false
+  xy: 155, 532
+  size: 87, 661
+  orig: 87, 661
+  offset: 0, 0
+  index: -1
+king/king-young-sceptre
+  rotate: false
+  xy: 244, 625
+  size: 128, 568
+  orig: 128, 568
+  offset: 0, 0
+  index: -1
+magi_staff
+  rotate: false
+  xy: 1049, 174
+  size: 39, 518
+  orig: 39, 518
+  offset: 0, 0
+  index: -1
+magicstaff
+  rotate: false
+  xy: 775, 174
+  size: 42, 520
+  orig: 42, 520
+  offset: 0, 0
+  index: -1
+skins/aquilons/aquilons-sword
+  rotate: false
+  xy: 823, 701
+  size: 151, 492
+  orig: 151, 499
+  offset: 0, 7
+  index: -1
+skins/bonelords/bonelords-spear
+  rotate: false
+  xy: 819, 174
+  size: 36, 520
+  orig: 36, 520
+  offset: 0, 0
+  index: -1
+skins/disciples/shadedisciple-shadow_staff
+  rotate: false
+  xy: 2, 364
+  size: 21, 829
+  orig: 21, 829
+  offset: 0, 0
+  index: -1
+skins/emberons/emberons-spear
+  rotate: false
+  xy: 66, 6
+  size: 40, 522
+  orig: 40, 522
+  offset: 0, 0
+  index: -1
+skins/hornden/hornden-spear
+  rotate: false
+  xy: 954, 192
+  size: 50, 500
+  orig: 50, 526
+  offset: 0, 0
+  index: -1
+skins/moltonblades/moltonblades-spear
+  rotate: false
+  xy: 108, 5
+  size: 34, 523
+  orig: 34, 523
+  offset: 0, 0
+  index: -1
+skins/overgrowz/overgrowz-spear
+  rotate: false
+  xy: 179, 10
+  size: 32, 520
+  orig: 32, 520
+  offset: 0, 0
+  index: -1
+skins/redblades/redblades-sword
+  rotate: false
+  xy: 659, 696
+  size: 162, 497
+  orig: 162, 497
+  offset: 0, 0
+  index: -1
+skins/steelron/steelron-sword
+  rotate: false
+  xy: 244, 124
+  size: 144, 499
+  orig: 144, 499
+  offset: 0, 0
+  index: -1
+skins/subzeroz/subzeroz-spear
+  rotate: false
+  xy: 1006, 176
+  size: 41, 516
+  orig: 41, 516
+  offset: 0, 0
+  index: -1
+skins/wingblades/wingblades-sword
+  rotate: false
+  xy: 390, 149
+  size: 143, 493
+  orig: 143, 493
+  offset: 0, 0
+  index: -1
+skins/woodnturf/woodnturf-spear
+  rotate: false
+  xy: 144, 2
+  size: 33, 526
+  orig: 33, 526
+  offset: 0, 0
+  index: -1
+spartan_weapon0003
+  rotate: false
+  xy: 25, 411
+  size: 39, 782
+  orig: 46, 782
+  offset: 0, 0
+  index: -1
+wrathnar/wrathnar-royal-sword
+  rotate: false
+  xy: 976, 694
+  size: 95, 499
+  orig: 95, 499
+  offset: 0, 0
+  index: -1
+wrathnar/wrathnar-tribal-sword
+  rotate: false
+  xy: 535, 153
+  size: 95, 499
+  orig: 95, 500
+  offset: 0, 0
+  index: -1
+wrathnar/wrathnar-ultimate-sword
+  rotate: false
+  xy: 857, 200
+  size: 95, 499
+  orig: 95, 499
+  offset: 0, 0
+  index: -1
+xiphos/sword-xiphos
+  rotate: false
+  xy: 374, 644
+  size: 142, 549
+  orig: 143, 549
+  offset: 0, 0
+  index: -1

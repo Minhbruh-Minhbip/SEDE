@@ -1,0 +1,28 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Spine Export Data Editor",
+  "version": "0.1.0",
+  "identifier": "minhbip.spinetoolkit.desktop",
+  "build": {
+    "frontendDist": "gui"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      {
+        "label": "main",
+        "title": "Spine Export Data Editor",
+        "width": 1120,
+        "height": 780,
+        "minWidth": 820,
+        "minHeight": 620
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": false
+  }
+}

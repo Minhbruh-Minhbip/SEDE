@@ -1,0 +1,8 @@
+# Spine Export Data
+3.8.75 export data test/
+4.1.x export data test/
+4.3.26 export data test/
+# IDE
+.vscode/
+# Target
+target/
