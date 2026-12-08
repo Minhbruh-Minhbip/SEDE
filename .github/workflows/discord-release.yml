@@ -57,7 +57,7 @@ jobs:
 
       - name: Send Discord Notification
         env:
-          DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
+          SEDE_RELEASES_MESSENGER: ${{ secrets.SEDE_RELEASES_MESSENGER }}
           VERSION: ${{ steps.release.outputs.version }}
           AUTHOR: ${{ steps.release.outputs.author }}
           RELEASE_URL: ${{ steps.release.outputs.url }}
@@ -103,4 +103,4 @@ jobs:
           curl -fsS \
             -H "Content-Type: application/json" \
             -d @payload.json \
-            "$DISCORD_WEBHOOK"
+            "$SEDE_RELEASES_MESSENGER"
