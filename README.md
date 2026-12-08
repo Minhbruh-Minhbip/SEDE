@@ -1,5 +1,5 @@
 
-# SEDE - Spine Export Data Editor
+# ![Icon](https://github.com/Minhbruh-Minhbip/SEDE/blob/rust-source/icons/icon.ico) SEDE - Spine Export Data Editor
 
 **SEDE (Spine Export Data Editor)** is an open-source Rust project designed to reconstruct Spine Projects from Spine Export Data.
 
