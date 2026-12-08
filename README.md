@@ -18,7 +18,8 @@ SEDE leverages the existing [Spine Runtimes](https://github.com/EsotericSoftware
 - 4.1.19
 - 4.1.17
 - 3.8.75
-Wanna more Supported Spine Export Data Version, send example data at here
+
+#### Wanna more Supported Spine Export Data Version?  Send example data at **[here](https://discord.gg/9KEpB2U22c)**
 
 ## Project Goal
 
