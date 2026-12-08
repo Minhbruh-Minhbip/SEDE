@@ -1,0 +1,106 @@
+
+name: SEDE Release Messenger
+
+on:
+  release:
+    types: [published]
+
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to preview"
+        required: true
+        default: "v1.0.0"
+      release_notes:
+        description: "Release notes"
+        required: true
+        default: "New features and bug fixes."
+      author:
+        description: "Release author"
+        required: true
+        default: "developer"
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Prepare Release Information
+        id: release
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_NOTES: ${{ inputs.release_notes }}
+          INPUT_AUTHOR: ${{ inputs.author }}
+          RELEASE_NAME: ${{ github.event.release.name }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          RELEASE_BODY: ${{ github.event.release.body }}
+          RELEASE_AUTHOR: ${{ github.event.release.author.login }}
+          RELEASE_URL: ${{ github.event.release.html_url }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            echo "version=$INPUT_VERSION" >> "$GITHUB_OUTPUT"
+            echo "author=$INPUT_AUTHOR" >> "$GITHUB_OUTPUT"
+            echo "url=https://github.com/$REPOSITORY/releases" >> "$GITHUB_OUTPUT"
+            echo "notes<<EOF" >> "$GITHUB_OUTPUT"
+            echo "$INPUT_NOTES" >> "$GITHUB_OUTPUT"
+            echo "EOF" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
+            echo "author=$RELEASE_AUTHOR" >> "$GITHUB_OUTPUT"
+            echo "url=$RELEASE_URL" >> "$GITHUB_OUTPUT"
+            echo "notes<<EOF" >> "$GITHUB_OUTPUT"
+            echo "$RELEASE_BODY" >> "$GITHUB_OUTPUT"
+            echo "EOF" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Send Discord Notification
+        env:
+          DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
+          VERSION: ${{ steps.release.outputs.version }}
+          AUTHOR: ${{ steps.release.outputs.author }}
+          RELEASE_URL: ${{ steps.release.outputs.url }}
+          RELEASE_NOTES: ${{ steps.release.outputs.notes }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          jq -n \
+            --arg repo "$REPOSITORY" \
+            --arg version "$VERSION" \
+            --arg author "$AUTHOR" \
+            --arg url "$RELEASE_URL" \
+            --arg notes "$RELEASE_NOTES" \
+            '{
+              embeds: [{
+                title: ("🚀 New Release: " + $repo),
+                url: $url,
+                color: 5763719,
+                fields: [
+                  {
+                    name: "Version",
+                    value: $version,
+                    inline: true
+                  },
+                  {
+                    name: "Author",
+                    value: $author,
+                    inline: true
+                  }
+                ],
+                description: (
+                  if $notes == "" then
+                    "No release notes provided."
+                  else
+                    $notes[:3000]
+                  end
+                ),
+                footer: {
+                  text: "GitHub Release Notification"
+                }
+              }]
+            }' > payload.json
+
+          curl -fsS \
+            -H "Content-Type: application/json" \
+            -d @payload.json \
+            "$DISCORD_WEBHOOK"

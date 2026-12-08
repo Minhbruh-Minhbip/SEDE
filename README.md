@@ -29,8 +29,8 @@ The primary goal of SEDE is recovering Spine projects by using exist Spine Expor
 
 Before building the project, make sure you have the following tools installed:
 
-- **MSYS2** - Required build environment and native development tools.
-- **Rust** - Rust programming language toolchain.
+- **[MSYS2](https://www.msys2.org/)** - Required build environment and native development tools.
+- **[Rust](https://rust-lang.org/tools/install/)** - Rust programming language toolchain.
 - **Cargo** - Rust package manager and build system (included with Rust).
 
 ## Build
