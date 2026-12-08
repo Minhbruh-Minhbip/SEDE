@@ -1,4 +1,3 @@
-
 name: SEDE Release Messenger
 
 on:
@@ -8,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Version to preview"
+        description: "Version to preview (e.g. v1.0.0)"
         required: true
         default: "v1.0.0"
       release_notes:
@@ -40,16 +39,22 @@ jobs:
           REPOSITORY: ${{ github.repository }}
         run: |
           if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
-            echo "version=$INPUT_VERSION" >> "$GITHUB_OUTPUT"
+            CLEAN_VERSION="${INPUT_VERSION#v}"
+            TAG_VERSION="v${CLEAN_VERSION}"
+            echo "version=$TAG_VERSION" >> "$GITHUB_OUTPUT"
             echo "author=$INPUT_AUTHOR" >> "$GITHUB_OUTPUT"
-            echo "url=https://github.com/$REPOSITORY/releases" >> "$GITHUB_OUTPUT"
+            echo "url=https://github.com/$REPOSITORY/releases/tag/$TAG_VERSION" >> "$GITHUB_OUTPUT"
+            echo "is_preview=true" >> "$GITHUB_OUTPUT"
             echo "notes<<EOF" >> "$GITHUB_OUTPUT"
             echo "$INPUT_NOTES" >> "$GITHUB_OUTPUT"
             echo "EOF" >> "$GITHUB_OUTPUT"
           else
+            TITLE_TEXT="${RELEASE_NAME:-$RELEASE_TAG}"
             echo "version=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
+            echo "release_title=$TITLE_TEXT" >> "$GITHUB_OUTPUT"
             echo "author=$RELEASE_AUTHOR" >> "$GITHUB_OUTPUT"
             echo "url=$RELEASE_URL" >> "$GITHUB_OUTPUT"
+            echo "is_preview=false" >> "$GITHUB_OUTPUT"
             echo "notes<<EOF" >> "$GITHUB_OUTPUT"
             echo "$RELEASE_BODY" >> "$GITHUB_OUTPUT"
             echo "EOF" >> "$GITHUB_OUTPUT"
@@ -59,44 +64,73 @@ jobs:
         env:
           SEDE_RELEASES_MESSENGER: ${{ secrets.SEDE_RELEASES_MESSENGER }}
           VERSION: ${{ steps.release.outputs.version }}
+          RELEASE_TITLE: ${{ steps.release.outputs.release_title }}
           AUTHOR: ${{ steps.release.outputs.author }}
           RELEASE_URL: ${{ steps.release.outputs.url }}
           RELEASE_NOTES: ${{ steps.release.outputs.notes }}
+          IS_PREVIEW: ${{ steps.release.outputs.is_preview }}
           REPOSITORY: ${{ github.repository }}
         run: |
+          NOW_ISO=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+
           jq -n \
             --arg repo "$REPOSITORY" \
             --arg version "$VERSION" \
+            --arg release_title "$RELEASE_TITLE" \
             --arg author "$AUTHOR" \
             --arg url "$RELEASE_URL" \
             --arg notes "$RELEASE_NOTES" \
-            '{
+            --arg is_preview "$IS_PREVIEW" \
+            --arg timestamp "$NOW_ISO" \
+            '
+            def formatted_notes:
+              if ($notes | gsub("^\\s+|\\s+$"; "")) == "" then
+                "_No release notes provided._"
+              elif ($notes | length) > 3000 then
+                ($notes[:3000] + "\n\n... *(truncated)*")
+              else
+                $notes
+              end;
+
+            {
               embeds: [{
-                title: ("🚀 New Release: " + $repo),
+                title: (
+                  if $is_preview == "true" then
+                    "🧪 [PREVIEW] " + $repo + " (" + $version + ")"
+                  else
+                    "🚀 " + $repo + " — " + (if $release_title != "" then $release_title else $version end)
+                  end
+                ),
                 url: $url,
-                color: 5763719,
+                color: (if $is_preview == "true" then 16761095 else 5763719 end),
+                description: ("### 📋 Release Notes\n" + formatted_notes),
                 fields: [
                   {
-                    name: "Version",
-                    value: $version,
+                    name: "🏷️ Version",
+                    value: ("`" + $version + "`"),
                     inline: true
                   },
                   {
-                    name: "Author",
-                    value: $author,
+                    name: "👤 Author",
+                    value: ("@" + $author),
+                    inline: true
+                  },
+                  {
+                    name: "🔗 Direct Link",
+                    value: ("[View Release " + $version + "](" + $url + ")"),
                     inline: true
                   }
                 ],
-                description: (
-                  if $notes == "" then
-                    "No release notes provided."
-                  else
-                    $notes[:3000]
-                  end
-                ),
                 footer: {
-                  text: "GitHub Release Notification"
-                }
+                  text: (
+                    if $is_preview == "true" then
+                      "SEDE Releases Messenger • Manual Preview"
+                    else
+                      "SEDE Releases Messenger • Published Release"
+                    end
+                  )
+                },
+                timestamp: $timestamp
               }]
             }' > payload.json
 
