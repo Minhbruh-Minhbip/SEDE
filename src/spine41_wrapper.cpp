@@ -3043,20 +3043,42 @@ int spine41_bone_set_length(Spine41SkeletonData *data, const char *bone, float v
 int spine41_slot_set_color(Spine41Skeleton *sk, const char *slot, float r, float g, float b, float a) {
     if (!sk || !sk->skeleton || !slot) return -1;
     Slot *s = sk->skeleton->findSlot(slot);
-    if (!s) return -1;
+    SkeletonData *sk_data = sk->skeleton->getData();
+    SlotData *data = sk_data ? sk_data->findSlot(slot) : nullptr;
+    if (!s || !data) return -1;
     s->getColor().set(r, g, b, a);
+    data->getColor().set(r, g, b, a);
     return 0;
 }
 
 int spine41_slot_set_attachment(Spine41Skeleton *sk, const char *slot, const char *attachment_name) {
     if (!sk || !sk->skeleton || !slot) return -1;
     Slot *s = sk->skeleton->findSlot(slot);
-    if (!s) return -1;
+    SkeletonData *sk_data = sk->skeleton->getData();
+    SlotData *data = sk_data ? sk_data->findSlot(slot) : nullptr;
+    if (!s || !data) return -1;
     if (!attachment_name || !attachment_name[0]) {
         s->setAttachment(nullptr);
+        data->setAttachmentName(String(""));
     } else {
-        Attachment *att = sk->skeleton->getAttachment(s->getData().getIndex(), attachment_name);
+        int slot_index = s->getData().getIndex();
+        Attachment *att = sk->skeleton->getAttachment(slot_index, attachment_name);
+        if (!att) {
+            bool found_in_any_skin = false;
+            auto &skins = sk_data->getSkins();
+            for (size_t i = 0; i < skins.size(); ++i) {
+                if (skins[i] && skins[i]->getAttachment(slot_index, attachment_name) != nullptr) {
+                    found_in_any_skin = true;
+                    break;
+                }
+            }
+            if (!found_in_any_skin) return -1;
+            s->setAttachment(nullptr);
+            data->setAttachmentName(String(attachment_name));
+            return 0;
+        }
         s->setAttachment(att);
+        data->setAttachmentName(String(attachment_name));
     }
     return 0;
 }

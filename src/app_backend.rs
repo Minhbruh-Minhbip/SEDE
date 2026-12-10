@@ -2101,6 +2101,10 @@ pub fn apply_slot_edit(
     ensure_session(&mut session, &input, atlas.as_deref())?;
     require_json_source(&session)?;
     let asset = session.asset.as_ref().expect("session was loaded");
+    if !session.active_skins.is_empty() {
+        let skin_refs: Vec<&str> = session.active_skins.iter().map(|s| s.as_str()).collect();
+        let _ = asset.skel.set_skins(&skin_refs);
+    }
     editor::set_slot_color(asset, &slot, color[0], color[1], color[2], color[3])
         .map_err(|error| error.to_string())?;
     editor::set_slot_attachment(asset, &slot, attachment.as_deref())
@@ -3961,6 +3965,10 @@ fn summary_with_native(
         .and_then(serde_json::Value::as_str)
         .map(str::to_owned);
 
+    let slots = structural_doc
+        .and_then(read_setup_slots_from_json)
+        .unwrap_or_else(|| asset.skel.slots());
+
     SpineSummary {
         source,
         skeleton_name,
@@ -3975,7 +3983,7 @@ fn summary_with_native(
         bones,
         setup_bones,
         bone_transforms,
-        slots: asset.skel.slots(),
+        slots,
         skins: asset
             .data
             .skins()
@@ -4033,6 +4041,58 @@ fn session_summary(session: &GuiSession, input: String) -> SpineSummary {
         can_undo,
         can_redo,
     )
+}
+
+fn parse_setup_slot_color(hex: Option<&str>) -> crate::model::Color {
+    let default = crate::model::Color {
+        r: 1.0,
+        g: 1.0,
+        b: 1.0,
+        a: 1.0,
+    };
+    let Some(raw) = hex.map(str::trim).filter(|s| s.len() == 6 || s.len() == 8) else {
+        return default;
+    };
+    let byte = |range: std::ops::Range<usize>| -> Option<f32> {
+        u8::from_str_radix(&raw[range], 16)
+            .ok()
+            .map(|v| f32::from(v) / 255.0)
+    };
+    let (Some(r), Some(g), Some(b)) = (byte(0..2), byte(2..4), byte(4..6)) else {
+        return default;
+    };
+    let a = if raw.len() == 8 {
+        byte(6..8).unwrap_or(1.0)
+    } else {
+        1.0
+    };
+    crate::model::Color { r, g, b, a }
+}
+
+fn read_setup_slots_from_json(json: &serde_json::Value) -> Option<Vec<crate::model::SlotInfo>> {
+    let items = json.get("slots")?.as_array()?;
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        let name = item.get("name")?.as_str()?.to_owned();
+        let bone_name = item
+            .get("bone")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        let attachment_name = item
+            .get("attachment")
+            .and_then(serde_json::Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let color = parse_setup_slot_color(item.get("color").and_then(serde_json::Value::as_str));
+        out.push(crate::model::SlotInfo {
+            name,
+            bone_name,
+            attachment_name,
+            color,
+        });
+    }
+    Some(out)
 }
 
 fn read_skin_slots(json: &serde_json::Value, skin_name: &str) -> Vec<SkinSlotInfo> {
@@ -13131,5 +13191,100 @@ mod tests {
             .expect("expected V41 deform timeline after upsert_deform_keyframe");
         assert!(!deform_tl.frames.is_empty());
         assert_eq!(deform_tl.frames[0].get("offset").and_then(|v| v.as_u64()), Some(8));
+    }
+
+    #[test]
+    fn setup_mode_slot_attachment_activation_persists_in_workspace_frame_v41() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let dir41 = root.join("4.1.x export data test").join("Crawler");
+        if !dir41.is_dir() {
+            return;
+        }
+        let state = Mutex::new(GuiSession::default());
+        let imported =
+            import_folder_assets(dir41.to_string_lossy().into_owned(), &state).expect("import Crawler");
+        let input = imported.input.clone();
+        let atlas = Some(imported.atlas.clone());
+
+        // Pick a slot that has an attachment in Setup pose (and is rendered)
+        let target_slot = imported
+            .summary
+            .slots
+            .iter()
+            .find(|s| s.attachment_name.is_some())
+            .expect("Crawler must have an attached slot")
+            .clone();
+        let att_name = target_slot.attachment_name.clone().unwrap();
+
+        // 1) Clear attachment in Setup mode -> workspace_frame must omit it
+        let sum_cleared = apply_slot_edit(
+            input.clone(),
+            atlas.clone(),
+            target_slot.name.clone(),
+            [1.0, 1.0, 1.0, 1.0],
+            None,
+            &state,
+        )
+        .expect("clear slot attachment");
+        assert_eq!(
+            sum_cleared
+                .slots
+                .iter()
+                .find(|s| s.name == target_slot.name)
+                .and_then(|s| s.attachment_name.as_deref()),
+            None
+        );
+        let frame_cleared =
+            workspace_frame_opts(input.clone(), atlas.clone(), false, &state).expect("workspace_frame cleared");
+        assert!(
+            !frame_cleared.batches.iter().any(|b| b.slot_name == target_slot.name),
+            "cleared slot `{}` must not render in Setup workspace_frame",
+            target_slot.name
+        );
+
+        // 2) Re-activate attachment in Setup mode -> workspace_frame AND set_active_skins must render it
+        let sum_active = apply_slot_edit(
+            input.clone(),
+            atlas.clone(),
+            target_slot.name.clone(),
+            [1.0, 1.0, 1.0, 1.0],
+            Some(att_name.clone()),
+            &state,
+        )
+        .expect("activate slot attachment");
+        assert_eq!(
+            sum_active
+                .slots
+                .iter()
+                .find(|s| s.name == target_slot.name)
+                .and_then(|s| s.attachment_name.as_deref()),
+            Some(att_name.as_str())
+        );
+        let frame_active =
+            workspace_frame_opts(input.clone(), atlas.clone(), false, &state).expect("workspace_frame active");
+        assert!(
+            frame_active
+                .batches
+                .iter()
+                .any(|b| b.slot_name == target_slot.name && b.attachment_name == att_name),
+            "activated attachment `{att_name}` on slot `{}` must render in Setup workspace_frame",
+            target_slot.name
+        );
+        let frame_skins = set_active_skins(
+            input.clone(),
+            atlas.clone(),
+            vec!["default".to_owned()],
+            Some(false),
+            &state,
+        )
+        .expect("set_active_skins default");
+        assert!(
+            frame_skins
+                .batches
+                .iter()
+                .any(|b| b.slot_name == target_slot.name && b.attachment_name == att_name),
+            "activated attachment `{att_name}` on slot `{}` must stay rendered after set_active_skins",
+            target_slot.name
+        );
     }
 }

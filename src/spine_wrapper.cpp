@@ -546,9 +546,23 @@ int spine_slot_set_attachment(SpineSkeleton *sk, const char *slot_name,
         s->setAttachment(nullptr);
         data->setAttachmentName(String(""));
     } else {
+        int slot_index = s->getData().getIndex();
         Attachment *att = sk->skeleton->getAttachment(
-            s->getData().getIndex(), attachment_name);
-        if (!att) return -1;
+            slot_index, attachment_name);
+        if (!att) {
+            bool found_in_any_skin = false;
+            auto &skins = sk->data_ref->data->getSkins();
+            for (size_t i = 0; i < skins.size(); ++i) {
+                if (skins[i] && skins[i]->getAttachment(slot_index, attachment_name) != nullptr) {
+                    found_in_any_skin = true;
+                    break;
+                }
+            }
+            if (!found_in_any_skin) return -1;
+            s->setAttachment(nullptr);
+            data->setAttachmentName(String(attachment_name));
+            return 0;
+        }
         s->setAttachment(att);
         data->setAttachmentName(String(attachment_name));
     }

@@ -1528,6 +1528,17 @@ function timelineFrameLeftCss(frame) {
   return `${timelineFrameToPx(frame)}px`;
 }
 
+function resolveTimelineFrameTime(timeline, frame, index, duration) {
+  if (typeof frame?.time === "number") return frame.time;
+  return index === 0 || (timeline?.keyframe_count ?? 0) <= 1
+    ? 0
+    : duration * index / (timeline.keyframe_count - 1);
+}
+
+function resolveTimelineFrameNumber(time, fps) {
+  return Math.max(0, Math.round(time * fps));
+}
+
 function timelineClientXToFrame(el, clientX) {
   const rect = el.getBoundingClientRect();
   return Math.max(0, Math.round((clientX - rect.left - TIMELINE_PAD_LEFT) / timelinePxPerFrame));
@@ -1670,13 +1681,13 @@ function renderVisibleRulerAndGuides(metrics = timelineMetrics(), force = false)
   }
   const keyedFrames = new Set();
   for (const tl of metrics.allTimelines ?? []) {
-    for (const frame of tl.frames ?? []) {
-      const t = typeof frame?.time === "number" ? frame.time : 0;
-      const fNum = Math.max(0, Math.round(t * metrics.fps));
+    (tl.frames ?? []).forEach((frame, index) => {
+      const t = resolveTimelineFrameTime(tl, frame, index, metrics.duration);
+      const fNum = resolveTimelineFrameNumber(t, metrics.fps);
       if (fNum >= renderStart && fNum <= renderEnd) {
         keyedFrames.add(fNum);
       }
-    }
+    });
   }
   for (const fNum of keyedFrames) {
     const diamond = document.createElement("span");
@@ -1903,10 +1914,8 @@ function renderAnimationSummaryRow(animation, metrics) {
   const buckets = new Map();
   for (const timeline of allTimelines) {
     (timeline.frames ?? []).forEach((frame, index) => {
-      const time = typeof frame?.time === "number"
-        ? frame.time
-        : (index === 0 || timeline.keyframe_count <= 1 ? 0 : duration * index / (timeline.keyframe_count - 1));
-      const frameNum = Math.max(0, Math.round(time * fps));
+      const time = resolveTimelineFrameTime(timeline, frame, index, duration);
+      const frameNum = resolveTimelineFrameNumber(time, fps);
       if (!buckets.has(frameNum)) {
         buckets.set(frameNum, {
           frameNum,
@@ -2131,10 +2140,8 @@ function renderWorkspaceTimeline(animation) {
     const summaryBuckets = new Map();
     for (const timeline of group.timelines) {
       timeline.frames.forEach((frame, index) => {
-        const time = typeof frame.time === "number"
-          ? frame.time
-          : (index === 0 || timeline.keyframe_count <= 1 ? 0 : duration * index / (timeline.keyframe_count - 1));
-        const bucketKey = String(Math.round(time * fps));
+        const time = resolveTimelineFrameTime(timeline, frame, index, duration);
+        const bucketKey = String(resolveTimelineFrameNumber(time, fps));
         if (!summaryBuckets.has(bucketKey)) {
           summaryBuckets.set(bucketKey, {
             timeline,
@@ -2174,9 +2181,7 @@ function renderWorkspaceTimeline(animation) {
       label.addEventListener("click", () => selectTimeline(timeline, 0));
       const track = createTimelineTrack(
         timeline.frames.map((frame, index) => {
-          const time = typeof frame.time === "number"
-            ? frame.time
-            : (index === 0 || timeline.keyframe_count <= 1 ? 0 : duration * index / (timeline.keyframe_count - 1));
+          const time = resolveTimelineFrameTime(timeline, frame, index, duration);
           return { timeline, frame, index, time };
         }),
         metrics,
@@ -2353,8 +2358,8 @@ function createTimelineTrack(entries, metrics, groupTrack = false, trackMeta = n
         if (!doesKeyframeIntervalChange(prop, a.entry.frame, b.entry.frame)) continue;
         appendTimelineConnector(
           track,
-          timelineFrameToPx(a.t * fps),
-          timelineFrameToPx(b.t * fps),
+          timelineFrameToPx(resolveTimelineFrameNumber(a.t, fps)),
+          timelineFrameToPx(resolveTimelineFrameNumber(b.t, fps)),
           timelineSegmentCurveKind(a.entry.frame),
           false,
         );
@@ -2388,8 +2393,8 @@ function createTimelineTrack(entries, metrics, groupTrack = false, trackMeta = n
         if (hasChange) {
           appendTimelineConnector(
             track,
-            timelineFrameToPx(a.t * fps),
-            timelineFrameToPx(b.t * fps),
+            timelineFrameToPx(resolveTimelineFrameNumber(a.t, fps)),
+            timelineFrameToPx(resolveTimelineFrameNumber(b.t, fps)),
             groupCurve || "linear",
             true,
           );
@@ -2416,8 +2421,8 @@ function createTimelineTrack(entries, metrics, groupTrack = false, trackMeta = n
       curveMarkerClass = hasStepped ? " curve-stepped" : " curve-bezier";
     }
     key.className = `timeline-key${groupTrack ? " timeline-group-key" : ` property-${timelinePropertyClass(timeline.path.at(-1) ?? "")}`}${curveMarkerClass}`;
-    const frameNum = Math.round(time * fps);
-    key.style.left = timelineFrameLeftCss(time * fps);
+    const frameNum = resolveTimelineFrameNumber(time, fps);
+    key.style.left = timelineFrameLeftCss(frameNum);
 
     if (groupTrack) {
       key._groupEntries = groupEntries;
@@ -2561,6 +2566,9 @@ async function setPoseMode(mode, refreshPose = true) {
   }
   updatePoseModeUi();
   syncEditMeshUi();
+  if (currentSummary) {
+    renderWorkspaceTree(currentSummary);
+  }
   if (mode === "animate" && elements.workspaceAnimation?.value) {
     renderWorkspaceTimeline(elements.workspaceAnimation.value);
   }
@@ -3427,10 +3435,10 @@ function getActiveDrawOrderBottomToTop(summary = currentSummary) {
 }
 
 function getDrawOrderKeyState(summary = currentSummary) {
-  if (!summary?.editable) return "disabled";
-  if (poseMode !== "animate" || !elements.workspaceAnimation?.value) return "unkeyed";
+  if (!summary?.editable) return null;
+  const anim = elements.workspaceAnimation?.value;
+  if (poseMode !== "animate" || !anim || anim === "__new__") return null;
   if (treeState.pendingDrawOrder) return "modified";
-  const anim = elements.workspaceAnimation.value;
   const tl = (summary.timelines ?? []).find(
     item => item.animation === anim && (item.path?.[0] === "drawOrder" || item.path?.[0] === "draworder"),
   );
@@ -3608,6 +3616,15 @@ async function toggleAttachmentActiveFromTree(slot, att) {
   const input = requireInput();
   const atlas = selectedAtlas();
   try {
+    if (nextAtt && att.skin && att.skin !== "default" && !activeSkinNames.has(att.skin)) {
+      activeSkinNames.add(att.skin);
+      await invoke("set_active_skins", {
+        input,
+        atlas,
+        skinNames: Array.from(activeSkinNames),
+        reapplyAnimation: false,
+      });
+    }
     if (poseMode === "animate" && elements.workspaceAnimation?.value && elements.workspaceAnimation.value !== "__new__") {
       const summary = await invoke("upsert_slot_attachment_keyframe", {
         input,
@@ -4311,6 +4328,9 @@ function renderWorkspaceTree(summary) {
     const atts = (inDrawOrder || hideAttachments) ? [] : collectSlotAttachments(summary, slot);
     const visDirect = !treeState.hiddenSlots.has(slot.name);
     const visEffective = isSlotVisibleInTree(slot.name, summary);
+    const hasActiveAnim = Boolean(
+      elements.workspaceAnimation?.value && elements.workspaceAnimation.value !== "__new__",
+    );
     return {
       nodeId: inDrawOrder ? `draworder-slot:${slot.name}` : `slot:${slot.name}`,
       kind: "slot",
@@ -4329,7 +4349,7 @@ function renderWorkspaceTree(summary) {
         renderWorkspaceTree(currentSummary);
         drawFrame(lastBatches);
       },
-      keyState: (!inDrawOrder && poseMode === "animate" && currentSummary?.editable)
+      keyState: (!inDrawOrder && poseMode === "animate" && currentSummary?.editable && hasActiveAnim)
         ? (isSlotAttachmentKeyedAtTime(slot.name, summary) ? "keyed" : "unkeyed")
         : null,
       keyTitle: `Key attachment for slot "${slot.name}"`,
