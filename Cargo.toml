@@ -1,8 +1,8 @@
 [package]
-name = "spine_toolkit"
-version = "0.1.0"
-edition = "2021"
-description = "Spine 2D Toolkit – load, inspect, edit, preview and export Spine assets"
+name = "sede"
+version = "0.0.1"
+edition = "2026"
+description = "Spine Export Data Editor"
 license = "see spine_godot/spine-cpp (Spine Runtimes License)"
 build = "build.rs"
 
