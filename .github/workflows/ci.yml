@@ -1,0 +1,72 @@
+name: Automated Build, Test & Clippy CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rust-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows-validation:
+    name: Build, Test, Clippy & Round-trip Validation (Windows)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+          targets: wasm32-unknown-unknown
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Check Rust formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run Clippy (Wasm32 Web Core, deny warnings)
+        run: cargo clippy --lib --target wasm32-unknown-unknown --no-default-features --features wasm -- -D warnings
+
+      - name: Run Clippy (GUI + Web + CLI, deny warnings)
+        run: cargo clippy --all-targets --features gui -- -D warnings
+
+      - name: Run Clippy (CLI-only default features, deny warnings)
+        run: cargo clippy --all-targets --no-default-features -- -D warnings
+
+      - name: Build Rust Wasm Core for Web (`spine_toolkit.wasm`)
+        shell: pwsh
+        run: ./scripts/build-wasm.ps1 -TargetDir target
+
+      - name: Build all targets with GUI and Web support
+        run: cargo build --all-targets --features gui
+
+      - name: Run full unit, integration, plugin & round-trip test suite
+        run: cargo test --all-targets --features gui
+
+      - name: Verify frontend JS syntax and gui/web asset parity
+        shell: pwsh
+        run: |
+          foreach ($f in @("app.js", "gpu-renderer.js", "web-bridge.js", "web-standalone.js")) {
+            node --check "gui/$f"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            node --check "web/$f"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          foreach ($f in @("app.js", "gpu-renderer.js", "web-bridge.js", "web-standalone.js", "styles.css", "spine_toolkit.wasm")) {
+            $h1 = (Get-FileHash "gui/$f" -Algorithm SHA256).Hash
+            $h2 = (Get-FileHash "web/$f" -Algorithm SHA256).Hash
+            if ($h1 -ne $h2) {
+              Write-Error "Web asset drift detected for $f ($h1 != $h2)"
+              exit 1
+            }
+          }

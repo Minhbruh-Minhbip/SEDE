@@ -7,6 +7,7 @@ use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
+#[cfg(test)]
 use std::fs;
 use std::path::Path;
 
@@ -125,20 +126,114 @@ pub fn detect_skel_version_bytes(bytes: &[u8]) -> (SpineVersion, Option<String>)
     (SpineVersion::V38, None)
 }
 
-/// Auto-detect version of a skeleton file (`.json`, `.skel`, `.spine`).
+/// Fast scan of a JSON prefix for `"skeleton": { ... "spine": "<ver>" }`.
+/// Returns `Some(version_str)` when the header field is found without constructing a JSON AST.
+fn extract_json_spine_version_fast(bytes: &[u8]) -> Option<String> {
+    let trimmed = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+    let text = std::str::from_utf8(trimmed).ok()?;
+    let mut cur = text.trim_start();
+    if !cur.starts_with('{') {
+        return None;
+    }
+    let skel_pos = cur.find("\"skeleton\"")?;
+    cur = &cur[skel_pos + "\"skeleton\"".len()..];
+    cur = cur.trim_start();
+    if !cur.starts_with(':') {
+        return None;
+    }
+    cur = cur[1..].trim_start();
+    if !cur.starts_with('{') {
+        return None;
+    }
+    // Find matching closing brace of the `"skeleton"` object (respecting string literals)
+    let mut depth = 0usize;
+    let mut in_str = false;
+    let mut escaped = false;
+    let mut end_idx = cur.len();
+    for (i, ch) in cur.char_indices() {
+        if in_str {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_str = false;
+            }
+            continue;
+        }
+        match ch {
+            '"' => in_str = true,
+            '{' => depth += 1,
+            '}' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    end_idx = i + 1;
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let skel_block = &cur[..end_idx];
+    let spine_pos = skel_block.find("\"spine\"")?;
+    let mut rest = skel_block[spine_pos + "\"spine\"".len()..].trim_start();
+    if !rest.starts_with(':') {
+        return None;
+    }
+    rest = rest[1..].trim_start();
+    if !rest.starts_with('"') {
+        return None;
+    }
+    rest = &rest[1..];
+    let close = rest.find('"')?;
+    let ver = rest[..close].trim();
+    if ver.is_empty() || ver.len() > 64 || ver.contains('\\') {
+        return None;
+    }
+    Some(ver.to_owned())
+}
+
+/// Classify a raw Spine version string (e.g. `"3.8.75"`, `"4.1.24"`, `"4.3.26"`).
+pub fn classify_version_str(ver: &str) -> (SpineVersion, Option<String>) {
+    let trimmed = ver.trim();
+    if trimmed.is_empty() {
+        return (SpineVersion::V38, None);
+    }
+    if crate::codec_v41::is_spine_41_version(trimmed) {
+        (SpineVersion::V41, Some(trimmed.to_owned()))
+    } else if trimmed.starts_with("4.3.") || trimmed == "4.3" {
+        (SpineVersion::V43, Some(trimmed.to_owned()))
+    } else {
+        (SpineVersion::V38, Some(trimmed.to_owned()))
+    }
+}
+
+/// Auto-detect version of a skeleton file (`.json`, `.skel`, `.spine`) using header-only reads.
 pub fn detect_skeleton_version(path: &Path) -> Result<(SpineVersion, Option<String>)> {
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
-    let bytes = fs::read(path).with_context(|| format!("Failed to read {}", path.display()))?;
     if ext == "json" {
-        let val: Value = serde_json::from_slice(&bytes)
+        // Fast path: read only the first 32 KiB to extract `skeleton.spine` without parsing multi-MB JSON.
+        let prefix = crate::vfs::read_prefix(path, 32 * 1024)
+            .with_context(|| format!("Failed to read {}", path.display()))?;
+        if let Some(ver) = extract_json_spine_version_fast(&prefix) {
+            return Ok(classify_version_str(&ver));
+        }
+        // Fallback: read the full file if `"skeleton"` wasn't in the first 32 KiB.
+        let full =
+            crate::vfs::read(path).with_context(|| format!("Failed to read {}", path.display()))?;
+        let trimmed = full.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&full);
+        let val: Value = serde_json::from_slice(trimmed)
             .with_context(|| format!("Invalid JSON in {}", path.display()))?;
         Ok(detect_json_version(&val))
     } else {
-        Ok(detect_skel_version_bytes(&bytes))
+        // Binary header is always within the first 512 bytes (8-byte hash + short version string).
+        let hdr = crate::vfs::read_prefix(path, 512)
+            .with_context(|| format!("Failed to read {}", path.display()))?;
+        Ok(detect_skel_version_bytes(&hdr))
     }
 }
 
@@ -372,12 +467,7 @@ impl BinWriter {
 }
 
 fn f32_json(v: f32) -> Value {
-    let f = f64::from(v);
-    if f.fract() == 0.0 && f.abs() < 1e12 {
-        json!(f)
-    } else {
-        json!(f)
-    }
+    json!(f64::from(v))
 }
 
 fn parse_hex_rgba(s: &str, default: [u8; 4]) -> [u8; 4] {
@@ -1359,7 +1449,7 @@ pub fn read_skel_43_to_json(bytes: &[u8]) -> Result<Value> {
                         }
                         stmap.insert("attachment".to_owned(), Value::Array(frames));
                     }
-                    1 | 2 | 3 | 4 | 5 => {
+                    1..=5 => {
                         let _bc = r.read_varint(true)?;
                         let dims = match tt {
                             1 => 4,
@@ -1616,9 +1706,9 @@ pub fn read_skel_43_to_json(bytes: &[u8]) -> Result<Value> {
                 }
                 for (mi, mkey) in TR_MIX_NAMES.iter().enumerate() {
                     let mv = r.read_f32()?;
-                    if active_mask[mi] && (mv - 1.0).abs() > 1e-6 {
-                        fobj.insert((*mkey).to_owned(), f32_json(mv));
-                    } else if !active_mask[mi] && mv.abs() > 1e-6 {
+                    if (active_mask[mi] && (mv - 1.0).abs() > 1e-6)
+                        || (!active_mask[mi] && mv.abs() > 1e-6)
+                    {
                         fobj.insert((*mkey).to_owned(), f32_json(mv));
                     }
                 }
@@ -3900,14 +3990,11 @@ pub fn convert_43_to_38(v43: &Value) -> Value {
                                     aobj.remove("sequence").and_then(|v| v.as_object().cloned())
                                 {
                                     // Resolve Spine 4.x sequence attachment to its setup-frame atlas region so Spine 3.8 can load it.
-                                    let start = seq_obj
-                                        .get("start")
-                                        .and_then(Value::as_i64)
-                                        .unwrap_or(1);
-                                    let digits = seq_obj
-                                        .get("digits")
-                                        .and_then(Value::as_u64)
-                                        .unwrap_or(0) as usize;
+                                    let start =
+                                        seq_obj.get("start").and_then(Value::as_i64).unwrap_or(1);
+                                    let digits =
+                                        seq_obj.get("digits").and_then(Value::as_u64).unwrap_or(0)
+                                            as usize;
                                     let setup_idx = seq_obj
                                         .get("setupIndex")
                                         .and_then(Value::as_i64)
@@ -4026,6 +4113,7 @@ fn solve_bezier_s(t: f64, t0: f64, cx1: f64, cx2: f64, t1: f64) -> f64 {
     0.5 * (lo + hi)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn eval_world_bezier_1d(
     time: f64,
     t0: f64,
@@ -4044,6 +4132,7 @@ fn eval_world_bezier_1d(
     bezier_cubic(v0, cy1, cy2, v1, s)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn subdivide_world_bezier_1d(
     t0: f64,
     t1: f64,
@@ -4348,7 +4437,10 @@ fn convert_anim_43_to_38(
                             .unwrap_or(1.0)
                             .clamp(0.0, 1.0);
                         let ab0 = (a0 * 255.0).round() as u8;
-                        f.insert("color".to_owned(), Value::String(format!("ffffff{ab0:02x}")));
+                        f.insert(
+                            "color".to_owned(),
+                            Value::String(format!("ffffff{ab0:02x}")),
+                        );
                         if i + 1 < arr.len() {
                             let t0 = kf.get("time").and_then(Value::as_f64).unwrap_or(0.0);
                             let t1 = arr[i + 1]

@@ -4,15 +4,13 @@
 
 use crate::atlas_io::AtlasVersion;
 use crate::loader::SpineAsset;
-use crate::media_export::{
-    self, AviEncoding, MovEncoding, Mp4Encoding, PsdLayer,
-};
+use crate::media_export::{self, AviEncoding, MovEncoding, Mp4Encoding, PsdLayer};
 use crate::model::{AnimationState, BoneInfo, RenderBatch, Skeleton};
 use crate::texture_packer::{self, SourceSprite, TexturePackSettings};
+use crate::vfs as fs;
 use image::RgbaImage;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -491,6 +489,16 @@ pub fn clear_gif_preview_cache() {
 struct GifJobEntry {
     progress: GifExportProgress,
     cancel_flag: Arc<AtomicBool>,
+    #[cfg(target_arch = "wasm32")]
+    wasm_state: Option<WasmGifJobState>,
+}
+
+#[cfg(target_arch = "wasm32")]
+struct WasmGifJobState {
+    plan: GifExportPlan,
+    next_task: usize,
+    completed_sub: u64,
+    written_files: Vec<String>,
 }
 
 struct GifJobRegistry {
@@ -579,7 +587,10 @@ fn resolve_animations(
             if all.is_empty() {
                 Ok(vec![(String::new(), 0.0)])
             } else {
-                Ok(all.into_iter().map(|a| (a.name, a.duration.max(0.0))).collect())
+                Ok(all
+                    .into_iter()
+                    .map(|a| (a.name, a.duration.max(0.0)))
+                    .collect())
             }
         }
         "single" | "name" => {
@@ -679,11 +690,7 @@ fn resolve_skins(
             out
         }
         "single" | "name" => {
-            let picked = options
-                .skin_name
-                .as_deref()
-                .map(str::trim)
-                .unwrap_or("");
+            let picked = options.skin_name.as_deref().map(str::trim).unwrap_or("");
             if picked.is_empty() || picked == "<none>" || picked.eq_ignore_ascii_case("default") {
                 vec![SkinSelection {
                     label: "none".to_owned(),
@@ -717,7 +724,7 @@ fn load_atlas_textures(asset: &SpineAsset) -> Result<Vec<LoadedTexture>, String>
     let paths = asset.data.atlas_page_paths();
     let mut textures = Vec::with_capacity(paths.len());
     for path in paths {
-        let img = image::open(&path)
+        let img = fs::open_image(&path)
             .map_err(|e| format!("Failed to read texture `{path}` during GIF export: {e}"))?
             .to_rgba8();
         let (width, height) = img.dimensions();
@@ -745,6 +752,7 @@ impl IsolatedGifSampler {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn sample_sequence(
     asset: &SpineAsset,
     sampler: &IsolatedGifSampler,
@@ -973,7 +981,14 @@ fn compute_output_dimensions(vp: WorldViewport, options: &GifExportOptions) -> (
 }
 
 #[inline]
-fn blend_premul_pixel(dst: &mut [f32; 4], src_r: f32, src_g: f32, src_b: f32, src_a: f32, mode: i32) {
+fn blend_premul_pixel(
+    dst: &mut [f32; 4],
+    src_r: f32,
+    src_g: f32,
+    src_b: f32,
+    src_a: f32,
+    mode: i32,
+) {
     let sr = src_r * src_a;
     let sg = src_g * src_a;
     let sb = src_b * src_a;
@@ -1022,6 +1037,7 @@ fn unpack_vertex_color(c: u32) -> [f32; 4] {
     ]
 }
 
+#[allow(clippy::too_many_arguments)]
 fn rasterize_textured_triangle(
     buf: &mut [[f32; 4]],
     rw: usize,
@@ -1183,7 +1199,14 @@ fn draw_disc(
         for px in min_x..=max_x {
             let dx = px as f32 + 0.5 - cx;
             if dx * dx + dy * dy <= r2 {
-                blend_premul_pixel(&mut buf[row + px as usize], color[0], color[1], color[2], color[3], 0);
+                blend_premul_pixel(
+                    &mut buf[row + px as usize],
+                    color[0],
+                    color[1],
+                    color[2],
+                    color[3],
+                    0,
+                );
             }
         }
     }
@@ -1199,9 +1222,8 @@ fn draw_bones_overlay(
 ) {
     let sx = rw as f32 / vp.width;
     let sy = rh as f32 / vp.height;
-    let project = |wx: f32, wy: f32| -> [f32; 2] {
-        [(wx - vp.min_x) * sx, (vp.min_y + vp.height - wy) * sy]
-    };
+    let project =
+        |wx: f32, wy: f32| -> [f32; 2] { [(wx - vp.min_x) * sx, (vp.min_y + vp.height - wy) * sy] };
 
     for bone in bones {
         let start = project(bone.world_x, bone.world_y);
@@ -1224,8 +1246,14 @@ fn draw_bones_overlay(
             let sh_d = (base_d + half_w * 1.1).min(base_d + (dist - base_d) * 0.35);
 
             let p_base = [start[0] + ux * base_d, start[1] + uy * base_d];
-            let p_left = [start[0] + ux * sh_d + px * half_w, start[1] + uy * sh_d + py * half_w];
-            let p_right = [start[0] + ux * sh_d - px * half_w, start[1] + uy * sh_d - py * half_w];
+            let p_left = [
+                start[0] + ux * sh_d + px * half_w,
+                start[1] + uy * sh_d + py * half_w,
+            ];
+            let p_right = [
+                start[0] + ux * sh_d - px * half_w,
+                start[1] + uy * sh_d - py * half_w,
+            ];
 
             let outline = [0.06, 0.07, 0.09, 0.90];
             draw_thick_line(buf, rw, rh, p_base, p_left, 0.9 * ss, outline);
@@ -1264,18 +1292,20 @@ fn draw_bones_overlay(
             );
         }
 
-        draw_disc(buf, rw, rh, start[0], start[1], joint_r, [0.08, 0.09, 0.11, 0.92]);
+        draw_disc(
+            buf,
+            rw,
+            rh,
+            start[0],
+            start[1],
+            joint_r,
+            [0.08, 0.09, 0.11, 0.92],
+        );
         draw_disc(buf, rw, rh, start[0], start[1], joint_r * 0.65, rgba);
     }
 }
 
-fn draw_others_overlay(
-    buf: &mut [[f32; 4]],
-    rw: usize,
-    rh: usize,
-    vp: WorldViewport,
-    ss: f32,
-) {
+fn draw_others_overlay(buf: &mut [[f32; 4]], rw: usize, rh: usize, vp: WorldViewport, ss: f32) {
     let sx = rw as f32 / vp.width;
     let sy = rh as f32 / vp.height;
     let ox = (0.0 - vp.min_x) * sx;
@@ -1305,6 +1335,7 @@ fn resolve_ssaa(out_w: u32, out_h: u32, multisample_aa: u32) -> u32 {
     ss
 }
 
+#[allow(clippy::too_many_arguments)]
 fn rasterize_batch_into(
     scratch_hi: &mut [[f32; 4]],
     rw: usize,
@@ -1444,6 +1475,7 @@ fn downsample_premul_to_rgba(
     out
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_step_rgba_mode(
     step: &SampledStep,
     textures: &[LoadedTexture],
@@ -1496,6 +1528,7 @@ fn render_step_rgba_mode(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_step_rgba(
     step: &SampledStep,
     textures: &[LoadedTexture],
@@ -1520,6 +1553,7 @@ fn render_step_rgba(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_psd_layers_for_step(
     step: &SampledStep,
     textures: &[LoadedTexture],
@@ -1693,9 +1727,8 @@ fn build_palette(
                 let r = rgba[idx];
                 let g = rgba[idx + 1];
                 let b = rgba[idx + 2];
-                let key = ((r >> shift) as u32) << 16
-                    | ((g >> shift) as u32) << 8
-                    | (b >> shift) as u32;
+                let key =
+                    ((r >> shift) as u32) << 16 | ((g >> shift) as u32) << 8 | (b >> shift) as u32;
                 let entry = hist.entry(key).or_insert((0, 0, 0, 0));
                 entry.0 += r as u64;
                 entry.1 += g as u64;
@@ -1820,15 +1853,12 @@ fn build_palette(
                     sb += c[2] as u64 * w;
                     sw += w;
                 }
-                if sw == 0 {
-                    [0, 0, 0]
-                } else {
-                    [
-                        ((sr + sw / 2) / sw) as u8,
-                        ((sg + sw / 2) / sw) as u8,
-                        ((sb + sw / 2) / sw) as u8,
-                    ]
-                }
+                let half = sw / 2;
+                [
+                    (sr + half).checked_div(sw).unwrap_or(0) as u8,
+                    (sg + half).checked_div(sw).unwrap_or(0) as u8,
+                    (sb + half).checked_div(sw).unwrap_or(0) as u8,
+                ]
             })
             .collect();
 
@@ -1844,9 +1874,7 @@ fn build_palette(
             let k = palette.len();
             let mut sums = vec![[0u64; 4]; k];
             for _ in 0..refine_iters {
-                for s in &mut sums {
-                    *s = [0; 4];
-                }
+                sums.fill([0; 4]);
                 for &(col, w) in &samples {
                     let mut best = 0usize;
                     let mut best_d = u32::MAX;
@@ -1866,9 +1894,9 @@ fn build_palette(
                     sums[best][3] += w;
                 }
                 for (pi, s) in sums.iter().enumerate() {
-                    if s[3] > 0 {
+                    if let Some(r) = (s[0] + s[3] / 2).checked_div(s[3]) {
                         palette[pi] = [
-                            ((s[0] + s[3] / 2) / s[3]) as u8,
+                            r as u8,
                             ((s[1] + s[3] / 2) / s[3]) as u8,
                             ((s[2] + s[3] / 2) / s[3]) as u8,
                         ];
@@ -1989,9 +2017,7 @@ fn map_frame_to_indices(
     let mut err_nxt = vec![[0.0f32; 3]; width + 2];
 
     for y in 0..height {
-        for e in &mut err_nxt {
-            *e = [0.0; 3];
-        }
+        err_nxt.fill([0.0; 3]);
         for x in 0..width {
             let p = y * width + x;
             let off = p * 4;
@@ -2250,8 +2276,8 @@ pub fn encode_gif89a(
     if forever && frames.len() > 1 {
         out.extend_from_slice(&[
             0x21, 0xFF, 0x0B, // Extension Introducer, App Label, Block Size 11
-            b'N', b'E', b'T', b'S', b'C', b'A', b'P', b'E', b'2', b'.', b'0',
-            0x03, 0x01, 0x00, 0x00, // Sub-block len 3, sub-block ID 1, loop count = 0 (infinite)
+            b'N', b'E', b'T', b'S', b'C', b'A', b'P', b'E', b'2', b'.', b'0', 0x03, 0x01, 0x00,
+            0x00, // Sub-block len 3, sub-block ID 1, loop count = 0 (infinite)
             0x00, // Terminator
         ]);
     }
@@ -2288,7 +2314,13 @@ pub fn encode_gif89a(
     out
 }
 
-fn sequence_frame_path(dest_dir: &Path, label: &str, idx: usize, total: usize, ext: &str) -> PathBuf {
+fn sequence_frame_path(
+    dest_dir: &Path,
+    label: &str,
+    idx: usize,
+    total: usize,
+    ext: &str,
+) -> PathBuf {
     if total <= 1 {
         dest_dir.join(format!("{label}.{ext}"))
     } else {
@@ -2325,6 +2357,7 @@ fn expand_video_pause_frames(
     expanded
 }
 
+#[allow(clippy::too_many_arguments)]
 fn write_media_from_steps(
     fmt: MediaExportFormat,
     dest_path: &Path,
@@ -2441,7 +2474,10 @@ fn write_media_from_steps(
             if let Some(parent) = dest_path.parent() {
                 if !parent.as_os_str().is_empty() {
                     fs::create_dir_all(parent).map_err(|e| {
-                        format!("Failed to create output directory `{}`: {e}", parent.display())
+                        format!(
+                            "Failed to create output directory `{}`: {e}",
+                            parent.display()
+                        )
                     })?;
                 }
             }
@@ -2453,7 +2489,10 @@ fn write_media_from_steps(
 
         MediaExportFormat::Png => {
             fs::create_dir_all(dest_path).map_err(|e| {
-                format!("Failed to create output directory `{}`: {e}", dest_path.display())
+                format!(
+                    "Failed to create output directory `{}`: {e}",
+                    dest_path.display()
+                )
             })?;
             if options.pack_atlas {
                 let pack_cfg = options.pack_settings.clone().unwrap_or_default();
@@ -2475,8 +2514,9 @@ fn write_media_from_steps(
                         true,
                         &mut scratch_hi,
                     );
-                    let img = RgbaImage::from_raw(out_w, out_h, rgba)
-                        .ok_or_else(|| "Failed to construct RGBA frame buffer for PNG atlas pack.".to_owned())?;
+                    let img = RgbaImage::from_raw(out_w, out_h, rgba).ok_or_else(|| {
+                        "Failed to construct RGBA frame buffer for PNG atlas pack.".to_owned()
+                    })?;
                     let (name, frame_index) = if steps.len() <= 1 {
                         (label.to_owned(), -1)
                     } else if pack_cfg.use_indexes {
@@ -2538,7 +2578,10 @@ fn write_media_from_steps(
                         for f in &written_files {
                             let _ = fs::remove_file(f);
                         }
-                        return Err(format!("Failed to write PNG file `{}`: {e}", file_path.display()));
+                        return Err(format!(
+                            "Failed to write PNG file `{}`: {e}",
+                            file_path.display()
+                        ));
                     }
                     written_files.push(file_path.to_string_lossy().into_owned());
                     on_sub_progress(((idx as u32 + 1) * 100).min(step_count * 100));
@@ -2548,7 +2591,10 @@ fn write_media_from_steps(
 
         MediaExportFormat::Jpeg => {
             fs::create_dir_all(dest_path).map_err(|e| {
-                format!("Failed to create output directory `{}`: {e}", dest_path.display())
+                format!(
+                    "Failed to create output directory `{}`: {e}",
+                    dest_path.display()
+                )
             })?;
             for (idx, step) in steps.iter().enumerate() {
                 if is_cancelled() {
@@ -2580,7 +2626,10 @@ fn write_media_from_steps(
                     for f in &written_files {
                         let _ = fs::remove_file(f);
                     }
-                    return Err(format!("Failed to write JPEG file `{}`: {e}", file_path.display()));
+                    return Err(format!(
+                        "Failed to write JPEG file `{}`: {e}",
+                        file_path.display()
+                    ));
                 }
                 written_files.push(file_path.to_string_lossy().into_owned());
                 on_sub_progress(((idx as u32 + 1) * 100).min(step_count * 100));
@@ -2589,7 +2638,10 @@ fn write_media_from_steps(
 
         MediaExportFormat::Psd => {
             fs::create_dir_all(dest_path).map_err(|e| {
-                format!("Failed to create output directory `{}`: {e}", dest_path.display())
+                format!(
+                    "Failed to create output directory `{}`: {e}",
+                    dest_path.display()
+                )
             })?;
             for (idx, step) in steps.iter().enumerate() {
                 if is_cancelled() {
@@ -2627,7 +2679,10 @@ fn write_media_from_steps(
                     for f in &written_files {
                         let _ = fs::remove_file(f);
                     }
-                    return Err(format!("Failed to write PSD file `{}`: {e}", file_path.display()));
+                    return Err(format!(
+                        "Failed to write PSD file `{}`: {e}",
+                        file_path.display()
+                    ));
                 }
                 written_files.push(file_path.to_string_lossy().into_owned());
                 on_sub_progress(((idx as u32 + 1) * 100).min(step_count * 100));
@@ -2653,12 +2708,13 @@ fn write_media_from_steps(
                     true,
                     &mut scratch_hi,
                 );
-                let (delay_num, delay_den) =
-                    if options.pause_after > 1e-4 && step.delay_cs > base_cs_ceil.saturating_add(1) {
-                        (step.delay_cs, 100u16)
-                    } else {
-                        (1u16, fps.clamp(1, u16::MAX as u32) as u16)
-                    };
+                let (delay_num, delay_den) = if options.pause_after > 1e-4
+                    && step.delay_cs > base_cs_ceil.saturating_add(1)
+                {
+                    (step.delay_cs, 100u16)
+                } else {
+                    (1u16, fps.clamp(1, u16::MAX as u32) as u16)
+                };
                 apng_frames.push((rgba, delay_num, delay_den));
                 on_sub_progress(((idx as u32 + 1) * 65).min(step_count * 65));
             }
@@ -2680,7 +2736,10 @@ fn write_media_from_steps(
             if let Some(parent) = dest_path.parent() {
                 if !parent.as_os_str().is_empty() {
                     fs::create_dir_all(parent).map_err(|e| {
-                        format!("Failed to create output directory `{}`: {e}", parent.display())
+                        format!(
+                            "Failed to create output directory `{}`: {e}",
+                            parent.display()
+                        )
                     })?;
                 }
             }
@@ -2753,7 +2812,10 @@ fn write_media_from_steps(
             if let Some(parent) = dest_path.parent() {
                 if !parent.as_os_str().is_empty() {
                     fs::create_dir_all(parent).map_err(|e| {
-                        format!("Failed to create output directory `{}`: {e}", parent.display())
+                        format!(
+                            "Failed to create output directory `{}`: {e}",
+                            parent.display()
+                        )
                     })?;
                 }
             }
@@ -3105,106 +3167,238 @@ pub fn start_gif_export_job(plan: GifExportPlan) -> GifExportProgress {
         error: None,
     };
 
-    if let Ok(mut jobs) = reg.jobs.lock() {
-        // Keep registry bounded to the most recent completed jobs
-        if jobs.len() > 12 {
-            let mut old_ids: Vec<u64> = jobs
-                .iter()
-                .filter(|(_, e)| e.progress.status != "running")
-                .map(|(&id, _)| id)
-                .collect();
-            old_ids.sort_unstable();
-            for id in old_ids.into_iter().take(6) {
-                jobs.remove(&id);
+    #[cfg(target_arch = "wasm32")]
+    {
+        if let Ok(mut jobs) = reg.jobs.lock() {
+            if jobs.len() > 12 {
+                let mut old_ids: Vec<u64> = jobs
+                    .iter()
+                    .filter(|(_, e)| e.progress.status != "running")
+                    .map(|(&id, _)| id)
+                    .collect();
+                old_ids.sort_unstable();
+                for id in old_ids.into_iter().take(6) {
+                    jobs.remove(&id);
+                }
             }
+            jobs.insert(
+                job_id,
+                GifJobEntry {
+                    progress: initial.clone(),
+                    cancel_flag,
+                    wasm_state: Some(WasmGifJobState {
+                        plan,
+                        next_task: 0,
+                        completed_sub: 0,
+                        written_files: Vec::new(),
+                    }),
+                },
+            );
         }
-        jobs.insert(
-            job_id,
-            GifJobEntry {
-                progress: initial.clone(),
-                cancel_flag: Arc::clone(&cancel_flag),
-            },
-        );
+        initial
     }
 
-    let open_after = plan.options.open_after_export;
-    let dest_log = plan.options.output_path.clone();
-    let fmt_name = plan.format.display_name();
-    std::thread::spawn(move || {
-        let result = execute_gif_export_plan(plan, Some(&cancel_flag), |label, cur, total, pct| {
-            if let Ok(mut jobs) = gif_job_registry().jobs.lock() {
-                if let Some(entry) = jobs.get_mut(&job_id) {
-                    entry.progress.label = label.to_owned();
-                    entry.progress.current = cur;
-                    entry.progress.total = total;
-                    entry.progress.percent = pct;
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if let Ok(mut jobs) = reg.jobs.lock() {
+            // Keep registry bounded to the most recent completed jobs
+            if jobs.len() > 12 {
+                let mut old_ids: Vec<u64> = jobs
+                    .iter()
+                    .filter(|(_, e)| e.progress.status != "running")
+                    .map(|(&id, _)| id)
+                    .collect();
+                old_ids.sort_unstable();
+                for id in old_ids.into_iter().take(6) {
+                    jobs.remove(&id);
+                }
+            }
+            jobs.insert(
+                job_id,
+                GifJobEntry {
+                    progress: initial.clone(),
+                    cancel_flag: Arc::clone(&cancel_flag),
+                },
+            );
+        }
+
+        let open_after = plan.options.open_after_export;
+        let dest_log = plan.options.output_path.clone();
+        let fmt_name = plan.format.display_name();
+        std::thread::spawn(move || {
+            let result =
+                execute_gif_export_plan(plan, Some(&cancel_flag), |label, cur, total, pct| {
+                    if let Ok(mut jobs) = gif_job_registry().jobs.lock() {
+                        if let Some(entry) = jobs.get_mut(&job_id) {
+                            entry.progress.label = label.to_owned();
+                            entry.progress.current = cur;
+                            entry.progress.total = total;
+                            entry.progress.percent = pct;
+                        }
+                    }
+                });
+
+            match result {
+                Ok(outcome) => {
+                    if open_after {
+                        if let Some(ref target) = outcome.open_target {
+                            crate::app_backend::open_folder_in_explorer(target);
+                        }
+                    }
+                    crate::app_backend::append_app_log(
+                        "INFO",
+                        &format!("Exported {fmt_name} -> {dest_log}"),
+                    );
+                    if let Ok(mut jobs) = gif_job_registry().jobs.lock() {
+                        if let Some(entry) = jobs.get_mut(&job_id) {
+                            entry.progress.status = "done".to_owned();
+                            entry.progress.current = entry.progress.total;
+                            entry.progress.percent = 100;
+                            entry.progress.files = outcome.files;
+                            entry.progress.warnings = outcome.warnings;
+                            entry.progress.open_target = outcome
+                                .open_target
+                                .map(|p| p.to_string_lossy().into_owned());
+                            entry.progress.error = None;
+                        }
+                    }
+                }
+                Err(err) if err == CANCELLED_SENTINEL => {
+                    crate::app_backend::append_app_log(
+                        "INFO",
+                        &format!("Export {fmt_name} cancelled by user"),
+                    );
+                    if let Ok(mut jobs) = gif_job_registry().jobs.lock() {
+                        if let Some(entry) = jobs.get_mut(&job_id) {
+                            entry.progress.status = "cancelled".to_owned();
+                            entry.progress.error = None;
+                        }
+                    }
+                }
+                Err(err) => {
+                    crate::app_backend::append_app_log(
+                        "ERROR",
+                        &format!("Export {fmt_name} failed: {err}"),
+                    );
+                    if let Ok(mut jobs) = gif_job_registry().jobs.lock() {
+                        if let Some(entry) = jobs.get_mut(&job_id) {
+                            entry.progress.status = "error".to_owned();
+                            entry.progress.error = Some(err);
+                        }
+                    }
                 }
             }
         });
 
-        match result {
-            Ok(outcome) => {
-                if open_after {
-                    if let Some(ref target) = outcome.open_target {
-                        crate::app_backend::open_folder_in_explorer(target);
-                    }
-                }
-                crate::app_backend::append_app_log(
-                    "INFO",
-                    &format!("Exported {fmt_name} -> {dest_log}"),
-                );
-                if let Ok(mut jobs) = gif_job_registry().jobs.lock() {
-                    if let Some(entry) = jobs.get_mut(&job_id) {
-                        entry.progress.status = "done".to_owned();
-                        entry.progress.current = entry.progress.total;
-                        entry.progress.percent = 100;
-                        entry.progress.files = outcome.files;
-                        entry.progress.warnings = outcome.warnings;
-                        entry.progress.open_target = outcome
-                            .open_target
-                            .map(|p| p.to_string_lossy().into_owned());
-                        entry.progress.error = None;
-                    }
-                }
-            }
-            Err(err) if err == CANCELLED_SENTINEL => {
-                crate::app_backend::append_app_log(
-                    "INFO",
-                    &format!("Export {fmt_name} cancelled by user"),
-                );
-                if let Ok(mut jobs) = gif_job_registry().jobs.lock() {
-                    if let Some(entry) = jobs.get_mut(&job_id) {
-                        entry.progress.status = "cancelled".to_owned();
-                        entry.progress.error = None;
-                    }
-                }
-            }
-            Err(err) => {
-                crate::app_backend::append_app_log(
-                    "ERROR",
-                    &format!("Export {fmt_name} failed: {err}"),
-                );
-                if let Ok(mut jobs) = gif_job_registry().jobs.lock() {
-                    if let Some(entry) = jobs.get_mut(&job_id) {
-                        entry.progress.status = "error".to_owned();
-                        entry.progress.error = Some(err);
-                    }
-                }
-            }
-        }
-    });
-
-    initial
+        initial
+    }
 }
 
 pub fn get_gif_export_job(job_id: u64) -> Result<GifExportProgress, String> {
-    let jobs = gif_job_registry()
-        .jobs
-        .lock()
-        .map_err(|_| "GIF job registry is unavailable".to_owned())?;
-    jobs.get(&job_id)
-        .map(|entry| entry.progress.clone())
-        .ok_or_else(|| format!("GIF export job #{job_id} not found."))
+    #[cfg(target_arch = "wasm32")]
+    {
+        let mut jobs = gif_job_registry()
+            .jobs
+            .lock()
+            .map_err(|_| "GIF job registry is unavailable".to_owned())?;
+        let entry = jobs
+            .get_mut(&job_id)
+            .ok_or_else(|| format!("GIF export job #{job_id} not found."))?;
+        if entry.progress.status == "running" {
+            if let Some(mut st) = entry.wasm_state.take() {
+                if entry.cancel_flag.load(Ordering::Relaxed) {
+                    for f in &st.written_files {
+                        let _ = fs::remove_file(f);
+                    }
+                    entry.progress.status = "cancelled".to_owned();
+                    entry.progress.error = None;
+                    return Ok(entry.progress.clone());
+                }
+                if st.next_task < st.plan.tasks.len() {
+                    let task = &st.plan.tasks[st.next_task];
+                    let task_frames = task.steps.len() as u32;
+                    let total_frames = st.plan.total_frames.max(1);
+                    let total_sub = u64::from(total_frames) * 100;
+                    let res = write_media_from_steps(
+                        st.plan.format,
+                        &task.dest_path,
+                        &task.label,
+                        &task.steps,
+                        &st.plan.textures,
+                        &st.plan.options,
+                        st.plan.fps,
+                        Some(&entry.cancel_flag),
+                        |_| {},
+                    );
+                    match res {
+                        Ok((mut files, mut warns)) => {
+                            st.written_files.append(&mut files);
+                            st.plan.warnings.append(&mut warns);
+                            st.completed_sub += u64::from(task_frames) * 100;
+                            st.next_task += 1;
+                            if st.next_task >= st.plan.tasks.len() {
+                                entry.progress.status = "done".to_owned();
+                                entry.progress.current = total_frames;
+                                entry.progress.percent = 100;
+                                entry.progress.files = st.written_files;
+                                entry.progress.warnings = st.plan.warnings;
+                                entry.progress.open_target = st
+                                    .plan
+                                    .open_target
+                                    .map(|p| p.to_string_lossy().into_owned());
+                                entry.progress.error = None;
+                            } else {
+                                let pct = ((st.completed_sub * 100) / total_sub).min(99) as u32;
+                                let cur = ((st.completed_sub / 100) as u32).min(total_frames);
+                                entry.progress.label = st.plan.tasks[st.next_task].label.clone();
+                                entry.progress.current = cur;
+                                entry.progress.percent = pct;
+                                entry.wasm_state = Some(st);
+                            }
+                        }
+                        Err(err) if err == CANCELLED_SENTINEL => {
+                            for f in &st.written_files {
+                                let _ = fs::remove_file(f);
+                            }
+                            if !st.plan.format.is_sequence() {
+                                let _ = fs::remove_file(&task.dest_path);
+                            }
+                            entry.progress.status = "cancelled".to_owned();
+                            entry.progress.error = None;
+                        }
+                        Err(err) => {
+                            for f in &st.written_files {
+                                let _ = fs::remove_file(f);
+                            }
+                            if !st.plan.format.is_sequence() {
+                                let _ = fs::remove_file(&task.dest_path);
+                            }
+                            entry.progress.status = "error".to_owned();
+                            entry.progress.error = Some(err);
+                        }
+                    }
+                } else {
+                    entry.progress.status = "done".to_owned();
+                    entry.progress.current = entry.progress.total;
+                    entry.progress.percent = 100;
+                    entry.progress.files = st.written_files;
+                    entry.progress.warnings = st.plan.warnings;
+                }
+            }
+        }
+        Ok(entry.progress.clone())
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let jobs = gif_job_registry()
+            .jobs
+            .lock()
+            .map_err(|_| "GIF job registry is unavailable".to_owned())?;
+        jobs.get(&job_id)
+            .map(|entry| entry.progress.clone())
+            .ok_or_else(|| format!("GIF export job #{job_id} not found."))
+    }
 }
 
 pub fn cancel_gif_export_job(job_id: u64) -> Result<GifExportProgress, String> {
@@ -3237,15 +3431,12 @@ pub fn prepare_gif_preview(
     // Preview shows 1 clean pass (not repeated N times) while still honoring Range & Include Last Frame
     preview_opts.animation_repeat = 1;
     preview_opts.render_images = true; // always include geometry for accurate auto-bounds
-    preview_opts.render_bones = true;  // always include bones so toggling Render: Bones is instant in JS!
+    preview_opts.render_bones = true; // always include bones so toggling Render: Bones is instant in JS!
 
-    let first_skin = skins
-        .first()
-        .cloned()
-        .unwrap_or_else(|| SkinSelection {
-            label: "default".to_owned(),
-            skins: Vec::new(),
-        });
+    let first_skin = skins.first().cloned().unwrap_or_else(|| SkinSelection {
+        label: "default".to_owned(),
+        skins: Vec::new(),
+    });
 
     let mut steps = Vec::new();
     let mut anim_label = String::new();
@@ -3281,7 +3472,10 @@ pub fn prepare_gif_preview(
     }
 
     if steps.is_empty() {
-        return Err(format!("No frames available for {} preview.", fmt.display_name()));
+        return Err(format!(
+            "No frames available for {} preview.",
+            fmt.display_name()
+        ));
     }
 
     // Compute auto bounds using exact options (respecting user's Render Images/Bones/Others flags)
@@ -3325,7 +3519,8 @@ pub fn prepare_gif_preview(
         let pw = ((out_w as f32 * scale).round() as u32).clamp(8, 280);
         let ph = ((out_h as f32 * scale).round() as u32).clamp(8, 280);
         let bg_rgb = parse_hex_rgb(&options.background_color);
-        let eff_trans = fmt.supports_transparency(&options.video_encoding) && options.transparent_bg;
+        let eff_trans =
+            fmt.supports_transparency(&options.video_encoding) && options.transparent_bg;
         let mut scratch = Vec::new();
         let mut probe_opts = options.clone();
         probe_opts.multisample_aa = 1; // fast probe
@@ -3382,23 +3577,30 @@ pub fn prepare_gif_preview(
                 if !options.video_encoding.eq_ignore_ascii_case("jpeg")
                     && !options.video_encoding.eq_ignore_ascii_case("raw") =>
             {
-                if let Ok(png) = media_export::encode_png(&rgba, pw, ph, eff_trans, options.compression) {
+                if let Ok(png) =
+                    media_export::encode_png(&rgba, pw, ph, eff_trans, options.compression)
+                {
                     bytes_per_pixel = (png.len() as f64 / px_area).clamp(0.03, 4.2);
                 }
             }
-            MediaExportFormat::Jpeg
-            | MediaExportFormat::Avi
-            | MediaExportFormat::Mov
+            MediaExportFormat::Jpeg | MediaExportFormat::Avi | MediaExportFormat::Mov
                 if options.video_encoding.eq_ignore_ascii_case("jpeg")
                     || fmt == MediaExportFormat::Jpeg =>
             {
-                if let Ok(jpg) = media_export::encode_jpeg(&rgba, pw, ph, options.media_quality.clamp(1, 100)) {
+                if let Ok(jpg) =
+                    media_export::encode_jpeg(&rgba, pw, ph, options.media_quality.clamp(1, 100))
+                {
                     bytes_per_pixel = (jpg.len() as f64 / px_area).clamp(0.03, 3.0);
                 }
             }
             MediaExportFormat::Mp4 => {
                 if options.video_encoding.eq_ignore_ascii_case("mjpeg") {
-                    if let Ok(jpg) = media_export::encode_jpeg(&rgba, pw, ph, options.media_quality.clamp(1, 100)) {
+                    if let Ok(jpg) = media_export::encode_jpeg(
+                        &rgba,
+                        pw,
+                        ph,
+                        options.media_quality.clamp(1, 100),
+                    ) {
                         bytes_per_pixel = (jpg.len() as f64 / px_area).clamp(0.03, 3.0);
                     }
                 } else {
@@ -3427,7 +3629,11 @@ pub fn prepare_gif_preview(
         MediaExportFormat::Avi | MediaExportFormat::Mov | MediaExportFormat::Mp4 => 4096.0,
         _ => 256.0,
     };
-    let interframe_scale = if fmt == MediaExportFormat::Gif { 0.85 } else { 1.0 };
+    let interframe_scale = if fmt == MediaExportFormat::Gif {
+        0.85
+    } else {
+        1.0
+    };
     let estimated_bytes = (overhead
         + bytes_per_pixel
             * f64::from(out_w)
@@ -3518,7 +3724,7 @@ fn resolve_single_file_path_for_format(
 ) -> PathBuf {
     let ext = fmt.default_extension();
     let p = PathBuf::from(raw);
-    if p.is_dir() || raw.ends_with('\\') || raw.ends_with('/') {
+    if fs::is_dir(&p) || raw.ends_with('\\') || raw.ends_with('/') {
         return p.join(format!("{default_stem}.{ext}"));
     }
     if p.extension()
@@ -3668,7 +3874,10 @@ mod tests {
         encode_lzw_frame(&mut encoded, &input, 8, &mut table);
         assert_eq!(encoded[0], 8);
         let decoded = decode_lzw_subblocks(&encoded[1..], 8).expect("LZW decode must succeed");
-        assert_eq!(decoded, input, "LZW decoded pixels must match input byte-for-byte");
+        assert_eq!(
+            decoded, input,
+            "LZW decoded pixels must match input byte-for-byte"
+        );
     }
 
     #[test]
@@ -3741,8 +3950,8 @@ mod tests {
                     open_after_export: false,
                     ..Default::default()
                 };
-                let res = export_spine_gif(&asset, &HashMap::new(), &[], &opts)
-                    .expect("export 4.1 GIF");
+                let res =
+                    export_spine_gif(&asset, &HashMap::new(), &[], &opts).expect("export 4.1 GIF");
                 assert_eq!(res.files.len(), 1);
                 let data = fs::read(&out_file).expect("read gif");
                 assert_eq!(&data[0..6], b"GIF89a");
@@ -3778,7 +3987,8 @@ mod tests {
         if dir38.is_dir() {
             let entries: Vec<PathBuf> = fs::read_dir(&dir38)
                 .unwrap()
-                .filter_map(|e| e.ok().map(|e| e.path()))
+                .into_iter()
+                .map(|e| e.path())
                 .collect();
             let skel = entries
                 .iter()
@@ -3831,8 +4041,8 @@ mod tests {
                     open_after_export: false,
                     ..Default::default()
                 };
-                let res = export_spine_gif(&asset, &HashMap::new(), &[], &opts)
-                    .expect("export 3.8 GIF");
+                let res =
+                    export_spine_gif(&asset, &HashMap::new(), &[], &opts).expect("export 3.8 GIF");
                 assert_eq!(res.files.len(), 1);
                 let data = fs::read(&res.files[0]).expect("read 3.8 gif");
                 assert_eq!(&data[0..6], b"GIF89a");
@@ -3925,8 +4135,9 @@ mod tests {
                 cancel_opts.range_end = 40;
                 cancel_opts.size_value = 320.0;
                 cancel_opts.multisample_aa = 2;
-                let plan_cancel = prepare_gif_export_plan(&asset, &HashMap::new(), &[], &cancel_opts)
-                    .expect("prepare cancel plan");
+                let plan_cancel =
+                    prepare_gif_export_plan(&asset, &HashMap::new(), &[], &cancel_opts)
+                        .expect("prepare cancel plan");
                 let started_c = start_gif_export_job(plan_cancel);
                 let _ = cancel_gif_export_job(started_c.job_id);
                 let mut final_c = started_c.clone();
@@ -3943,7 +4154,10 @@ mod tests {
                     final_c.status
                 );
                 if final_c.status == "cancelled" {
-                    assert!(!out_cancel.exists(), "Cancelled export must clean up partial file");
+                    assert!(
+                        !out_cancel.exists(),
+                        "Cancelled export must clean up partial file"
+                    );
                 }
             }
         }
@@ -3963,8 +4177,8 @@ mod tests {
         if !skel.is_file() || !atlas.is_file() {
             return;
         }
-        let asset = SpineAsset::load(&skel, Some(atlas.to_str().unwrap()))
-            .expect("load Crawler fixture");
+        let asset =
+            SpineAsset::load(&skel, Some(atlas.to_str().unwrap())).expect("load Crawler fixture");
         let first_anim = asset.data.animations().first().map(|a| a.name.clone());
         let tmp = std::env::temp_dir().join(format!("spine_media_all_{}", std::process::id()));
         let _ = fs::remove_dir_all(&tmp);
@@ -4002,7 +4216,8 @@ mod tests {
         pack_opts.export_format = "png".to_owned();
         pack_opts.pack_atlas = true;
         pack_opts.output_path = tmp.join("png_packed").to_string_lossy().into_owned();
-        let pack_res = export_spine_gif(&asset, &HashMap::new(), &[], &pack_opts).expect("PNG pack");
+        let pack_res =
+            export_spine_gif(&asset, &HashMap::new(), &[], &pack_opts).expect("PNG pack");
         assert!(pack_res.files.iter().any(|f| f.ends_with(".atlas")));
         assert!(pack_res.files.iter().any(|f| f.ends_with(".png")));
 
@@ -4042,7 +4257,10 @@ mod tests {
             let mut avi_opts = base.clone();
             avi_opts.export_format = "avi".to_owned();
             avi_opts.video_encoding = enc.to_owned();
-            avi_opts.output_path = tmp.join(format!("out_{enc}.avi")).to_string_lossy().into_owned();
+            avi_opts.output_path = tmp
+                .join(format!("out_{enc}.avi"))
+                .to_string_lossy()
+                .into_owned();
             let res = export_spine_gif(&asset, &HashMap::new(), &[], &avi_opts)
                 .unwrap_or_else(|e| panic!("AVI {enc} failed: {e}"));
             let b = fs::read(&res.files[0]).expect("read avi");
@@ -4055,7 +4273,10 @@ mod tests {
             let mut mov_opts = base.clone();
             mov_opts.export_format = "mov".to_owned();
             mov_opts.video_encoding = enc.to_owned();
-            mov_opts.output_path = tmp.join(format!("out_{enc}.mov")).to_string_lossy().into_owned();
+            mov_opts.output_path = tmp
+                .join(format!("out_{enc}.mov"))
+                .to_string_lossy()
+                .into_owned();
             let res = export_spine_gif(&asset, &HashMap::new(), &[], &mov_opts)
                 .unwrap_or_else(|e| panic!("MOV {enc} failed: {e}"));
             let b = fs::read(&res.files[0]).expect("read mov");
@@ -4069,7 +4290,10 @@ mod tests {
             mp4_opts.export_format = "mp4".to_owned();
             mp4_opts.video_encoding = enc.to_owned();
             mp4_opts.fps = 12;
-            mp4_opts.output_path = tmp.join(format!("out_{enc}.mp4")).to_string_lossy().into_owned();
+            mp4_opts.output_path = tmp
+                .join(format!("out_{enc}.mp4"))
+                .to_string_lossy()
+                .into_owned();
             let prev = prepare_gif_preview(&asset, &HashMap::new(), &[], &mp4_opts)
                 .expect("preview mp4 at 12fps");
             assert_eq!(prev.fps, 12);

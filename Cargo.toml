@@ -1,15 +1,14 @@
 [package]
-name = "spine_toolkit"
-version = "0.1.0"
+name = "sede"
+version = "0.0.2"
 edition = "2021"
-description = "Spine 2D Toolkit – load, inspect, edit, preview and export Spine assets"
-license = "see spine_godot/spine-cpp (Spine Runtimes License)"
+description = "Spine Export Data Editor"
+license = "MIT"
 build = "build.rs"
 
 # --- Runtime dependencies ---
 [dependencies]
 anyhow    = "1"
-clap      = { version = "4", features = ["derive"] }
 serde     = { version = "1", features = ["derive"] }
 serde_json = "1"
 image     = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
@@ -17,34 +16,32 @@ base64 = "0.22"
 tauri = { version = "2", optional = true }
 tauri-plugin-dialog = { version = "2", optional = true }
 wgpu = { version = "0.20", default-features = false, features = ["wgsl", "webgl", "vulkan-portability"], optional = true }
-# Preview renderer (enable when LLVM + wgpu toolchain is ready)
-# pixels  = "0.13"
-# winit   = "0.29"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+clap      = { version = "4", features = ["derive"] }
 
 [features]
 gui = ["dep:tauri", "dep:tauri-plugin-dialog", "dep:wgpu", "web"]
 web = []
+wasm = []
 custom-protocol = ["tauri/custom-protocol"]
 
 # --- Build-time dependencies ---
 [build-dependencies]
-cc      = "1"
-bindgen = "0.69"
-glob    = "0.3"
 tauri-build = { version = "2" }
 
 # --- Crate layout ---
 [[bin]]
-name = "spine_toolkit"
+name = "sede_cli"
 path = "src/main.rs"
 
 [[bin]]
-name = "spine_toolkit_gui"
+name = "sede_gui"
 path = "src/gui.rs"
 required-features = ["gui"]
 
 [[bin]]
-name = "spine_toolkit_web"
+name = "sede_web"
 path = "src/web.rs"
 required-features = ["web"]
 
@@ -54,3 +51,17 @@ path = "src/lib.rs"
 
 [dev-dependencies]
 tempfile = "3"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+strip = true
+
+[profile.wasm-release]
+inherits = "release"
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true

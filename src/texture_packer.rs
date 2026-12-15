@@ -11,10 +11,10 @@
 //! - Output `.atlas` serialization in Spine `3.8` or Spine `4.x` (`4.1`/`4.3`) formats.
 
 use crate::atlas_io::{AtlasDoc, AtlasPage, AtlasRegion, AtlasVersion};
+use crate::vfs as fs;
 use image::{imageops::FilterType, GenericImageView, ImageBuffer, Rgba, RgbaImage};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
-use std::fs;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -228,8 +228,12 @@ pub fn unpack_atlas_to_sprites(atlas_path: &Path) -> Result<Vec<SourceSprite>, S
 
     for page in &doc.pages {
         let page_path = atlas_dir.join(&page.image);
-        let dyn_img = image::open(&page_path)
-            .map_err(|e| format!("Failed to open atlas texture `{}`: {e}", page_path.display()))?;
+        let dyn_img = fs::open_image(&page_path).map_err(|e| {
+            format!(
+                "Failed to open atlas texture `{}`: {e}",
+                page_path.display()
+            )
+        })?;
         let rgba = dyn_img.to_rgba8();
         let (pw, ph) = rgba.dimensions();
 
@@ -291,8 +295,12 @@ pub fn unpack_atlas_to_sprites(atlas_path: &Path) -> Result<Vec<SourceSprite>, S
 /// Unpack a Spine `.atlas` into individual PNG files inside `out_dir`.
 pub fn unpack_atlas_to_folder(atlas_path: &Path, out_dir: &Path) -> Result<Vec<PathBuf>, String> {
     let sprites = unpack_atlas_to_sprites(atlas_path)?;
-    fs::create_dir_all(out_dir)
-        .map_err(|e| format!("Failed to create output directory `{}`: {e}", out_dir.display()))?;
+    fs::create_dir_all(out_dir).map_err(|e| {
+        format!(
+            "Failed to create output directory `{}`: {e}",
+            out_dir.display()
+        )
+    })?;
     let mut written = Vec::with_capacity(sprites.len());
     for sp in sprites {
         let rel = if sp.index >= 0 {
@@ -305,8 +313,7 @@ pub fn unpack_atlas_to_folder(atlas_path: &Path, out_dir: &Path) -> Result<Vec<P
             fs::create_dir_all(parent)
                 .map_err(|e| format!("Failed to create folder `{}`: {e}", parent.display()))?;
         }
-        sp.image
-            .save(&dest)
+        fs::save_png(&dest, &sp.image)
             .map_err(|e| format!("Failed to write unpacked PNG `{}`: {e}", dest.display()))?;
         written.push(dest);
     }
@@ -328,19 +335,19 @@ fn parse_name_and_index(raw_name: &str, use_indexes: bool) -> (String, i32) {
 }
 
 fn collect_png_files_recursive(
-    root: &Path,
+    _root: &Path,
     dir: &Path,
     combine_subdirs: bool,
     out: &mut Vec<PathBuf>,
 ) -> Result<(), String> {
     let entries = fs::read_dir(dir)
         .map_err(|e| format!("Failed to read image folder `{}`: {e}", dir.display()))?;
-    let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+    let mut paths: Vec<PathBuf> = entries.into_iter().map(|e| e.path()).collect();
     paths.sort();
     for path in paths {
-        if path.is_dir() {
+        if fs::is_dir(&path) {
             if combine_subdirs {
-                collect_png_files_recursive(root, &path, true, out)?;
+                collect_png_files_recursive(_root, &path, true, out)?;
             }
         } else if path
             .extension()
@@ -358,23 +365,25 @@ pub fn load_folder_sprites(
     input_dir: &Path,
     settings: &TexturePackSettings,
 ) -> Result<Vec<SourceSprite>, String> {
-    if !input_dir.is_dir() {
+    if !fs::is_dir(input_dir) {
         return Err(format!(
             "Image folder does not exist: {}",
             input_dir.display()
         ));
     }
     let mut files = Vec::new();
-    collect_png_files_recursive(input_dir, input_dir, settings.combine_subdirectories, &mut files)?;
+    collect_png_files_recursive(
+        input_dir,
+        input_dir,
+        settings.combine_subdirectories,
+        &mut files,
+    )?;
     if files.is_empty() {
-        return Err(format!(
-            "No PNG images found in `{}`.",
-            input_dir.display()
-        ));
+        return Err(format!("No PNG images found in `{}`.", input_dir.display()));
     }
     let mut sprites = Vec::with_capacity(files.len());
     for file in files {
-        let img = image::open(&file)
+        let img = fs::open_image(&file)
             .map_err(|e| format!("Failed to load PNG `{}`: {e}", file.display()))?
             .to_rgba8();
         let rel = if settings.flatten_paths {
@@ -504,7 +513,13 @@ impl MaxRectsBin {
         }
     }
 
-    fn find_best(&self, req_w: u32, req_h: u32, allow_rotate: bool, fast: bool) -> Option<(Rect, bool)> {
+    fn find_best(
+        &self,
+        req_w: u32,
+        req_h: u32,
+        allow_rotate: bool,
+        fast: bool,
+    ) -> Option<(Rect, bool)> {
         let mut best_rect: Option<Rect> = None;
         let mut best_rot = false;
         let mut best_primary = u64::MAX;
@@ -710,20 +725,10 @@ fn pack_pages_grid(
     };
     let dup = if settings.duplicate_padding { 1 } else { 0 };
 
-    let cell_w = sprites
-        .iter()
-        .map(|s| s.image.width())
-        .max()
-        .unwrap_or(1)
-        + dup * 2
-        + settings.padding_x;
-    let cell_h = sprites
-        .iter()
-        .map(|s| s.image.height())
-        .max()
-        .unwrap_or(1)
-        + dup * 2
-        + settings.padding_y;
+    let cell_w =
+        sprites.iter().map(|s| s.image.width()).max().unwrap_or(1) + dup * 2 + settings.padding_x;
+    let cell_h =
+        sprites.iter().map(|s| s.image.height()).max().unwrap_or(1) + dup * 2 + settings.padding_y;
     let cols = ((max_w.saturating_sub(edge_x * 2) + settings.padding_x) / cell_w.max(1)).max(1);
     let rows = ((max_h.saturating_sub(edge_y * 2) + settings.padding_y) / cell_h.max(1)).max(1);
     let per_page = (cols * rows) as usize;
@@ -731,7 +736,7 @@ fn pack_pages_grid(
     let mut pages = Vec::new();
     for chunk in order.chunks(per_page) {
         let used_cols = (chunk.len() as u32).min(cols);
-        let used_rows = ((chunk.len() as u32) + cols - 1) / cols;
+        let used_rows = (chunk.len() as u32).div_ceil(cols);
         let raw_w = edge_x * 2 + used_cols * cell_w - settings.padding_x;
         let raw_h = edge_y * 2 + used_rows * cell_h - settings.padding_y;
         let mut pw = round_page_dim(
@@ -991,9 +996,9 @@ fn apply_bleed(img: &mut RgbaImage, iterations: u32) {
                         }
                     }
                 }
-                if count > 0 {
+                if let Some(r_avg) = r_sum.checked_div(count) {
                     let p = img.get_pixel_mut(x, y);
-                    p.0[0] = (r_sum / count) as u8;
+                    p.0[0] = r_avg as u8;
                     p.0[1] = (g_sum / count) as u8;
                     p.0[2] = (b_sum / count) as u8;
                     solid[idx] = true;
@@ -1102,8 +1107,12 @@ pub fn pack_sprites(
     if sprites.is_empty() {
         return Err("No images to pack into texture atlas.".to_owned());
     }
-    fs::create_dir_all(out_dir)
-        .map_err(|e| format!("Failed to create output folder `{}`: {e}", out_dir.display()))?;
+    fs::create_dir_all(out_dir).map_err(|e| {
+        format!(
+            "Failed to create output folder `{}`: {e}",
+            out_dir.display()
+        )
+    })?;
 
     let scale = settings.scale.clamp(0.05, 8.0);
     let mut prepared: Vec<PreparedSprite> = Vec::new();
@@ -1342,8 +1351,7 @@ pub fn pack_sprites(
         }
 
         let png_path = out_dir.join(&png_name);
-        canvas
-            .save(&png_path)
+        fs::save_png(&png_path, &canvas)
             .map_err(|e| format!("Failed to save packed PNG `{}`: {e}", png_path.display()))?;
         written_files.push(png_path.to_string_lossy().into_owned());
         page_sizes.push([page.width, page.height]);

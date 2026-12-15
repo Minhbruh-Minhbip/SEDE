@@ -94,10 +94,9 @@
           </svg>
         </button>
         <div class="views-menu-wrap">
-          <button id="viewsMenuBtn" class="topbar-views-btn" type="button" aria-expanded="false" aria-haspopup="menu"
+          <button id="viewsMenuBtn" class="spine-select-btn topbar-views-btn" type="button" aria-expanded="false" aria-haspopup="menu"
             title="Show, hide, or reset workspace views">
-            <span>Views</span>
-            <span class="menu-caret"></span>
+            <span class="spine-select-btn-label">Views</span>
           </button>
           <div id="viewsMenuPopover" class="views-menu-popover hidden" role="menu">
             <div class="views-menu-title">Workspace Views</div>
@@ -306,8 +305,16 @@
                         <div id="workspaceAnimationMenu" class="anim-recycled-popover hidden" role="dialog"
                           aria-label="Animation list">
                           <div class="anim-recycled-hdr">
-                            <input id="workspaceAnimationFilter" class="anim-recycled-filter" type="text"
-                              placeholder="Search animations..." autocomplete="off" />
+                            <div class="tree-search-wrap anim-search-wrap">
+                              <svg class="tree-search-ico" viewBox="0 0 16 16" aria-hidden="true">
+                                <circle cx="6.8" cy="6.8" r="4.2" fill="none" stroke="currentColor" stroke-width="1.5" />
+                                <path d="M10.1 10.1L14 14" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
+                              </svg>
+                              <input id="workspaceAnimationFilter" class="tree-search-input" type="text"
+                                placeholder="Search animations..." autocomplete="off" />
+                              <button id="workspaceAnimationClearBtn" class="tree-search-clear hidden" type="button"
+                                title="Clear search">✕</button>
+                            </div>
                             <span id="workspaceAnimationCount" class="count-pill">0</span>
                           </div>
                           <div id="workspaceAnimViewport" class="recycled-list-viewport" role="listbox" tabindex="0">
@@ -340,8 +347,6 @@
                     <div class="timeline-readout-group">
                       <span id="workspaceSelection" class="muted">No selection</span>
                       <span id="timelineTime" class="timeline-time">Frame 0 / 0</span>
-                      <button id="collapseTimelineBtn" class="dock-collapse-btn" type="button"
-                        title="Minimize Timeline">▼</button>
                     </div>
                   </div>
                   <div class="timeline-dock-body">
@@ -554,6 +559,12 @@
                 </div>
                 <div id="workspaceTree" class="workspace-tree spine-tree-body empty-state">Import a Spine folder from File &gt; Import Data
                   (Ctrl+I).</div>
+                <div id="workspaceTreeHScrollRow" class="spine-tree-hscroll-row hidden">
+                  <div class="spine-tree-hscroll-corner" aria-hidden="true"></div>
+                  <div id="workspaceTreeHScroll" class="spine-tree-hscroll-track" aria-label="Scroll hierarchy horizontally">
+                    <div id="workspaceTreeHScrollInner" class="spine-tree-hscroll-inner"></div>
+                  </div>
+                </div>
               </div>
             </section>
             <details id="inspectorDrawer" class="panel inspector-drawer hidden" open>
@@ -1154,6 +1165,8 @@
               <span>JSON</span></label>
             <label class="export-radio-item"><input type="radio" name="exportDataType" value="binary" checked />
               <span>Binary</span></label>
+            <label class="export-radio-item"><input type="radio" name="exportDataType" value="html" />
+              <span>HTML</span></label>
             <div class="export-cat-title">Image</div>
             <label class="export-radio-item"><input type="radio" name="exportDataType" value="gif" />
               <span>GIF</span></label>
@@ -1190,6 +1203,18 @@
               <div class="export-inline-val">
                 <input id="exportExtensionInput" class="spine-dialog-input short" type="text" value=".skel"
                   autocomplete="off" />
+                <div class="spine-select-wrap">
+                  <button id="exportVersionBtn" class="spine-select-btn" type="button" aria-expanded="false"
+                    title="Select Spine format version for export">
+                    <span id="exportVersionLabel">3.8.75</span>
+                  </button>
+                  <div id="exportVersionMenu" class="spine-select-menu hidden" role="listbox">
+                    <button class="spine-select-opt selected" type="button"
+                      data-export-version="3.8.75">3.8.75</button>
+                    <button class="spine-select-opt" type="button" data-export-version="4.1.24">4.1.24</button>
+                    <button class="spine-select-opt" type="button" data-export-version="4.3.26">4.3.26</button>
+                  </div>
+                </div>
               </div>
 
               <label id="exportFormatLabel" class="spine-dialog-lbl hidden" for="exportJsonFormatBtn">Format:</label>
@@ -1224,31 +1249,153 @@
                   <label class="spine-check"><input id="exportPackAtlas" type="checkbox" checked />
                     <span>Pack</span></label>
                   <select id="exportPackMode" class="spine-native-select compact"
-                    title="Pack only referenced attachments or all regions in atlas">
+                    title="Pack only referenced attachments or all images in the image folder">
                     <option value="attachments" selected>Attachments</option>
-                    <option value="all">All regions</option>
+                    <option value="image_folder">Image Folder</option>
                   </select>
-                  <div class="spine-select-wrap">
-                    <button id="exportVersionBtn" class="spine-select-btn" type="button" aria-expanded="false"
-                      title="Select Spine format version for export">
-                      <span id="exportVersionLabel">3.8.75</span>
-                    </button>
-                    <div id="exportVersionMenu" class="spine-select-menu hidden" role="listbox">
-                      <button class="spine-select-opt selected" type="button"
-                        data-export-version="3.8.75">3.8.75</button>
-                      <button class="spine-select-opt" type="button" data-export-version="4.1.24">4.1.24</button>
-                      <button class="spine-select-opt" type="button" data-export-version="4.3.26">4.3.26</button>
-                    </div>
-                  </div>
                 </div>
                 <div class="export-inline-val">
                   <button id="exportPackSettingsBtn" class="spine-btn" type="button"
                     title="Open Spine Texture Packer Settings">▤ Pack Settings...</button>
-                  <span id="exportPackSummaryTag" class="export-pack-summary-tag">Copy</span>
                 </div>
               </div>
             </div>
             <div id="exportPackInfo" class="export-pack-info hidden"></div>
+
+            <!-- Export HTML Form (Spine Player & Spine Web Components 4.3.26) -->
+            <div id="exportHtmlForm" class="export-form-grid export-html-grid hidden">
+              <span class="spine-dialog-lbl">Type:</span>
+              <div class="export-inline-val html-type-row">
+                <label class="export-radio-item gif-radio">
+                  <input type="radio" name="htmlExportType" value="player" checked />
+                  <span>Player</span>
+                </label>
+                <label class="export-radio-item gif-radio">
+                  <input type="radio" name="htmlExportType" value="webcomponents" />
+                  <span>Web Components</span>
+                </label>
+                <div class="spine-select-wrap html-version-wrap">
+                  <button id="htmlExportVersionBtn" class="spine-select-btn html-version-locked" type="button" disabled
+                    aria-disabled="true"
+                    title="Format Version is locked to 4.3.26 for HTML export (Spine Player &amp; Web Components 4.3)">
+                    <span class="spine-select-btn-label">4.3.26</span>
+                    <span class="html-version-lock-ico" aria-hidden="true">🔒</span>
+                  </button>
+                </div>
+              </div>
+
+              <label class="spine-dialog-lbl" for="htmlAnimSelect">Animation:</label>
+              <div class="export-inline-val">
+                <select id="htmlAnimSelect" class="spine-native-select"
+                  aria-label="Select initial animation for HTML export"></select>
+              </div>
+
+              <span class="spine-dialog-lbl">Skin:</span>
+              <div class="export-inline-val html-skin-row">
+                <label class="export-radio-item gif-radio">
+                  <input type="radio" name="htmlSkinMode" value="current" checked />
+                  <span>Current</span>
+                </label>
+                <label class="export-radio-item gif-radio gif-radio-select">
+                  <input type="radio" name="htmlSkinMode" value="single" />
+                  <select id="htmlSkinSelect" class="spine-native-select"
+                    aria-label="Select skin for HTML export"></select>
+                </label>
+              </div>
+
+              <label class="spine-dialog-lbl" for="htmlOutputFile">Output file:</label>
+              <div class="spine-path-group gif-path-wrap">
+                <input id="htmlOutputFile" class="spine-dialog-input" type="text" autocomplete="off"
+                  placeholder="./skeleton.html" />
+                <button id="htmlRecentBtn" class="spine-tool-ico star" type="button"
+                  title="Recent HTML export paths">★</button>
+                <button id="htmlBrowseBtn" class="spine-tool-ico folder" type="button"
+                  title="Choose HTML output file">📁</button>
+                <div id="htmlRecentMenu" class="spine-recent-menu gif-recent hidden"></div>
+              </div>
+
+              <span class="spine-dialog-lbl">Options:</span>
+              <div class="export-inline-val html-options-row">
+                <label id="htmlShowControlsWrap" class="spine-check">
+                  <input id="htmlShowControls" type="checkbox" checked />
+                  <span>Show controls</span>
+                </label>
+                <label class="spine-check">
+                  <input id="htmlDebug" type="checkbox" />
+                  <span>Debug</span>
+                </label>
+                <label id="htmlWcClipWrap" class="spine-check hidden"
+                  title="Clip skeleton rendering to its container bounds (clip attribute)">
+                  <input id="htmlWcClip" type="checkbox" />
+                  <span>Clip</span>
+                </label>
+                <label id="htmlWcDragWrap" class="spine-check hidden"
+                  title="Allow dragging the skeleton with pointer input (drag attribute)">
+                  <input id="htmlWcDrag" type="checkbox" />
+                  <span>Drag</span>
+                </label>
+                <label id="htmlWcInteractiveWrap" class="spine-check hidden"
+                  title="Enable pointer world coordinate tracking (interactive attribute)">
+                  <input id="htmlWcInteractive" type="checkbox" />
+                  <span>Interactive</span>
+                </label>
+                <label id="htmlWcAutoBoundsWrap" class="spine-check hidden"
+                  title="Automatically recalculate bounds when animation or skin changes">
+                  <input id="htmlWcAutoBounds" type="checkbox" />
+                  <span>Auto bounds</span>
+                </label>
+              </div>
+
+              <label id="htmlWcLayoutLbl" class="spine-dialog-lbl hidden" for="htmlWcFit">Fit:</label>
+              <div id="htmlWcLayoutRow" class="export-inline-val html-wc-layout-row hidden">
+                <select id="htmlWcFit" class="spine-native-select compact"
+                  title="How the skeleton fits inside the web component container">
+                  <option value="contain" selected>contain</option>
+                  <option value="fill">fill</option>
+                  <option value="cover">cover</option>
+                  <option value="width">width</option>
+                  <option value="height">height</option>
+                  <option value="scaleDown">scaleDown</option>
+                  <option value="none">none</option>
+                  <option value="origin">origin</option>
+                </select>
+                <span class="html-inline-lbl">Scale:</span>
+                <input id="htmlWcScale" class="spine-dialog-input html-scale-input" type="number"
+                  min="0.05" max="10" step="0.1" value="1"
+                  title="Skeleton scale multiplier (used by fit=none or fit=origin)" />
+              </div>
+
+              <span class="spine-dialog-lbl">Background:</span>
+              <div class="export-inline-val">
+                <label id="htmlBgSwatchWrap" class="gif-bg-swatch-wrap" title="Choose background color">
+                  <input id="htmlBgColor" type="color" value="#000000" />
+                  <span id="htmlBgSwatch" class="gif-bg-swatch" style="background-color: #000000;"></span>
+                </label>
+                <label class="spine-check" title="Use a transparent canvas/page background">
+                  <input id="htmlTransparentBg" type="checkbox" />
+                  <span>Transparent</span>
+                </label>
+              </div>
+
+              <span class="spine-dialog-lbl">Output:</span>
+              <div class="export-inline-val">
+                <label class="spine-check">
+                  <input id="htmlWarnings" type="checkbox" checked />
+                  <span>Warnings</span>
+                </label>
+                <label class="spine-check"
+                  title="Include all items and atlas regions even if attachments have Export disabled">
+                  <input id="htmlExportAll" type="checkbox" />
+                  <span>Export all</span>
+                </label>
+              </div>
+
+              <span class="spine-dialog-lbl">Texture atlas:</span>
+              <div class="export-inline-val">
+                <button id="htmlPackSettingsBtn" class="spine-btn" type="button"
+                  title="Open Spine Texture Packer Settings">▤ Pack Settings</button>
+              </div>
+            </div>
 
             <!-- Export GIF Form -->
             <div id="exportGifForm" class="export-form-grid export-gif-grid hidden">
@@ -1611,9 +1758,11 @@
         </div>
         <div class="export-dialog-footer">
           <div class="export-footer-left">
-            <button id="exportSavePresetBtn" class="spine-btn" type="button"><span class="ico-cyan">💾</span>
+            <button id="exportSavePresetBtn" class="spine-btn" type="button"
+              title="Save the export settings in a JSON file for use with command line export"><span class="ico-cyan">💾</span>
               Save</button>
-            <button id="exportLoadPresetBtn" class="spine-btn" type="button"><span class="ico-ok">📂</span>
+            <button id="exportLoadPresetBtn" class="spine-btn" type="button"
+              title="Load export settings from a JSON file"><span class="ico-ok">📂</span>
               Load</button>
           </div>
           <label class="spine-check"><input id="exportOpenAfter" type="checkbox" /> <span>Open after
@@ -1990,6 +2139,16 @@
                         </div>
                       </div>
                     </div>
+                  </div>
+                </div>
+
+                <div id="settingsShowConsoleRow" class="settings-row">
+                  <div class="settings-row-info">
+                    <div class="settings-row-title">Show Console</div>
+                    <div class="settings-row-desc">Show the debug console window alongside the application.</div>
+                  </div>
+                  <div class="settings-row-ctrl settings-ctrl-left">
+                    <label class="spine-check"><input id="settingsShowConsole" type="checkbox" /></label>
                   </div>
                 </div>
 

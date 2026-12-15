@@ -373,65 +373,79 @@ struct SaveDialogRequest {
 }
 
 #[cfg(target_os = "windows")]
-extern "C" {
-    fn spine_win_file_dialog(
-        mode: std::os::raw::c_int,
-        default_name: *const std::os::raw::c_char,
-        filter_desc: *const std::os::raw::c_char,
-        filter_spec: *const std::os::raw::c_char,
-        out_buf: *mut std::os::raw::c_char,
-        out_cap: std::os::raw::c_int,
-    ) -> std::os::raw::c_int;
-}
-
-#[cfg(target_os = "windows")]
 fn run_win_file_dialog(
     mode: i32,
     default_name: &str,
     filters: &[DialogFilter],
 ) -> Result<Option<Vec<String>>, String> {
-    use std::ffi::{CStr, CString};
+    use std::os::windows::process::CommandExt;
 
-    let c_name = CString::new(default_name).unwrap_or_else(|_| CString::new("").unwrap());
-    let (desc_str, spec_str) = if let Some(first) = filters.first() {
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    let ps_quote = |s: &str| -> String { format!("'{}'", s.replace('\'', "''")) };
+
+    let filter_str = if let Some(first) = filters.first() {
         let patterns: Vec<String> = filters
             .iter()
             .flat_map(|f| f.extensions.iter())
             .filter(|ext| !ext.is_empty())
             .map(|ext| format!("*.{}", ext.trim_start_matches('.')))
             .collect();
-        let d = if filters.len() == 1 && !first.name.is_empty() {
+        let desc = if filters.len() == 1 && !first.name.is_empty() {
             first.name.clone()
         } else {
             "Files".to_owned()
         };
-        (d, patterns.join(";"))
+        if patterns.is_empty() {
+            "All Files (*.*)|*.*".to_owned()
+        } else {
+            let pat = patterns.join(";");
+            format!("{desc} ({pat})|{pat}|All Files (*.*)|*.*")
+        }
     } else {
-        (String::new(), String::new())
+        "All Files (*.*)|*.*".to_owned()
     };
-    let c_desc = CString::new(desc_str).unwrap_or_else(|_| CString::new("").unwrap());
-    let c_spec = CString::new(spec_str).unwrap_or_else(|_| CString::new("").unwrap());
 
-    let mut buf = vec![0i8; 65536];
-    let rc = unsafe {
-        spine_win_file_dialog(
-            mode,
-            c_name.as_ptr(),
-            c_desc.as_ptr(),
-            c_spec.as_ptr(),
-            buf.as_mut_ptr(),
-            buf.len() as i32,
-        )
+    let script = match mode {
+        1 => "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8;\
+              Add-Type -AssemblyName System.Windows.Forms;\
+              $d=New-Object System.Windows.Forms.FolderBrowserDialog;\
+              if($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK){Write-Output $d.SelectedPath}"
+            .to_owned(),
+        3 => format!(
+            "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8;\
+             Add-Type -AssemblyName System.Windows.Forms;\
+             $d=New-Object System.Windows.Forms.SaveFileDialog;\
+             $d.FileName={};\
+             $d.Filter={};\
+             if($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK){{Write-Output $d.FileName}}",
+            ps_quote(default_name),
+            ps_quote(&filter_str)
+        ),
+        _ => {
+            let multi = if mode == 2 { "$d.Multiselect=$true;" } else { "" };
+            format!(
+                "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8;\
+                 Add-Type -AssemblyName System.Windows.Forms;\
+                 $d=New-Object System.Windows.Forms.OpenFileDialog;\
+                 {multi}\
+                 $d.Filter={};\
+                 if($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK){{$d.FileNames | ForEach-Object {{Write-Output $_}}}}",
+                ps_quote(&filter_str)
+            )
+        }
     };
-    if rc < 0 {
-        return Err("Không mở được hộp thoại hệ thống.".to_owned());
+
+    let out = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-STA", "-Command", &script])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|e| format!("Failed to open Windows file dialog: {e}"))?;
+
+    if !out.status.success() {
+        return Err("Failed to open Windows file dialog.".to_owned());
     }
-    if rc == 0 {
-        return Ok(None);
-    }
-    let text = unsafe { CStr::from_ptr(buf.as_ptr()) }
-        .to_string_lossy()
-        .into_owned();
+    let text = String::from_utf8_lossy(&out.stdout);
     let paths: Vec<String> = text
         .lines()
         .map(str::trim)
@@ -557,6 +571,7 @@ fn load_static_asset(name: &str, web_dir: Option<&Path>) -> Option<(Vec<u8>, &'s
         Some("html") => "text/html; charset=utf-8",
         Some("css") => "text/css; charset=utf-8",
         Some("js") => "application/javascript; charset=utf-8",
+        Some("wasm") => "application/wasm",
         Some("ico") => "image/x-icon",
         Some("png") => "image/png",
         Some("svg") => "image/svg+xml",
@@ -573,31 +588,31 @@ fn load_static_asset(name: &str, web_dir: Option<&Path>) -> Option<(Vec<u8>, &'s
     let embedded: Option<&'static [u8]> = match name {
         "index.html" => Some(include_bytes!(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/web/index.html"
+            "/gui/index.html"
         ))),
         "styles.css" => Some(include_bytes!(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/web/styles.css"
+            "/gui/styles.css"
         ))),
         "app.js" => Some(include_bytes!(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/web/app.js"
+            "/gui/app.js"
         ))),
         "gpu-renderer.js" => Some(include_bytes!(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/web/gpu-renderer.js"
+            "/gui/gpu-renderer.js"
         ))),
         "web-bridge.js" => Some(include_bytes!(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/web/web-bridge.js"
+            "/gui/web-bridge.js"
         ))),
         "web-standalone.js" => Some(include_bytes!(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/web/web-standalone.js"
+            "/gui/web-standalone.js"
         ))),
         "icon.ico" => Some(include_bytes!(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/web/icon.ico"
+            "/gui/icon.ico"
         ))),
         _ => None,
     };
@@ -828,12 +843,17 @@ mod tests {
         client.flush().unwrap();
 
         let mut raw_resp = Vec::new();
-        client.read_to_end(&mut raw_resp).expect("read both responses");
+        client
+            .read_to_end(&mut raw_resp)
+            .expect("read both responses");
         srv.join().unwrap();
 
         let text = String::from_utf8_lossy(&raw_resp);
         let ok_count = text.matches("HTTP/1.1 200 OK").count();
-        assert_eq!(ok_count, 2, "Expected 2 responses over 1 keep-alive connection: {text}");
+        assert_eq!(
+            ok_count, 2,
+            "Expected 2 responses over 1 keep-alive connection: {text}"
+        );
         assert!(text.contains("Connection: keep-alive"));
         assert!(text.contains("Connection: close"));
     }

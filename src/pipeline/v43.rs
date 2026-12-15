@@ -469,6 +469,7 @@ fn timeline_dims_and_vals(prop: &str, kf: &Value) -> Vec<f64> {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn write_43_curve_to_frame(
     frames: &mut [Value],
     frame_index: usize,

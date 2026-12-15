@@ -59,15 +59,17 @@ fn render_desktop_frame(
     show_images: bool,
     show_axes: bool,
     batches: Option<Vec<RenderBatch>>,
+    overlay_batches: Option<Vec<RenderBatch>>,
     session_state: State<'_, Mutex<GuiSession>>,
     renderer_state: State<'_, Mutex<DesktopRendererState>>,
 ) -> Result<tauri::ipc::Response, String> {
     let (page_paths, resolved_batches) =
         app_backend::session_render_inputs(session_state.inner(), batches)?;
+    let overlays = overlay_batches.unwrap_or_default();
     let mut renderer = renderer_state
         .lock()
         .map_err(|_| "Desktop GPU renderer is locked.".to_owned())?;
-    let bytes = renderer.render_frame(
+    let bytes = renderer.render_frame_with_overlay(
         &page_paths,
         width,
         height,
@@ -77,6 +79,7 @@ fn render_desktop_frame(
         show_images,
         show_axes,
         &resolved_batches,
+        &overlays,
     )?;
     Ok(tauri::ipc::Response::new(bytes))
 }
@@ -84,9 +87,18 @@ fn render_desktop_frame(
 #[tauri::command]
 fn import_folder_assets(
     folder: String,
+    input: Option<String>,
+    atlas: Option<String>,
+    png_count: Option<usize>,
     state: State<'_, Mutex<GuiSession>>,
 ) -> Result<FolderImportResult, String> {
-    let res = app_backend::import_folder_assets(folder.clone(), state.inner());
+    let res = app_backend::import_folder_assets_with_hint(
+        folder.clone(),
+        input,
+        atlas,
+        png_count,
+        state.inner(),
+    );
     match &res {
         Ok(_) => app_backend::append_app_log("INFO", &format!("Imported Spine folder: {folder}")),
         Err(err) => {
@@ -159,7 +171,9 @@ fn gif_preview_init(
 }
 
 #[tauri::command]
-fn gif_preview_frame(frame_index: u32) -> Result<spine_toolkit::gif_export::GifPreviewFrame, String> {
+fn gif_preview_frame(
+    frame_index: u32,
+) -> Result<spine_toolkit::gif_export::GifPreviewFrame, String> {
     app_backend::gif_preview_frame(frame_index)
 }
 
@@ -179,10 +193,33 @@ fn get_gif_export_progress(
 }
 
 #[tauri::command]
-fn cancel_gif_export(
-    job_id: u64,
-) -> Result<spine_toolkit::gif_export::GifExportProgress, String> {
+fn cancel_gif_export(job_id: u64) -> Result<spine_toolkit::gif_export::GifExportProgress, String> {
     app_backend::cancel_gif_export(job_id)
+}
+
+#[tauri::command]
+fn export_html(
+    options: spine_toolkit::html_export::HtmlExportOptions,
+    state: State<'_, Mutex<GuiSession>>,
+) -> Result<ExportResponse, String> {
+    let mode = spine_toolkit::html_export::HtmlExportMode::from_str_lossy(&options.html_type)
+        .as_str()
+        .to_owned();
+    let out_path = options.output_path.clone();
+    let res = app_backend::export_html(options, state.inner());
+    match &res {
+        Ok(_) => app_backend::append_app_log(
+            "INFO",
+            &format!(
+                "Exported HTML ({mode} / {}) -> {out_path}",
+                spine_toolkit::html_export::HTML_EXPORT_SPINE_VERSION
+            ),
+        ),
+        Err(err) => {
+            app_backend::append_app_log("ERROR", &format!("Export HTML failed ({mode}): {err}"))
+        }
+    }
+    res
 }
 
 #[tauri::command]
@@ -452,6 +489,30 @@ fn upsert_slot_attachment_keyframe(
 
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
+fn upsert_slot_attachment_keyframe_preview(
+    input: String,
+    atlas: Option<String>,
+    animation: String,
+    slot: String,
+    time: f32,
+    attachment: Option<String>,
+    skin_names: Vec<String>,
+    state: State<'_, Mutex<GuiSession>>,
+) -> Result<app_backend::AttachmentEditPreview, String> {
+    app_backend::upsert_slot_attachment_keyframe_preview(
+        input,
+        atlas,
+        animation,
+        slot,
+        time,
+        attachment,
+        skin_names,
+        state.inner(),
+    )
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
 fn preview_bone_transform(
     input: String,
     atlas: Option<String>,
@@ -590,6 +651,27 @@ fn apply_slot_edit(
 }
 
 #[tauri::command]
+fn apply_slot_edit_preview(
+    input: String,
+    atlas: Option<String>,
+    slot: String,
+    color: [f32; 4],
+    attachment: Option<String>,
+    skin_names: Vec<String>,
+    state: State<'_, Mutex<GuiSession>>,
+) -> Result<app_backend::AttachmentEditPreview, String> {
+    app_backend::apply_slot_edit_preview(
+        input,
+        atlas,
+        slot,
+        color,
+        attachment,
+        skin_names,
+        state.inner(),
+    )
+}
+
+#[tauri::command]
 fn apply_constraint_edit(
     input: String,
     atlas: Option<String>,
@@ -603,6 +685,7 @@ fn apply_constraint_edit(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 fn apply_mesh_vertex_edit(
     input: String,
     atlas: Option<String>,
@@ -968,11 +1051,55 @@ fn workspace_frame(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
+fn toggle_slot_attachment_fast(
+    input: String,
+    atlas: Option<String>,
+    slot: String,
+    color: [f32; 4],
+    attachment: Option<String>,
+    skin_names: Vec<String>,
+    animation: Option<String>,
+    time: Option<f32>,
+    state: State<'_, Mutex<GuiSession>>,
+) -> Result<app_backend::SlotAttachmentDelta, String> {
+    app_backend::toggle_slot_attachment_fast(
+        input,
+        atlas,
+        slot,
+        color,
+        attachment,
+        skin_names,
+        animation,
+        time,
+        state.inner(),
+    )
+}
+
+#[tauri::command]
 fn next_preview_frame(
     delta: f32,
     state: State<'_, Mutex<GuiSession>>,
 ) -> Result<ScrubFrame, String> {
     app_backend::next_preview_frame(delta, state.inner())
+}
+
+#[tauri::command]
+fn next_preview_frame_bin(
+    delta: f32,
+    state: State<'_, Mutex<GuiSession>>,
+) -> Result<tauri::ipc::Response, String> {
+    let bytes = app_backend::next_preview_frame_binary(delta, state.inner())?;
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
+#[tauri::command]
+fn get_preview_texture_bin(
+    page_index: usize,
+    state: State<'_, Mutex<GuiSession>>,
+) -> Result<tauri::ipc::Response, String> {
+    let bytes = app_backend::read_preview_texture_bytes(page_index, state.inner())?;
+    Ok(tauri::ipc::Response::new(bytes))
 }
 
 #[tauri::command]
@@ -985,14 +1112,56 @@ fn seek_animation(
 }
 
 #[tauri::command]
+fn seek_animation_bin(
+    animation: String,
+    time: f32,
+    state: State<'_, Mutex<GuiSession>>,
+) -> Result<tauri::ipc::Response, String> {
+    let bytes = app_backend::seek_animation_binary(animation, time, state.inner())?;
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
+#[tauri::command]
 fn set_active_skins(
     input: String,
     atlas: Option<String>,
     skin_names: Vec<String>,
     reapply_animation: Option<bool>,
+    animation: Option<String>,
+    time: Option<f32>,
     state: State<'_, Mutex<GuiSession>>,
 ) -> Result<PreviewFrame, String> {
-    app_backend::set_active_skins(input, atlas, skin_names, reapply_animation, state.inner())
+    app_backend::set_active_skins_with_pose(
+        input,
+        atlas,
+        skin_names,
+        reapply_animation,
+        animation,
+        time,
+        state.inner(),
+    )
+}
+
+#[tauri::command]
+fn set_active_skins_bin(
+    input: String,
+    atlas: Option<String>,
+    skin_names: Vec<String>,
+    reapply_animation: Option<bool>,
+    animation: Option<String>,
+    time: Option<f32>,
+    state: State<'_, Mutex<GuiSession>>,
+) -> Result<tauri::ipc::Response, String> {
+    let bytes = app_backend::set_active_skins_binary(
+        input,
+        atlas,
+        skin_names,
+        reapply_animation,
+        animation,
+        time,
+        state.inner(),
+    )?;
+    Ok(tauri::ipc::Response::new(bytes))
 }
 
 #[tauri::command]
@@ -1035,13 +1204,69 @@ fn set_memory_limit(
         if st.enabled {
             app_backend::append_app_log(
                 "INFO",
-                &format!("Memory Limit enabled: {} MB (undo cap={})", st.limit_mb, st.max_undo_entries),
+                &format!(
+                    "Memory Limit enabled: {} MB (undo cap={})",
+                    st.limit_mb, st.max_undo_entries
+                ),
             );
         } else {
             app_backend::append_app_log("INFO", "Memory Limit disabled");
         }
     }
     res
+}
+
+#[cfg(target_os = "windows")]
+fn set_windows_console_visible(visible: bool) -> bool {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetConsoleWindow() -> *mut std::ffi::c_void;
+        fn AllocConsole() -> i32;
+    }
+    #[link(name = "user32")]
+    extern "system" {
+        fn ShowWindow(hwnd: *mut std::ffi::c_void, cmd_show: i32) -> i32;
+    }
+    const SW_HIDE: i32 = 0;
+    const SW_SHOW: i32 = 5;
+    unsafe {
+        let mut hwnd = GetConsoleWindow();
+        if visible {
+            if hwnd.is_null() {
+                let _ = AllocConsole();
+                hwnd = GetConsoleWindow();
+            }
+            if !hwnd.is_null() {
+                ShowWindow(hwnd, SW_SHOW);
+                return true;
+            }
+            false
+        } else {
+            if !hwnd.is_null() {
+                ShowWindow(hwnd, SW_HIDE);
+            }
+            false
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn set_windows_console_visible(visible: bool) -> bool {
+    visible
+}
+
+#[tauri::command]
+fn set_console_visible(visible: bool) -> Result<bool, String> {
+    let shown = set_windows_console_visible(visible);
+    app_backend::append_app_log(
+        "INFO",
+        if visible {
+            "Console window shown via Settings"
+        } else {
+            "Console window hidden via Settings"
+        },
+    );
+    Ok(shown)
 }
 
 #[tauri::command]
@@ -1058,14 +1283,38 @@ fn redo_spine(
     app_backend::redo_spine(input, atlas, state.inner())
 }
 
+#[tauri::command]
+fn undo_spine_fast(
+    input: String,
+    atlas: Option<String>,
+    animation: Option<String>,
+    time: Option<f32>,
+    state: State<'_, Mutex<GuiSession>>,
+) -> Result<app_backend::UndoRedoResult, String> {
+    app_backend::undo_spine_fast(input, atlas, animation, time, state.inner())
+}
+
+#[tauri::command]
+fn redo_spine_fast(
+    input: String,
+    atlas: Option<String>,
+    animation: Option<String>,
+    time: Option<f32>,
+    state: State<'_, Mutex<GuiSession>>,
+) -> Result<app_backend::UndoRedoResult, String> {
+    app_backend::redo_spine_fast(input, atlas, animation, time, state.inner())
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "--web") {
         let cfg = spine_toolkit::web_server::parse_cli_args(&args);
-        spine_toolkit::web_server::serve(cfg)
-            .expect("Failed to start Spine Toolkit Web Server");
+        spine_toolkit::web_server::serve(cfg).expect("Failed to start Spine Toolkit Web Server");
         return;
     }
+
+    // Hide the Windows console window by default in Desktop GUI mode.
+    set_windows_console_visible(false);
 
     // Overwrite `This_is.log` next to `spine_toolkit_gui.exe` on every launch.
     app_backend::init_app_log();
@@ -1083,6 +1332,7 @@ fn main() {
             open_settings_file,
             create_project_backup,
             set_memory_limit,
+            set_console_visible,
             append_app_log_entry,
             inspect_import_folder,
             init_desktop_renderer,
@@ -1094,6 +1344,7 @@ fn main() {
             save_export_preset,
             load_export_preset,
             export_gif,
+            export_html,
             gif_preview_init,
             gif_preview_frame,
             start_gif_export,
@@ -1139,11 +1390,20 @@ fn main() {
             edit_graph_keyframes,
             start_preview,
             workspace_frame,
+            get_preview_texture_bin,
             next_preview_frame,
+            next_preview_frame_bin,
             seek_animation,
+            seek_animation_bin,
+            upsert_slot_attachment_keyframe_preview,
+            apply_slot_edit_preview,
+            toggle_slot_attachment_fast,
             set_active_skins,
+            set_active_skins_bin,
             undo_spine,
-            redo_spine
+            redo_spine,
+            undo_spine_fast,
+            redo_spine_fast
         ])
         .run(tauri::generate_context!())
         .expect("Failed to start Spine Toolkit GUI");

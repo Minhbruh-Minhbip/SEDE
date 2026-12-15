@@ -59,6 +59,35 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 }
 "#;
 
+const UNPREMUL_SHADER_WGSL: &str = r#"
+@group(0) @binding(0) var t_premul: texture_2d<f32>;
+@group(0) @binding(1) var s_nearest: sampler;
+
+struct FullscreenOut {
+  @builtin(position) pos: vec4<f32>,
+  @location(0) uv: vec2<f32>,
+};
+
+@vertex
+fn vs_unpremul(@builtin(vertex_index) idx: u32) -> FullscreenOut {
+  let x = f32(i32(idx & 1u) * 4 - 1);
+  let y = f32(i32((idx >> 1u) & 1u) * 4 - 1);
+  var out: FullscreenOut;
+  out.pos = vec4<f32>(x, y, 0.0, 1.0);
+  out.uv = vec2<f32>((x + 1.0) * 0.5, (1.0 - y) * 0.5);
+  return out;
+}
+
+@fragment
+fn fs_unpremul(in: FullscreenOut) -> @location(0) vec4<f32> {
+  let px = textureSample(t_premul, s_nearest, in.uv);
+  if (px.a <= 0.0001) {
+    return vec4<f32>(0.0, 0.0, 0.0, 0.0);
+  }
+  return vec4<f32>(clamp(px.rgb / px.a, vec3<f32>(0.0), vec3<f32>(1.0)), px.a);
+}
+"#;
+
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct GpuVertex {
@@ -113,12 +142,15 @@ pub struct DesktopRendererInfo {
     pub active_backend: String,
     pub adapter_name: String,
     pub driver_info: String,
+    pub device_type: String,
+    pub is_hardware_gpu: bool,
     pub warning: Option<String>,
 }
 
 struct DrawCmd {
     blend: i32,
     page: i32,
+    base_vertex: i32,
     first_index: u32,
     index_count: u32,
 }
@@ -127,13 +159,17 @@ struct GpuBackendContext {
     api: DesktopGpuApi,
     adapter_name: String,
     driver_info: String,
+    device_type: String,
+    is_hardware_gpu: bool,
     device: wgpu::Device,
     queue: wgpu::Queue,
     uniform_buffer: wgpu::Buffer,
     uniform_bind_group: wgpu::BindGroup,
     texture_bind_group_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
+    nearest_sampler: wgpu::Sampler,
     pipelines: [wgpu::RenderPipeline; 4],
+    unpremul_pipeline: wgpu::RenderPipeline,
     fallback_bind_group: wgpu::BindGroup,
     cached_page_paths: Vec<String>,
     page_bind_groups: Vec<wgpu::BindGroup>,
@@ -145,6 +181,9 @@ struct GpuBackendContext {
     target_height: u32,
     target_texture: Option<wgpu::Texture>,
     target_view: Option<wgpu::TextureView>,
+    target_sample_bind_group: Option<wgpu::BindGroup>,
+    output_texture: Option<wgpu::Texture>,
+    output_view: Option<wgpu::TextureView>,
     staging_buffer: Option<wgpu::Buffer>,
     staging_capacity: u64,
     scratch_verts: Vec<GpuVertex>,
@@ -266,6 +305,7 @@ fn blend_state_for(mode: i32) -> wgpu::BlendState {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn create_rgba_texture_bind_group(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
@@ -335,13 +375,21 @@ impl GpuBackendContext {
             gles_minor_version: wgpu::Gles3MinorVersion::Automatic,
         });
 
+        // Prefer the machine's dedicated/high-performance GPU first so heavy
+        // viewport rendering & post-processing runs on hardware GPU; fall back
+        // to integrated GPU or any available adapter when no dGPU is present.
         let adapter = block_on_future(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            // Prefer power-efficient iGPU on hybrid laptops for 2D Spine preview;
-            // desktop systems without an iGPU automatically select the discrete GPU.
-            power_preference: wgpu::PowerPreference::LowPower,
+            power_preference: wgpu::PowerPreference::HighPerformance,
             compatible_surface: None,
             force_fallback_adapter: false,
         }))
+        .or_else(|| {
+            block_on_future(instance.request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::LowPower,
+                compatible_surface: None,
+                force_fallback_adapter: false,
+            }))
+        })
         .or_else(|| {
             block_on_future(instance.request_adapter(&wgpu::RequestAdapterOptions {
                 power_preference: wgpu::PowerPreference::None,
@@ -352,6 +400,13 @@ impl GpuBackendContext {
         .ok_or_else(|| format!("Không tìm thấy adapter hỗ trợ {}", api.display_name()))?;
 
         let info = adapter.get_info();
+        let (device_type, is_hardware_gpu) = match info.device_type {
+            wgpu::DeviceType::DiscreteGpu => ("discrete".to_owned(), true),
+            wgpu::DeviceType::IntegratedGpu => ("integrated".to_owned(), true),
+            wgpu::DeviceType::VirtualGpu => ("virtual".to_owned(), true),
+            wgpu::DeviceType::Cpu => ("cpu".to_owned(), false),
+            wgpu::DeviceType::Other => ("other".to_owned(), true),
+        };
         let (device, queue) = block_on_future(adapter.request_device(
             &wgpu::DeviceDescriptor {
                 label: Some("Spine Desktop Device"),
@@ -440,7 +495,7 @@ impl GpuBackendContext {
                 vertex: wgpu::VertexState {
                     module: &shader,
                     entry_point: "vs_main",
-                    buffers: &[vertex_layout.clone()],
+                    buffers: std::slice::from_ref(&vertex_layout),
                     compilation_options: wgpu::PipelineCompilationOptions::default(),
                 },
                 primitive: wgpu::PrimitiveState {
@@ -475,6 +530,48 @@ impl GpuBackendContext {
             make_pipeline(3),
         ];
 
+        let unpremul_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("Spine GPU Un-Premultiply Shader"),
+            source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(UNPREMUL_SHADER_WGSL)),
+        });
+        let unpremul_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("Spine Un-Premultiply Layout"),
+            bind_group_layouts: &[&texture_bgl],
+            push_constant_ranges: &[],
+        });
+        let unpremul_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("Spine GPU Un-Premultiply Pipeline"),
+            layout: Some(&unpremul_layout),
+            vertex: wgpu::VertexState {
+                module: &unpremul_shader,
+                entry_point: "vs_unpremul",
+                buffers: &[],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            },
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                strip_index_format: None,
+                front_face: wgpu::FrontFace::Ccw,
+                cull_mode: None,
+                unclipped_depth: false,
+                polygon_mode: wgpu::PolygonMode::Fill,
+                conservative: false,
+            },
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &unpremul_shader,
+                entry_point: "fs_unpremul",
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: wgpu::TextureFormat::Rgba8Unorm,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            }),
+            multiview: None,
+        });
+
         let init_uniform = unsafe { zeroed::<ViewportUniform>() };
         let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Viewport Uniform Buffer"),
@@ -502,6 +599,15 @@ impl GpuBackendContext {
             address_mode_v: wgpu::AddressMode::ClampToEdge,
             ..Default::default()
         });
+        let nearest_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("Spine Nearest Sampler"),
+            mag_filter: wgpu::FilterMode::Nearest,
+            min_filter: wgpu::FilterMode::Nearest,
+            mipmap_filter: wgpu::FilterMode::Nearest,
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            ..Default::default()
+        });
 
         let fallback_bind_group = create_rgba_texture_bind_group(
             &device,
@@ -518,13 +624,17 @@ impl GpuBackendContext {
             api,
             adapter_name: info.name,
             driver_info: info.driver,
+            device_type,
+            is_hardware_gpu,
             device,
             queue,
             uniform_buffer,
             uniform_bind_group,
             texture_bind_group_layout: texture_bgl,
             sampler,
+            nearest_sampler,
             pipelines,
+            unpremul_pipeline,
             fallback_bind_group,
             cached_page_paths: Vec::new(),
             page_bind_groups: Vec::new(),
@@ -536,6 +646,9 @@ impl GpuBackendContext {
             target_height: 0,
             target_texture: None,
             target_view: None,
+            target_sample_bind_group: None,
+            output_texture: None,
+            output_view: None,
             staging_buffer: None,
             staging_capacity: 0,
             scratch_verts: Vec::with_capacity(4096),
@@ -574,16 +687,50 @@ impl GpuBackendContext {
     }
 
     fn ensure_target(&mut self, width: u32, height: u32) -> (u32, u64) {
-        let w = width.max(1).min(4096);
-        let h = height.max(1).min(4096);
+        let w = width.clamp(1, 4096);
+        let h = height.clamp(1, 4096);
         let unpadded_row = w * 4;
         let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
-        let padded_row = ((unpadded_row + align - 1) / align) * align;
+        let padded_row = unpadded_row.div_ceil(align) * align;
         let needed_staging = u64::from(padded_row) * u64::from(h);
 
-        if self.target_width != w || self.target_height != h || self.target_texture.is_none() {
+        if self.target_width != w
+            || self.target_height != h
+            || self.target_texture.is_none()
+            || self.output_texture.is_none()
+        {
             let tex = self.device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("Desktop Viewport Target"),
+                label: Some("Desktop Viewport Premul Target"),
+                size: wgpu::Extent3d {
+                    width: w,
+                    height: h,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            });
+            let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+            let sample_bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("Desktop Premul Sample BG"),
+                layout: &self.texture_bind_group_layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(&view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::Sampler(&self.nearest_sampler),
+                    },
+                ],
+            });
+            let out_tex = self.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("Desktop Viewport Straight Output"),
                 size: wgpu::Extent3d {
                     width: w,
                     height: h,
@@ -596,11 +743,14 @@ impl GpuBackendContext {
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
                 view_formats: &[],
             });
-            let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+            let out_view = out_tex.create_view(&wgpu::TextureViewDescriptor::default());
             self.target_width = w;
             self.target_height = h;
             self.target_texture = Some(tex);
             self.target_view = Some(view);
+            self.target_sample_bind_group = Some(sample_bg);
+            self.output_texture = Some(out_tex);
+            self.output_view = Some(out_view);
         }
 
         if self.staging_capacity < needed_staging || self.staging_buffer.is_none() {
@@ -616,6 +766,7 @@ impl GpuBackendContext {
         (padded_row, needed_staging)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn render_rgba(
         &mut self,
         width: u32,
@@ -626,9 +777,10 @@ impl GpuBackendContext {
         show_images: bool,
         show_axes: bool,
         batches: &[RenderBatch],
+        overlay_batches: &[RenderBatch],
     ) -> Result<(u32, u32, Vec<u8>), String> {
-        let w = width.max(1).min(4096);
-        let h = height.max(1).min(4096);
+        let w = width.clamp(1, 4096);
+        let h = height.clamp(1, 4096);
         let (padded_row, needed_staging) = self.ensure_target(w, h);
 
         self.scratch_verts.clear();
@@ -686,21 +838,27 @@ impl GpuBackendContext {
                 self.scratch_cmds.push(DrawCmd {
                     blend: 0,
                     page: -1,
+                    base_vertex: 0,
                     first_index: first,
                     index_count: cnt,
                 });
             }
         }
 
-        if show_images {
-            for batch in batches {
+        let mut append_batches = |slice: &[RenderBatch]| {
+            let mut cur_base_vertex: usize = 0;
+            for batch in slice {
                 if batch.vertices.is_empty() || batch.indices.is_empty() {
                     continue;
                 }
-                let base_i = self.scratch_verts.len();
                 let batch_vc = batch.vertices.len();
-                if base_i + batch_vc > u16::MAX as usize {
-                    break;
+                if batch_vc > u16::MAX as usize {
+                    continue;
+                }
+                let mut rel_base = self.scratch_verts.len().saturating_sub(cur_base_vertex);
+                if rel_base + batch_vc > 60000 {
+                    cur_base_vertex = self.scratch_verts.len();
+                    rel_base = 0;
                 }
                 let first = self.scratch_indices.len() as u32;
                 for v in &batch.vertices {
@@ -712,17 +870,19 @@ impl GpuBackendContext {
                 }
                 for &idx in &batch.indices {
                     if (idx as usize) < batch_vc {
-                        self.scratch_indices.push((base_i + idx as usize) as u16);
+                        self.scratch_indices.push((rel_base + idx as usize) as u16);
                     }
                 }
                 let cnt = self.scratch_indices.len() as u32 - first;
                 if cnt > 0 {
                     let blend = batch.blend_mode.clamp(0, 3);
                     let page = batch.page_index;
-                    // Coalesce adjacent draw commands sharing the same pipeline & texture page.
+                    let bv = cur_base_vertex as i32;
+                    // Coalesce adjacent draw commands sharing pipeline, texture page, and base_vertex.
                     if let Some(last) = self.scratch_cmds.last_mut() {
                         if last.blend == blend
                             && last.page == page
+                            && last.base_vertex == bv
                             && last.first_index + last.index_count == first
                         {
                             last.index_count += cnt;
@@ -732,11 +892,19 @@ impl GpuBackendContext {
                     self.scratch_cmds.push(DrawCmd {
                         blend,
                         page,
+                        base_vertex: bv,
                         first_index: first,
                         index_count: cnt,
                     });
                 }
             }
+        };
+
+        if show_images {
+            append_batches(batches);
+        }
+        if !overlay_batches.is_empty() {
+            append_batches(overlay_batches);
         }
 
         let uniform = ViewportUniform {
@@ -789,8 +957,13 @@ impl GpuBackendContext {
             }
         }
 
-        let target_tex = self.target_texture.as_ref().expect("target texture");
         let target_view = self.target_view.as_ref().expect("target view");
+        let target_sample_bg = self
+            .target_sample_bind_group
+            .as_ref()
+            .expect("target sample bind group");
+        let output_tex = self.output_texture.as_ref().expect("output texture");
+        let output_view = self.output_view.as_ref().expect("output view");
         let staging = self.staging_buffer.as_ref().expect("staging buffer");
 
         let mut encoder = self
@@ -798,6 +971,7 @@ impl GpuBackendContext {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("Desktop Frame Encoder"),
             });
+        // Pass 1: Render Spine batches + axes + GPU overlay geometry (premultiplied alpha)
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Desktop Spine Pass"),
@@ -839,7 +1013,7 @@ impl GpuBackendContext {
                         }
                         pass.draw_indexed(
                             cmd.first_index..(cmd.first_index + cmd.index_count),
-                            0,
+                            cmd.base_vertex,
                             0..1,
                         );
                     }
@@ -847,8 +1021,29 @@ impl GpuBackendContext {
             }
         }
 
+        // Pass 2: Fullscreen GPU un-premultiply pass (offloads ~1M pixel un-premul loop from CPU to GPU)
+        {
+            let mut up_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("Desktop GPU Un-Premultiply Pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: output_view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            up_pass.set_pipeline(&self.unpremul_pipeline);
+            up_pass.set_bind_group(0, target_sample_bg, &[]);
+            up_pass.draw(0..3, 0..1);
+        }
+
         encoder.copy_texture_to_buffer(
-            target_tex.as_image_copy(),
+            output_tex.as_image_copy(),
             wgpu::ImageCopyBuffer {
                 buffer: staging,
                 layout: wgpu::ImageDataLayout {
@@ -885,65 +1080,22 @@ impl GpuBackendContext {
         mapped_res.map_err(|e| format!("GPU staging map failed: {e}"))?;
 
         let row_bytes = (w as usize) * 4;
-        let mut out = vec![0u8; 8 + row_bytes * (h as usize)];
+        let total_pixel_bytes = row_bytes * (h as usize);
+        let mut out = vec![0u8; 8 + total_pixel_bytes];
         out[0..4].copy_from_slice(&w.to_le_bytes());
         out[4..8].copy_from_slice(&h.to_le_bytes());
-
-        const fn build_unpremul_lut() -> [u32; 256] {
-            let mut lut = [0u32; 256];
-            let mut a = 1usize;
-            while a < 255 {
-                lut[a] = ((255u32) << 16) / (a as u32);
-                a += 1;
-            }
-            lut
-        }
-        static UNPREMUL_LUT: [u32; 256] = build_unpremul_lut();
 
         {
             let mapped = slice.get_mapped_range();
             let dst_pixels = &mut out[8..];
-            for y in 0..(h as usize) {
-                let src_row =
-                    &mapped[y * (padded_row as usize)..y * (padded_row as usize) + row_bytes];
-                let dst_row = &mut dst_pixels[y * row_bytes..(y + 1) * row_bytes];
-                let mut x = 0usize;
-                while x + 8 <= row_bytes {
-                    // Out buffer is zero-initialized: skip pairs of completely transparent pixels.
-                    let pair = u64::from_ne_bytes(src_row[x..x + 8].try_into().unwrap());
-                    if pair != 0 {
-                        for off in [x, x + 4] {
-                            let a = src_row[off + 3];
-                            if a == 255 {
-                                dst_row[off..off + 4].copy_from_slice(&src_row[off..off + 4]);
-                            } else if a != 0 {
-                                let mul = UNPREMUL_LUT[a as usize];
-                                dst_row[off] =
-                                    ((src_row[off] as u32 * mul + 32768) >> 16).min(255) as u8;
-                                dst_row[off + 1] =
-                                    ((src_row[off + 1] as u32 * mul + 32768) >> 16).min(255) as u8;
-                                dst_row[off + 2] =
-                                    ((src_row[off + 2] as u32 * mul + 32768) >> 16).min(255) as u8;
-                                dst_row[off + 3] = a;
-                            }
-                        }
-                    }
-                    x += 8;
-                }
-                while x + 4 <= row_bytes {
-                    let a = src_row[x + 3];
-                    if a == 255 {
-                        dst_row[x..x + 4].copy_from_slice(&src_row[x..x + 4]);
-                    } else if a != 0 {
-                        let mul = UNPREMUL_LUT[a as usize];
-                        dst_row[x] = ((src_row[x] as u32 * mul + 32768) >> 16).min(255) as u8;
-                        dst_row[x + 1] =
-                            ((src_row[x + 1] as u32 * mul + 32768) >> 16).min(255) as u8;
-                        dst_row[x + 2] =
-                            ((src_row[x + 2] as u32 * mul + 32768) >> 16).min(255) as u8;
-                        dst_row[x + 3] = a;
-                    }
-                    x += 4;
+            if (padded_row as usize) == row_bytes {
+                dst_pixels.copy_from_slice(&mapped[..total_pixel_bytes]);
+            } else {
+                for y in 0..(h as usize) {
+                    let src_start = y * (padded_row as usize);
+                    let dst_start = y * row_bytes;
+                    dst_pixels[dst_start..dst_start + row_bytes]
+                        .copy_from_slice(&mapped[src_start..src_start + row_bytes]);
                 }
             }
         }
@@ -971,6 +1123,8 @@ impl DesktopRendererState {
                     active_backend: ctx.api.as_str().to_owned(),
                     adapter_name: ctx.adapter_name.clone(),
                     driver_info: ctx.driver_info.clone(),
+                    device_type: ctx.device_type.clone(),
+                    is_hardware_gpu: ctx.is_hardware_gpu,
                     warning: self.last_warning.clone(),
                 });
             }
@@ -997,6 +1151,8 @@ impl DesktopRendererState {
                         active_backend: ctx.api.as_str().to_owned(),
                         adapter_name: ctx.adapter_name.clone(),
                         driver_info: ctx.driver_info.clone(),
+                        device_type: ctx.device_type.clone(),
+                        is_hardware_gpu: ctx.is_hardware_gpu,
                         warning: warning.clone(),
                     };
                     self.mode_preference = Some(pref.to_owned());
@@ -1014,6 +1170,7 @@ impl DesktopRendererState {
         ))
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn render_frame(
         &mut self,
         page_paths: &[String],
@@ -1025,6 +1182,34 @@ impl DesktopRendererState {
         show_images: bool,
         show_axes: bool,
         batches: &[RenderBatch],
+    ) -> Result<Vec<u8>, String> {
+        self.render_frame_with_overlay(
+            page_paths,
+            width,
+            height,
+            center_x,
+            center_y,
+            scale,
+            show_images,
+            show_axes,
+            batches,
+            &[],
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_frame_with_overlay(
+        &mut self,
+        page_paths: &[String],
+        width: u32,
+        height: u32,
+        center_x: f32,
+        center_y: f32,
+        scale: f32,
+        show_images: bool,
+        show_axes: bool,
+        batches: &[RenderBatch],
+        overlay_batches: &[RenderBatch],
     ) -> Result<Vec<u8>, String> {
         if self.ctx.is_none() {
             let pref = self
@@ -1047,6 +1232,7 @@ impl DesktopRendererState {
             show_images,
             show_axes,
             batches,
+            overlay_batches,
         )?;
         Ok(bytes)
     }
@@ -1153,6 +1339,40 @@ mod tests {
                 "{mode} expected unpremultiplied semi-transparent green pixels, got {semi_ok}"
             );
             assert_eq!(&semi_bytes[8..12], &[0, 0, 0, 0]);
+
+            // Verify GPU overlay batch renders alongside main batches in the same pass
+            let mut overlay_quad = sample_quad_batch();
+            for v in &mut overlay_quad.vertices {
+                v.y = -v.y; // bottom half [-30, -10]
+                v.color = 0xffff4444; // solid blue-ish/red-ish overlay
+            }
+            let ov_bytes = state
+                .render_frame_with_overlay(
+                    &[],
+                    64,
+                    64,
+                    0.0,
+                    0.0,
+                    1.0,
+                    true,
+                    false,
+                    &batch,
+                    &[overlay_quad],
+                )
+                .expect("render_frame_with_overlay");
+            let mut bottom_ov = 0usize;
+            for py in 40..62 {
+                for px in 20..44 {
+                    let off = 8 + (py * 64 + px) * 4;
+                    if ov_bytes[off + 2] > 200 && ov_bytes[off + 3] > 200 {
+                        bottom_ov += 1;
+                    }
+                }
+            }
+            assert!(
+                bottom_ov > 100,
+                "{mode} expected GPU overlay quad in bottom half, found only {bottom_ov} pixels"
+            );
         }
     }
 }

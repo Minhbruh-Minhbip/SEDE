@@ -1,8 +1,8 @@
 //! Spine `.atlas` reader, writer, version detector (`3.8.75` vs `4.3.26`),
 //! and runtime 3.8 temporary atlas provisioning for 4.3 assets.
 
+use crate::vfs;
 use anyhow::{Context, Result};
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -437,17 +437,17 @@ pub struct RuntimeAtlasHandle {
 impl Drop for RuntimeAtlasHandle {
     fn drop(&mut self) {
         if let Some(ref dir) = self.temp_dir {
-            let _ = fs::remove_dir_all(dir);
+            let _ = vfs::remove_dir_all(dir);
         }
     }
 }
 
-/// Prepare an `.atlas` path readable by the bundled Spine 3.8 C++ runtime.
+/// Prepare a Spine 3.8 `.atlas` path on disk when a caller explicitly needs Spine 3.8 atlas text.
 /// If `atlas_src` is already Spine 3.8, returns it directly without creating temporary files.
 /// If `atlas_src` is Spine 4.x (`bounds:`, etc.), writes a temporary 3.8 `.atlas` and links/copies
 /// the referenced page PNGs into a temp directory cleaned up on drop.
 pub fn prepare_runtime_v38_atlas(atlas_src: &Path) -> Result<RuntimeAtlasHandle> {
-    let raw = fs::read_to_string(atlas_src)
+    let raw = vfs::read_to_string(atlas_src)
         .with_context(|| format!("Failed to read atlas {}", atlas_src.display()))?;
     if detect_atlas_version(&raw) == AtlasVersion::V38 {
         return Ok(RuntimeAtlasHandle {
@@ -460,26 +460,30 @@ pub fn prepare_runtime_v38_atlas(atlas_src: &Path) -> Result<RuntimeAtlasHandle>
     let rendered = doc.render(AtlasVersion::V38);
     let id = RUNTIME_ATLAS_COUNTER.fetch_add(1, Ordering::Relaxed);
     let temp_dir =
-        std::env::temp_dir().join(format!("spine-toolkit-atlas38-{}-{id}", std::process::id()));
-    fs::create_dir_all(&temp_dir)?;
+        vfs::temp_dir().join(format!("spine-toolkit-atlas38-{}-{id}", vfs::process_id()));
+    vfs::create_dir_all(&temp_dir)?;
 
     let file_name = atlas_src
         .file_name()
         .and_then(|s| s.to_str())
         .unwrap_or("atlas.atlas");
     let temp_atlas = temp_dir.join(file_name);
-    fs::write(&temp_atlas, rendered.as_bytes())?;
+    vfs::write(&temp_atlas, rendered.as_bytes())?;
 
     if let Some(src_dir) = atlas_src.parent() {
         for page in &doc.pages {
             let src_img = src_dir.join(&page.image);
-            if src_img.exists() {
+            if vfs::exists(&src_img) {
                 let dst_img = temp_dir.join(&page.image);
                 if let Some(parent) = dst_img.parent() {
-                    fs::create_dir_all(parent)?;
+                    vfs::create_dir_all(parent)?;
                 }
-                if fs::hard_link(&src_img, &dst_img).is_err() {
-                    fs::copy(&src_img, &dst_img).with_context(|| {
+                #[cfg(not(target_arch = "wasm32"))]
+                let linked = std::fs::hard_link(&src_img, &dst_img).is_ok();
+                #[cfg(target_arch = "wasm32")]
+                let linked = false;
+                if !linked {
+                    vfs::copy(&src_img, &dst_img).with_context(|| {
                         format!(
                             "Failed to copy texture {} to temp runtime dir",
                             src_img.display()
@@ -499,6 +503,7 @@ pub fn prepare_runtime_v38_atlas(atlas_src: &Path) -> Result<RuntimeAtlasHandle>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     #[test]
     fn roundtrip_43_and_38_atlas() {

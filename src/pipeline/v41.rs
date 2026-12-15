@@ -34,7 +34,10 @@ fn prune_constraint_refs(json: &mut Value, kind: &str, removed_names: &[String])
     if let Some(skins) = json.get_mut("skins").and_then(Value::as_array_mut) {
         for skin in skins {
             if let Some(arr) = skin.get_mut(kind).and_then(Value::as_array_mut) {
-                arr.retain(|v| !v.as_str().is_some_and(|s| removed_names.iter().any(|r| r == s)));
+                arr.retain(|v| {
+                    !v.as_str()
+                        .is_some_and(|s| removed_names.iter().any(|r| r == s))
+                });
             }
         }
     }

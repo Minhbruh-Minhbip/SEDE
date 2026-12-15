@@ -10,7 +10,9 @@
 use image::codecs::jpeg::JpegEncoder;
 use image::codecs::png::{CompressionType, FilterType, PngEncoder};
 use image::{ExtendedColorType, ImageEncoder};
+#[cfg(not(target_arch = "wasm32"))]
 use std::io::Write;
+#[cfg(not(target_arch = "wasm32"))]
 use std::process::{Command, Stdio};
 
 // ── Shared helpers ────────────────────────────────────────────────────────────
@@ -18,7 +20,7 @@ use std::process::{Command, Stdio};
 fn rgba_to_rgb(rgba: &[u8]) -> Vec<u8> {
     let px = rgba.len() / 4;
     let mut rgb = Vec::with_capacity(px * 3);
-    for chunk in rgba.chunks_exact(4) {
+    for chunk in rgba.as_chunks::<4>().0 {
         rgb.push(chunk[0]);
         rgb.push(chunk[1]);
         rgb.push(chunk[2]);
@@ -81,12 +83,7 @@ pub fn encode_png(
 
 // ── 2. JPEG Encoder ───────────────────────────────────────────────────────────
 
-pub fn encode_jpeg(
-    rgba: &[u8],
-    width: u32,
-    height: u32,
-    quality: u32,
-) -> Result<Vec<u8>, String> {
+pub fn encode_jpeg(rgba: &[u8], width: u32, height: u32, quality: u32) -> Result<Vec<u8>, String> {
     let rgb = rgba_to_rgb(rgba);
     let q = quality.clamp(1, 100) as u8;
     let mut out = Vec::new();
@@ -391,7 +388,7 @@ pub fn encode_psd(
         let mut g_plane = Vec::with_capacity(px);
         let mut b_plane = Vec::with_capacity(px);
         let mut a_plane = Vec::with_capacity(px);
-        for chunk in layer.rgba.chunks_exact(4) {
+        for chunk in layer.rgba.as_chunks::<4>().0 {
             r_plane.push(chunk[0]);
             g_plane.push(chunk[1]);
             b_plane.push(chunk[2]);
@@ -440,7 +437,7 @@ pub fn encode_psd(
             .name
             .bytes()
             .take(255)
-            .map(|b| if b >= 32 && b < 127 { b } else { b'_' })
+            .map(|b| if (32..127).contains(&b) { b } else { b'_' })
             .collect();
         extra.push(ascii_name.len() as u8);
         extra.extend_from_slice(&ascii_name);
@@ -498,7 +495,7 @@ pub fn encode_psd(
         Vec::with_capacity(px),
         Vec::with_capacity(px),
     ];
-    for chunk in composite_rgba.chunks_exact(4) {
+    for chunk in composite_rgba.as_chunks::<4>().0 {
         planes[0].push(chunk[0]);
         planes[1].push(chunk[1]);
         planes[2].push(chunk[2]);
@@ -587,14 +584,13 @@ fn encode_avi_raw_dib(rgba: &[u8], width: u32, height: u32, transparent: bool) -
                 out.push(rgba[i + 1]);
                 out.push(rgba[i]);
             }
-            for _ in 0..pad {
-                out.push(0);
-            }
+            out.resize(out.len() + pad, 0);
         }
         out
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn encode_avi(
     frames: &[Vec<u8>],
     width: u32,
@@ -639,12 +635,7 @@ pub fn encode_avi(
                 *b"00dc",
             ),
             AviEncoding::Jpeg => (*b"MJPG", u32::from_le_bytes(*b"MJPG"), 24, *b"00dc"),
-            AviEncoding::Raw => (
-                *b"DIB ",
-                0u32,
-                if transparent { 32 } else { 24 },
-                *b"00db",
-            ),
+            AviEncoding::Raw => (*b"DIB ", 0u32, if transparent { 32 } else { 24 }, *b"00db"),
         };
 
     let frame_count = encoded_frames.len() as u32;
@@ -653,7 +644,9 @@ pub fn encode_avi(
     let bi_size_image = if encoding == AviEncoding::Raw {
         max_frame_size as u32
     } else {
-        width.saturating_mul(height).saturating_mul(u32::from(bit_count / 8))
+        width
+            .saturating_mul(height)
+            .saturating_mul(u32::from(bit_count / 8))
     };
 
     // Build avih (56 bytes)
@@ -848,7 +841,7 @@ fn build_isobmff_video(
         mvhd_p.extend_from_slice(&0x0001_0000u32.to_be_bytes()); // rate 1.0
         mvhd_p.extend_from_slice(&0x0100u16.to_be_bytes()); // volume 1.0
         mvhd_p.extend_from_slice(&[0u8; 10]); // reserved
-        // unity 3x3 matrix
+                                              // unity 3x3 matrix
         for val in [
             0x0001_0000u32,
             0,
@@ -1037,7 +1030,8 @@ fn build_isobmff_video(
         build_moov(mdat_data_offset, false)
     };
 
-    let total_size = ftyp.len() + final_moov.len() + mdat_hdr_len as usize + mdat_payload_len as usize;
+    let total_size =
+        ftyp.len() + final_moov.len() + mdat_hdr_len as usize + mdat_payload_len as usize;
     let mut out = Vec::with_capacity(total_size);
     out.extend_from_slice(&ftyp);
     out.extend_from_slice(&final_moov);
@@ -1078,7 +1072,7 @@ fn encode_mov_raw(rgba: &[u8], transparent: bool) -> Vec<u8> {
     if transparent {
         // QuickTime 'raw ' 32-bit is big-endian ARGB top-to-bottom
         let mut out = Vec::with_capacity(rgba.len());
-        for c in rgba.chunks_exact(4) {
+        for c in rgba.as_chunks::<4>().0 {
             out.push(c[3]);
             out.push(c[0]);
             out.push(c[1]);
@@ -1090,6 +1084,7 @@ fn encode_mov_raw(rgba: &[u8], transparent: bool) -> Vec<u8> {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn encode_mov(
     frames: &[Vec<u8>],
     width: u32,
@@ -1245,8 +1240,8 @@ impl BitWriter {
 }
 
 fn build_h264_sps(even_w: u32, even_h: u32) -> Vec<u8> {
-    let mb_w = (even_w + 15) / 16;
-    let mb_h = (even_h + 15) / 16;
+    let mb_w = even_w.div_ceil(16);
+    let mb_h = even_h.div_ceil(16);
     let crop_right = (mb_w * 16 - even_w) / 2;
     let crop_bottom = (mb_h * 16 - even_h) / 2;
     let has_crop = crop_right > 0 || crop_bottom > 0;
@@ -1310,8 +1305,8 @@ fn encode_h264_ipcm_idr_avcc(
 ) -> Vec<u8> {
     let sw = src_w as usize;
     let sh = src_h as usize;
-    let mb_w = ((even_w + 15) / 16) as usize;
-    let mb_h = ((even_h + 15) / 16) as usize;
+    let mb_w = even_w.div_ceil(16) as usize;
+    let mb_h = even_h.div_ceil(16) as usize;
     let pad_w = mb_w * 16;
     let pad_h = mb_h * 16;
 
@@ -1326,7 +1321,11 @@ fn encode_h264_ipcm_idr_avcc(
         let sx = x.min(sw.saturating_sub(1));
         let sy = y.min(sh.saturating_sub(1));
         let i = (sy * sw + sx) * 4;
-        (i32::from(rgba[i]), i32::from(rgba[i + 1]), i32::from(rgba[i + 2]))
+        (
+            i32::from(rgba[i]),
+            i32::from(rgba[i + 1]),
+            i32::from(rgba[i + 2]),
+        )
     };
 
     for y in 0..pad_h {
@@ -1373,7 +1372,7 @@ fn encode_h264_ipcm_idr_avcc(
     for mby in 0..mb_h {
         for mbx in 0..mb_w {
             bw.write_ue(25); // mb_type = 25 (I_PCM)
-            // Copy 16x16 Y
+                             // Copy 16x16 Y
             let mut k = 0;
             for r in 0..16 {
                 let src = (mby * 16 + r) * pad_w + mbx * 16;
@@ -1405,6 +1404,18 @@ fn encode_h264_ipcm_idr_avcc(
     avcc_sample
 }
 
+#[cfg(target_arch = "wasm32")]
+fn try_encode_mp4_via_ffmpeg(
+    _frames: &[Vec<u8>],
+    _width: u32,
+    _height: u32,
+    _fps: u32,
+    _quality: u32,
+) -> Option<Vec<u8>> {
+    None
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn try_encode_mp4_via_ffmpeg(
     frames: &[Vec<u8>],
     width: u32,
@@ -1536,15 +1547,7 @@ pub fn encode_mp4(
         ftyp_p.extend_from_slice(b"avc1");
         ftyp_p.extend_from_slice(b"mp41");
 
-        return build_isobmff_video(
-            &ftyp_p,
-            false,
-            even_w,
-            even_h,
-            fps,
-            &sample_entry,
-            &samples,
-        );
+        return build_isobmff_video(&ftyp_p, false, even_w, even_h, fps, &sample_entry, &samples);
     }
 
     // Mp4Encoding::Mjpeg (mp4v + esds objectTypeIndication 0x6C = JPEG)
@@ -1594,15 +1597,7 @@ pub fn encode_mp4(
     ftyp_p.extend_from_slice(b"iso2");
     ftyp_p.extend_from_slice(b"mp41");
 
-    build_isobmff_video(
-        &ftyp_p,
-        false,
-        width,
-        height,
-        fps,
-        &sample_entry,
-        &samples,
-    )
+    build_isobmff_video(&ftyp_p, false, width, height, fps, &sample_entry, &samples)
 }
 
 #[cfg(test)]
@@ -1665,7 +1660,10 @@ mod tests {
 
         // PSD (layered)
         let layer = make_trimmed_psd_layer("body".to_owned(), 0, &f0, w, h).unwrap();
-        assert_eq!((layer.left, layer.top, layer.width, layer.height), (2, 2, w - 4, h - 4));
+        assert_eq!(
+            (layer.left, layer.top, layer.width, layer.height),
+            (2, 2, w - 4, h - 4)
+        );
         let psd = encode_psd(w, h, &[layer], &f0).unwrap();
         assert_eq!(&psd[..4], b"8BPS");
         assert_eq!(u16::from_be_bytes([psd[4], psd[5]]), 1);
@@ -1692,7 +1690,8 @@ mod tests {
         }
 
         // MP4 (H264 & MJPEG)
-        let mp4_h264 = encode_mp4(&[f0.clone(), f1.clone()], w, h, 30, Mp4Encoding::H264, 90).unwrap();
+        let mp4_h264 =
+            encode_mp4(&[f0.clone(), f1.clone()], w, h, 30, Mp4Encoding::H264, 90).unwrap();
         assert_eq!(&mp4_h264[4..8], b"ftyp");
         assert!(mp4_h264.windows(4).any(|c| c == b"avc1"));
         assert!(mp4_h264.windows(4).any(|c| c == b"avcC"));

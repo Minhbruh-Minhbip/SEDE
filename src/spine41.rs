@@ -1,265 +1,4 @@
-//! Native Spine 4.1 FFI bindings backed by `spine-4.1-godot` (`src/spine41_wrapper.h/.cpp`).
-
-use std::ffi::CStr;
-
-pub(crate) mod ffi {
-    #![allow(non_camel_case_types, dead_code, improper_ctypes)]
-
-    use crate::ffi::{
-        SpineAnimInfo, SpineAtlasRegionInfo, SpineBoneInfo, SpineRenderCmd, SpineSkinAttachmentInfo,
-        SpineSkinInfo, SpineSlotInfo, SpineVertex,
-    };
-    use std::os::raw::{c_char, c_float, c_int, c_uchar, c_ushort};
-
-    #[repr(C)]
-    pub struct Spine41Atlas {
-        _priv: [u8; 0],
-    }
-
-    #[repr(C)]
-    pub struct Spine41SkeletonData {
-        _priv: [u8; 0],
-    }
-
-    #[repr(C)]
-    pub struct Spine41Skeleton {
-        _priv: [u8; 0],
-    }
-
-    #[repr(C)]
-    pub struct Spine41AnimStateData {
-        _priv: [u8; 0],
-    }
-
-    #[repr(C)]
-    pub struct Spine41AnimState {
-        _priv: [u8; 0],
-    }
-
-    extern "C" {
-        pub fn spine41_last_error() -> *const c_char;
-        pub fn spine41_free_string(ptr: *mut c_char);
-
-        // Atlas
-        pub fn spine41_atlas_load(atlas_path: *const c_char) -> *mut Spine41Atlas;
-        pub fn spine41_atlas_free(atlas: *mut Spine41Atlas);
-        pub fn spine41_atlas_get_page_count(atlas: *mut Spine41Atlas) -> c_int;
-        pub fn spine41_atlas_get_page_path(
-            atlas: *mut Spine41Atlas,
-            page_index: c_int,
-        ) -> *const c_char;
-        pub fn spine41_atlas_set_page_size(
-            atlas: *mut Spine41Atlas,
-            page_index: c_int,
-            width: c_int,
-            height: c_int,
-        ) -> c_int;
-
-        // Skeleton data
-        pub fn spine41_skeleton_data_load_binary(
-            atlas: *mut Spine41Atlas,
-            skel_path: *const c_char,
-        ) -> *mut Spine41SkeletonData;
-        pub fn spine41_skeleton_data_load_binary_bytes(
-            atlas: *mut Spine41Atlas,
-            bytes: *const c_uchar,
-            length: c_int,
-        ) -> *mut Spine41SkeletonData;
-        pub fn spine41_skeleton_data_load_internal_json(
-            atlas: *mut Spine41Atlas,
-            json_text: *const c_char,
-        ) -> *mut Spine41SkeletonData;
-        pub fn spine41_skeleton_data_free(data: *mut Spine41SkeletonData);
-        pub fn spine41_skeleton_data_version(data: *mut Spine41SkeletonData) -> *const c_char;
-        pub fn spine41_skeleton_data_is_nonessential(data: *mut Spine41SkeletonData) -> c_int;
-
-        // Skeleton instance
-        pub fn spine41_skeleton_create(data: *mut Spine41SkeletonData) -> *mut Spine41Skeleton;
-        pub fn spine41_skeleton_free(sk: *mut Spine41Skeleton);
-        pub fn spine41_skeleton_update_world_transform(sk: *mut Spine41Skeleton);
-        pub fn spine41_skeleton_set_to_setup_pose(sk: *mut Spine41Skeleton);
-        pub fn spine41_skeleton_set_skins(
-            sk: *mut Spine41Skeleton,
-            skin_names: *const *const c_char,
-            count: c_int,
-        ) -> c_int;
-
-        // Inspection
-        pub fn spine41_skeleton_get_bone_count(sk: *mut Spine41Skeleton) -> c_int;
-        pub fn spine41_skeleton_get_slot_count(sk: *mut Spine41Skeleton) -> c_int;
-        pub fn spine41_skeleton_get_skin_count(data: *mut Spine41SkeletonData) -> c_int;
-        pub fn spine41_skeleton_get_anim_count(data: *mut Spine41SkeletonData) -> c_int;
-
-        pub fn spine41_skeleton_get_bones(
-            sk: *mut Spine41Skeleton,
-            out: *mut SpineBoneInfo,
-            max: c_int,
-        ) -> c_int;
-        pub fn spine41_skeleton_data_get_ik_bone_flags(
-            data: *mut Spine41SkeletonData,
-            out_flags: *mut c_int,
-            max_bones: c_int,
-        ) -> c_int;
-        pub fn spine41_skeleton_get_slots(
-            sk: *mut Spine41Skeleton,
-            out: *mut SpineSlotInfo,
-            max: c_int,
-        ) -> c_int;
-        pub fn spine41_skeleton_get_skins(
-            data: *mut Spine41SkeletonData,
-            out: *mut SpineSkinInfo,
-            max: c_int,
-        ) -> c_int;
-        pub fn spine41_skeleton_get_anims(
-            data: *mut Spine41SkeletonData,
-            out: *mut SpineAnimInfo,
-            max: c_int,
-        ) -> c_int;
-        pub fn spine41_skeleton_data_get_skin_attachment_count(
-            data: *mut Spine41SkeletonData,
-        ) -> c_int;
-        pub fn spine41_skeleton_data_get_skin_attachments(
-            data: *mut Spine41SkeletonData,
-            out: *mut SpineSkinAttachmentInfo,
-            max: c_int,
-        ) -> c_int;
-        pub fn spine41_skeleton_data_find_region(
-            data: *mut Spine41SkeletonData,
-            region_name: *const c_char,
-            out: *mut SpineAtlasRegionInfo,
-        ) -> c_int;
-
-        // Bone / Slot mutations
-        pub fn spine41_bone_set_x(
-            sk: *mut Spine41Skeleton,
-            bone: *const c_char,
-            v: c_float,
-        ) -> c_int;
-        pub fn spine41_bone_set_y(
-            sk: *mut Spine41Skeleton,
-            bone: *const c_char,
-            v: c_float,
-        ) -> c_int;
-        pub fn spine41_bone_set_rotation(
-            sk: *mut Spine41Skeleton,
-            bone: *const c_char,
-            v: c_float,
-        ) -> c_int;
-        pub fn spine41_bone_set_scale_x(
-            sk: *mut Spine41Skeleton,
-            bone: *const c_char,
-            v: c_float,
-        ) -> c_int;
-        pub fn spine41_bone_set_scale_y(
-            sk: *mut Spine41Skeleton,
-            bone: *const c_char,
-            v: c_float,
-        ) -> c_int;
-        pub fn spine41_bone_set_pose_transform(
-            sk: *mut Spine41Skeleton,
-            bone: *const c_char,
-            x: c_float,
-            y: c_float,
-            rotation: c_float,
-            scale_x: c_float,
-            scale_y: c_float,
-        ) -> c_int;
-        pub fn spine41_bone_set_shear_x(
-            sk: *mut Spine41Skeleton,
-            bone: *const c_char,
-            v: c_float,
-        ) -> c_int;
-        pub fn spine41_bone_set_shear_y(
-            sk: *mut Spine41Skeleton,
-            bone: *const c_char,
-            v: c_float,
-        ) -> c_int;
-        pub fn spine41_bone_set_length(
-            data: *mut Spine41SkeletonData,
-            bone: *const c_char,
-            v: c_float,
-        ) -> c_int;
-
-        pub fn spine41_slot_set_color(
-            sk: *mut Spine41Skeleton,
-            slot: *const c_char,
-            r: c_float,
-            g: c_float,
-            b: c_float,
-            a: c_float,
-        ) -> c_int;
-        pub fn spine41_slot_set_attachment(
-            sk: *mut Spine41Skeleton,
-            slot: *const c_char,
-            attachment_name: *const c_char,
-        ) -> c_int;
-
-        // Animation state
-        pub fn spine41_anim_state_data_create(
-            data: *mut Spine41SkeletonData,
-        ) -> *mut Spine41AnimStateData;
-        pub fn spine41_anim_state_data_free(d: *mut Spine41AnimStateData);
-        pub fn spine41_anim_state_create(
-            data: *mut Spine41AnimStateData,
-        ) -> *mut Spine41AnimState;
-        pub fn spine41_anim_state_free(state: *mut Spine41AnimState);
-
-        pub fn spine41_anim_state_set_animation(
-            state: *mut Spine41AnimState,
-            anim_name: *const c_char,
-            loop_: c_int,
-        ) -> c_int;
-        pub fn spine41_anim_state_set_animation_at(
-            state: *mut Spine41AnimState,
-            sk: *mut Spine41Skeleton,
-            anim_name: *const c_char,
-            loop_: c_int,
-            start_time: c_float,
-        ) -> c_int;
-        pub fn spine41_anim_state_set_time(
-            state: *mut Spine41AnimState,
-            sk: *mut Spine41Skeleton,
-            anim_name: *const c_char,
-            time: c_float,
-        ) -> c_int;
-        pub fn spine41_anim_state_update(state: *mut Spine41AnimState, delta: c_float);
-        pub fn spine41_anim_state_apply(state: *mut Spine41AnimState, sk: *mut Spine41Skeleton);
-
-        // Export & internal reconstruction
-        pub fn spine41_export_binary_ex(
-            data: *mut Spine41SkeletonData,
-            out_path: *const c_char,
-            nonessential: c_int,
-            version_override: *const c_char,
-        ) -> c_int;
-        pub fn spine41_export_internal_json(
-            data: *mut Spine41SkeletonData,
-            out_len: *mut usize,
-        ) -> *mut c_char;
-
-        // Renderer feed
-        pub fn spine41_skeleton_get_render_commands(
-            sk: *mut Spine41Skeleton,
-            vbuf: *mut SpineVertex,
-            vcap: c_int,
-            ibuf: *mut c_ushort,
-            icap: c_int,
-            cbuf: *mut SpineRenderCmd,
-            ccap: c_int,
-        ) -> c_int;
-    }
-}
-
-pub(crate) fn last_error() -> String {
-    unsafe {
-        let ptr = ffi::spine41_last_error();
-        if ptr.is_null() {
-            String::new()
-        } else {
-            CStr::from_ptr(ptr).to_string_lossy().into_owned()
-        }
-    }
-}
+//! Spine 4.1 pure-Rust regression and round-trip verification tests.
 
 #[cfg(test)]
 mod tests {
@@ -434,7 +173,12 @@ mod tests {
                 continue;
             }
             let sample_times = if oa.duration > 1e-4 {
-                vec![0.0, oa.duration * 0.25, oa.duration * 0.5, oa.duration * 0.9]
+                vec![
+                    0.0,
+                    oa.duration * 0.25,
+                    oa.duration * 0.5,
+                    oa.duration * 0.9,
+                ]
             } else {
                 vec![0.0]
             };
@@ -599,13 +343,22 @@ mod tests {
         let fixture_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("4.1.x export data test");
         let mut jsons = Vec::new();
         collect_files_with_ext(&fixture_root, "json", &mut jsons)?;
-        assert_eq!(jsons.len(), 5, "Expected 5 Spine 4.1 .json files in test dataset");
+        assert_eq!(
+            jsons.len(),
+            5,
+            "Expected 5 Spine 4.1 .json files in test dataset"
+        );
 
         let temp = tempfile::tempdir()?;
         let mut seen_json_tags = Vec::new();
         for (idx, json_path) in jsons.iter().enumerate() {
             let (ver, raw) = detect_skeleton_version(json_path)?;
-            assert_eq!(ver, SpineVersion::V41, "Expected V41 for {}", json_path.display());
+            assert_eq!(
+                ver,
+                SpineVersion::V41,
+                "Expected V41 for {}",
+                json_path.display()
+            );
             let tag = raw.expect("4.1 json should carry exact version tag");
             assert!(tag.starts_with("4.1."), "unexpected tag {tag}");
             seen_json_tags.push(tag);
@@ -614,8 +367,9 @@ mod tests {
             let atlas = matching_atlas(json_path)
                 .unwrap_or_else(|| panic!("Missing companion atlas for {}", json_path.display()));
             let atlas_str = atlas.to_string_lossy().into_owned();
-            let asset = SpineAsset::load(json_path, Some(&atlas_str))
-                .with_context(|| format!("Failed to load Spine 4.1 JSON {}", json_path.display()))?;
+            let asset = SpineAsset::load(json_path, Some(&atlas_str)).with_context(|| {
+                format!("Failed to load Spine 4.1 JSON {}", json_path.display())
+            })?;
             assert_eq!(asset.spine_version, SpineVersion::V41);
             assert!(asset.skel.bone_count() > 0);
             let setup_batches = preview::sample_frame(&asset);
@@ -1032,11 +786,8 @@ bounds:24,0,8,8
             }
         });
 
-        let asset1 = SpineAsset::load_internal_json_v41(
-            &atlas_str,
-            &full_doc,
-            Some("4.1.21".to_owned()),
-        )?;
+        let asset1 =
+            SpineAsset::load_internal_json_v41(&atlas_str, &full_doc, Some("4.1.21".to_owned()))?;
 
         // Export binary with nonessential=true AND nonessential=false
         let bin_noness = temp.path().join("all_features_noness.skel");
@@ -1054,7 +805,10 @@ bounds:24,0,8,8
 
         let hdr_noness = parse_skel_41_header(&fs::read(&bin_noness)?)?;
         assert_eq!(hdr_noness.version, SPINE_41_LATEST_VERSION);
-        assert_eq!(hdr_noness.hash, [0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef]);
+        assert_eq!(
+            hdr_noness.hash,
+            [0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef]
+        );
         assert!(hdr_noness.nonessential);
         assert_eq!(hdr_noness.fps, Some(60.0));
         assert_eq!(hdr_noness.images_path.as_deref(), Some("./images/"));
@@ -1134,7 +888,10 @@ bounds:24,0,8,8
         let doc38 = crate::codec_v41::convert_41_to_38(&doc41);
 
         // Verify all converted 3.8 curves have cx1/cx2 strictly within [0.0, 1.0]
-        if let Some(anims) = doc38.get("animations").and_then(serde_json::Value::as_object) {
+        if let Some(anims) = doc38
+            .get("animations")
+            .and_then(serde_json::Value::as_object)
+        {
             fn check_curves(v: &serde_json::Value) {
                 match v {
                     serde_json::Value::Object(map) => {
@@ -1175,7 +932,7 @@ bounds:24,0,8,8
             .data
             .export_binary_with_options(bin38_path.to_str().unwrap(), true)?;
 
-        // Reload exported 3.8.75 binary via official spine-cpp 3.8 SkeletonBinary
+        // Reload exported 3.8.75 binary via the pure-Rust Spine 3.8 binary reader
         let reloaded_bin = SpineAsset::load(&bin38_path, Some(atlas_str))?;
         assert_eq!(reloaded_bin.data.bone_count(), asset41.data.bone_count());
         assert_eq!(reloaded_bin.skel.slot_count(), asset41.skel.slot_count());
@@ -1197,17 +954,32 @@ bounds:24,0,8,8
         let mut meshes_non_32 = 0usize;
         if let Some(skins) = rt_doc.get("skins").and_then(serde_json::Value::as_array) {
             for skin in skins {
-                if let Some(atts) = skin.get("attachments").and_then(serde_json::Value::as_object) {
+                if let Some(atts) = skin
+                    .get("attachments")
+                    .and_then(serde_json::Value::as_object)
+                {
                     for slot_atts in atts.values() {
                         if let Some(slot_map) = slot_atts.as_object() {
                             for att in slot_map.values() {
-                                if att.get("type").and_then(serde_json::Value::as_str) == Some("mesh") {
+                                if att.get("type").and_then(serde_json::Value::as_str)
+                                    == Some("mesh")
+                                {
                                     meshes_checked += 1;
-                                    if att.get("edges").and_then(serde_json::Value::as_array).is_some_and(|e| !e.is_empty()) {
+                                    if att
+                                        .get("edges")
+                                        .and_then(serde_json::Value::as_array)
+                                        .is_some_and(|e| !e.is_empty())
+                                    {
                                         meshes_with_edges += 1;
                                     }
-                                    let w = att.get("width").and_then(serde_json::Value::as_f64).unwrap_or(0.0);
-                                    let h = att.get("height").and_then(serde_json::Value::as_f64).unwrap_or(0.0);
+                                    let w = att
+                                        .get("width")
+                                        .and_then(serde_json::Value::as_f64)
+                                        .unwrap_or(0.0);
+                                    let h = att
+                                        .get("height")
+                                        .and_then(serde_json::Value::as_f64)
+                                        .unwrap_or(0.0);
                                     assert!(w > 0.0 && h > 0.0);
                                     if (w - 32.0).abs() > 0.5 || (h - 32.0).abs() > 0.5 {
                                         meshes_non_32 += 1;
@@ -1220,8 +992,14 @@ bounds:24,0,8,8
             }
         }
         assert!(meshes_checked > 0, "expected meshes in Collection");
-        assert_eq!(meshes_with_edges, meshes_checked, "all meshes should have valid hull edges");
-        assert!(meshes_non_32 > 0, "meshes should use real atlas region dimensions instead of 32x32");
+        assert_eq!(
+            meshes_with_edges, meshes_checked,
+            "all meshes should have valid hull edges"
+        );
+        assert!(
+            meshes_non_32 > 0,
+            "meshes should use real atlas region dimensions instead of 32x32"
+        );
         Ok(())
     }
 }

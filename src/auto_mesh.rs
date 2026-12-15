@@ -64,11 +64,11 @@ fn solve_3x3(mut m: [[f64; 3]; 3], mut rhs: [f64; 3]) -> Option<[f64; 3]> {
     for col in 0..3 {
         let mut pivot_row = col;
         let mut max_val = m[col][col].abs();
-        for r in (col + 1)..3 {
-            let v = m[r][col].abs();
+        for (offset, row) in m.iter().enumerate().skip(col + 1) {
+            let v = row[col].abs();
             if v > max_val {
                 max_val = v;
-                pivot_row = r;
+                pivot_row = offset;
             }
         }
         if max_val < 1e-12 {
@@ -144,7 +144,7 @@ pub fn extract_transform(
         .map(|arr| arr.iter().filter_map(Value::as_f64).collect())
         .unwrap_or_default();
 
-    if uvs.len() >= 6 && uvs.len() == verts.len() && uvs.len() % 2 == 0 {
+    if uvs.len() >= 6 && uvs.len() == verts.len() && uvs.len().is_multiple_of(2) {
         let has_wh = att.contains_key("width") && att.contains_key("height");
         let w = att
             .get("width")
@@ -871,7 +871,7 @@ pub fn is_weighted_mesh_obj(obj: &Map<String, Value>) -> bool {
         .and_then(Value::as_array)
         .map_or(0, Vec::len);
     let uv_len = obj.get("uvs").and_then(Value::as_array).map_or(0, Vec::len);
-    (uv_len > 0 && vert_len != uv_len) || vert_len % 2 != 0
+    (uv_len > 0 && vert_len != uv_len) || !vert_len.is_multiple_of(2)
 }
 
 pub fn mesh_to_region_attachment(
@@ -1191,10 +1191,7 @@ pub fn triangulate_constrained(
 }
 
 /// Fit an affine map `u = a0 + a1*vx + a2*vy`, `v = b0 + b1*vx + b2*vy` from current mesh vertices & UVs.
-pub fn fit_local_to_uv(
-    vertices: &[[f64; 2]],
-    uvs: &[[f64; 2]],
-) -> Option<([f64; 3], [f64; 3])> {
+pub fn fit_local_to_uv(vertices: &[[f64; 2]], uvs: &[[f64; 2]]) -> Option<([f64; 3], [f64; 3])> {
     if vertices.len() < 3 || vertices.len() != uvs.len() {
         return None;
     }
@@ -1234,7 +1231,9 @@ pub fn parse_mesh_topology(att: &Value) -> Result<MeshTopology, String> {
         .as_object()
         .ok_or_else(|| "Attachment is not a valid JSON object.".to_owned())?;
     if obj.get("type").and_then(Value::as_str) == Some("linkedmesh") {
-        return Err("Cannot edit topology of a Linked Mesh directly; edit its parent mesh.".to_owned());
+        return Err(
+            "Cannot edit topology of a Linked Mesh directly; edit its parent mesh.".to_owned(),
+        );
     }
     if is_weighted_mesh_obj(obj) {
         return Err("Editing topology of weighted meshes is not yet supported.".to_owned());
@@ -1251,11 +1250,15 @@ pub fn parse_mesh_topology(att: &Value) -> Result<MeshTopology, String> {
         return Err("Invalid unweighted mesh vertex/UV arrays.".to_owned());
     }
     let vertices: Vec<[f64; 2]> = verts_raw
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|p| [p[0].as_f64().unwrap_or(0.0), p[1].as_f64().unwrap_or(0.0)])
         .collect();
     let uvs: Vec<[f64; 2]> = uvs_raw
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|p| [p[0].as_f64().unwrap_or(0.0), p[1].as_f64().unwrap_or(0.0)])
         .collect();
     let n = vertices.len();
@@ -1269,7 +1272,7 @@ pub fn parse_mesh_topology(att: &Value) -> Result<MeshTopology, String> {
     let mut user_edges = Vec::new();
     let mut seen: HashSet<(usize, usize)> = HashSet::new();
     if let Some(edges_arr) = obj.get("edges").and_then(Value::as_array) {
-        for pair in edges_arr.chunks_exact(2) {
+        for pair in edges_arr.as_chunks::<2>().0 {
             let a = (pair[0].as_u64().unwrap_or(0) / 2) as usize;
             let b = (pair[1].as_u64().unwrap_or(0) / 2) as usize;
             if a < n && b < n && a != b && !is_hull_edge(a, b, hull) {
@@ -1289,7 +1292,11 @@ pub fn parse_mesh_topology(att: &Value) -> Result<MeshTopology, String> {
     })
 }
 
-pub fn write_mesh_topology(att: &mut Value, topo: &MeshTopology, retriangulate: bool) -> Result<(), String> {
+pub fn write_mesh_topology(
+    att: &mut Value,
+    topo: &MeshTopology,
+    retriangulate: bool,
+) -> Result<(), String> {
     let obj = att
         .as_object_mut()
         .ok_or_else(|| "Attachment is not a valid JSON object.".to_owned())?;
@@ -1478,7 +1485,8 @@ pub fn mesh_generate_grid(att: &mut Value, density: i32) -> Result<usize, String
     // Remove previous non-hull vertices and user edges referencing them
     topo.vertices.truncate(topo.hull);
     topo.uvs.truncate(topo.hull);
-    topo.user_edges.retain(|e| e[0] < topo.hull && e[1] < topo.hull);
+    topo.user_edges
+        .retain(|e| e[0] < topo.hull && e[1] < topo.hull);
 
     let mut min_x = f64::INFINITY;
     let mut min_y = f64::INFINITY;
@@ -1572,10 +1580,15 @@ mod tests {
             .filter_map(|v| v.as_u64().map(|x| x as usize))
             .collect();
         assert!(tris.len() >= 12);
-        let has_edge = tris.chunks_exact(3).any(|t| {
-            tri_has_edge([t[0], t[1], t[2]], canon_edge(0, 5))
-        });
-        assert!(has_edge, "Constrained triangulation must preserve manual edge (0,5)");
+        let has_edge = tris
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .any(|t| tri_has_edge([t[0], t[1], t[2]], canon_edge(0, 5)));
+        assert!(
+            has_edge,
+            "Constrained triangulation must preserve manual edge (0,5)"
+        );
 
         // Modify vertex with deformed=false updates UVs; with deformed=true keeps UVs fixed
         let uvs_before = mesh["uvs"].clone();
@@ -1583,7 +1596,10 @@ mod tests {
         assert_ne!(mesh["uvs"], uvs_before, "Deformed=false must recompute UVs");
         let uvs_after_cutout = mesh["uvs"].clone();
         mesh_modify_vertices(&mut mesh, &[(5, 34.0, -10.0)], true).unwrap();
-        assert_eq!(mesh["uvs"], uvs_after_cutout, "Deformed=true must keep UVs fixed");
+        assert_eq!(
+            mesh["uvs"], uvs_after_cutout,
+            "Deformed=true must keep UVs fixed"
+        );
 
         // Split hull edge 0 -> inserts at index 1, hull becomes 5
         let inserted = mesh_create_vertex(&mut mesh, 0.0, -50.0, Some(0), None).unwrap();

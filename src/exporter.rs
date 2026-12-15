@@ -1,8 +1,8 @@
 //! Exporter module – serialize the modified skeleton back to disk and copy textures.
 
 use crate::loader::SpineAsset;
+use crate::vfs;
 use anyhow::{bail, Context, Result};
-use std::fs;
 use std::path::{Path, PathBuf};
 
 /// Output format for `export`.
@@ -42,7 +42,7 @@ pub fn export(
     original_skeleton_path: &Path,
     opts: ExportOptions<'_>,
 ) -> Result<Vec<PathBuf>> {
-    fs::create_dir_all(opts.out_dir).context("Failed to create output directory")?;
+    vfs::create_dir_all(opts.out_dir).context("Failed to create output directory")?;
 
     let stem = original_skeleton_path
         .file_stem()
@@ -84,7 +84,7 @@ pub fn export(
     Ok(written)
 }
 
-/// Export a Spine 4.1 `.skel` file through `spine-4.1-godot` (`Spine41BinaryWriter`),
+/// Export a Spine 4.1 `.skel` file through the pure-Rust Spine 4.1 binary writer,
 /// targeting the latest Spine 4.1.x format version (`4.1.24`) by default.
 pub fn export_v41(
     skeleton_path: &Path,
@@ -94,13 +94,13 @@ pub fn export_v41(
 ) -> Result<Vec<PathBuf>> {
     let resolved_atlas: Option<PathBuf> = atlas_path.map(Path::to_path_buf).or_else(|| {
         let sibling = skeleton_path.with_extension("atlas");
-        if sibling.is_file() {
+        if vfs::is_file(&sibling) {
             return Some(sibling);
         }
         skeleton_path.parent().and_then(|parent| {
-            fs::read_dir(parent)
+            vfs::read_dir(parent)
                 .ok()?
-                .filter_map(|entry| entry.ok())
+                .into_iter()
                 .map(|entry| entry.path())
                 .find(|path| path.extension().and_then(|ext| ext.to_str()) == Some("atlas"))
         })
@@ -141,10 +141,10 @@ pub fn copy_atlas_and_textures_for_version(
     out_dir: &Path,
     target_version: Option<crate::atlas_io::AtlasVersion>,
 ) -> Result<Vec<PathBuf>> {
-    fs::create_dir_all(out_dir).context("Failed to create output directory")?;
+    vfs::create_dir_all(out_dir).context("Failed to create output directory")?;
     let mut written = Vec::new();
     let atlas_dst = out_dir.join(atlas_src.file_name().unwrap_or_default());
-    let atlas_text = fs::read_to_string(atlas_src)
+    let atlas_text = vfs::read_to_string(atlas_src)
         .with_context(|| format!("Read atlas {}", atlas_src.display()))?;
 
     let rendered = match target_version {
@@ -158,10 +158,10 @@ pub fn copy_atlas_and_textures_for_version(
     };
 
     if let Some(text) = rendered {
-        fs::write(&atlas_dst, text.as_bytes())
+        vfs::write(&atlas_dst, text.as_bytes())
             .with_context(|| format!("Write converted atlas {}", atlas_dst.display()))?;
     } else {
-        fs::copy(atlas_src, &atlas_dst)
+        vfs::copy(atlas_src, &atlas_dst)
             .with_context(|| format!("Copy atlas {}", atlas_src.display()))?;
     }
     written.push(atlas_dst);
@@ -169,12 +169,12 @@ pub fn copy_atlas_and_textures_for_version(
     if let Some(atlas_dir) = atlas_src.parent() {
         for png_name in parse_atlas_pages(&atlas_text) {
             let png_src = atlas_dir.join(&png_name);
-            if png_src.exists() {
+            if vfs::exists(&png_src) {
                 let png_dst = out_dir.join(&png_name);
                 if let Some(parent) = png_dst.parent() {
-                    fs::create_dir_all(parent)?;
+                    vfs::create_dir_all(parent)?;
                 }
-                fs::copy(&png_src, &png_dst)
+                vfs::copy(&png_src, &png_dst)
                     .with_context(|| format!("Copy texture {}", png_src.display()))?;
                 written.push(png_dst);
             }
@@ -192,23 +192,25 @@ fn parse_atlas_pages(atlas_text: &str) -> Vec<String> {
 
 use crate::loader::SpineAsset as SA;
 
+/// Optional transform callback applied to each loaded asset during [`batch_export`].
+pub type BatchTransformFn = Box<dyn Fn(&SA) -> Result<()>>;
+
 /// Batch-export all Spine JSON/skel files in `in_dir` into `out_dir`.
 /// Optionally applies `transform` to each loaded asset before exporting.
 pub fn batch_export(
     in_dir: &Path,
     out_dir: &Path,
     format: ExportFormat,
-    transform: Option<Box<dyn Fn(&SA) -> Result<()>>>,
+    transform: Option<BatchTransformFn>,
 ) -> Result<()> {
-    fs::create_dir_all(out_dir)?;
+    vfs::create_dir_all(out_dir)?;
 
     let extensions = ["json", "skel", "spine"];
     let mut count = 0;
 
-    for entry in fs::read_dir(in_dir)? {
-        let entry = entry?;
+    for entry in vfs::read_dir(in_dir)? {
         let path = entry.path();
-        if !path.is_file() {
+        if !entry.is_file() {
             continue;
         }
 
@@ -252,7 +254,7 @@ pub fn batch_export(
 
         // Find companion atlas in same directory
         let atlas_path = path.with_extension("atlas");
-        let atlas_opt = if atlas_path.exists() {
+        let atlas_opt = if vfs::exists(&atlas_path) {
             Some(atlas_path.as_path())
         } else {
             None

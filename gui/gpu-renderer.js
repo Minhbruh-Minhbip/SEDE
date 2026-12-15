@@ -8,31 +8,332 @@
 
   const STORAGE_KEY = "spineToolkitRendererMode";
   const BYTES_PER_VERTEX = 20; // f32 x, f32 y, f32 u, f32 v, u32 rgba8
+  const RING_SEGS = 14;
+  const RING_COS = new Float32Array(RING_SEGS);
+  const RING_SIN = new Float32Array(RING_SEGS);
+  for (let i = 0; i < RING_SEGS; i += 1) {
+    const a = (i / RING_SEGS) * Math.PI * 2;
+    RING_COS[i] = Math.cos(a);
+    RING_SIN[i] = Math.sin(a);
+  }
+  const SOFTWARE_GPU_RE = /swiftshader|microsoft basic render|llvmpipe|softpipe|mesa offscreen|software rasterizer|warp/i;
 
   function packRgbaBytes(r, g, b, aByte) {
-    return ((aByte & 255) << 24) | ((b & 255) << 16) | ((g & 255) << 8) | (r & 255);
+    return (((aByte & 255) << 24) | ((b & 255) << 16) | ((g & 255) << 8) | (r & 255)) >>> 0;
+  }
+
+  function packRgbaFloat(r, g, b, aFloat) {
+    const aByte = Math.max(0, Math.min(255, Math.round(aFloat * 255)));
+    return packRgbaBytes(r, g, b, aByte);
   }
 
   function ensureStaging(staging, vertexCount, indexCount) {
     if (!staging.vBuf || staging.vCap < vertexCount) {
-      staging.vCap = Math.max(4096, vertexCount * 2);
-      staging.vBuf = new ArrayBuffer(staging.vCap * BYTES_PER_VERTEX);
-      staging.vF32 = new Float32Array(staging.vBuf);
-      staging.vU32 = new Uint32Array(staging.vBuf);
-      staging.vU8 = new Uint8Array(staging.vBuf);
+      const nextCap = Math.max(4096, vertexCount * 2);
+      const nextBuf = new ArrayBuffer(nextCap * BYTES_PER_VERTEX);
+      if (staging.vU8 && staging.vCap > 0) {
+        new Uint8Array(nextBuf).set(staging.vU8);
+      }
+      staging.vCap = nextCap;
+      staging.vBuf = nextBuf;
+      staging.vF32 = new Float32Array(nextBuf);
+      staging.vU32 = new Uint32Array(nextBuf);
+      staging.vU8 = new Uint8Array(nextBuf);
     }
     const alignedIndices = (Math.max(4096, indexCount * 2) + 1) & ~1;
     if (!staging.iU16 || staging.iCap < indexCount) {
+      const nextI = new Uint16Array(alignedIndices);
+      if (staging.iU16) nextI.set(staging.iU16);
       staging.iCap = alignedIndices;
-      staging.iU16 = new Uint16Array(alignedIndices);
+      staging.iU16 = nextI;
     }
   }
 
   /**
-   * Zero-allocation-per-vertex command packer: writes directly into reusable typed
-   * arrays (`staging.vF32`/`vU32`/`iU16`) and merges adjacent compatible runs.
+   * Append GPU-triangulated bone wedges, IK outlines, crosshairs, joint rings,
+   * and mesh wireframes/vertices directly into the staging buffer (pageIndex -1).
    */
-  function packRenderCommands(staging, batches, viewportTransform, showImages, showAxes) {
+  function appendGpuOverlayGeometry(staging, drawList, vCursor, iCursor, overlaySpec, viewportTransform) {
+    if (!overlaySpec || !viewportTransform || !(viewportTransform.scale > 0)) {
+      return { vCursor, iCursor };
+    }
+    const bones = overlaySpec.bones;
+    const mesh = overlaySpec.mesh;
+    const hasBones = Array.isArray(bones) && bones.length > 0;
+    const hasMesh = Boolean(mesh && (mesh.edges?.length || mesh.vertices?.length));
+    if (!hasBones && !hasMesh) return { vCursor, iCursor };
+
+    const invScale = 1 / Math.max(1e-5, viewportTransform.scale);
+    const uiScale = overlaySpec.uiScale || 1;
+    const px = uiScale * invScale;
+
+    let cmdVertStart = vCursor;
+    let cmdIdxStart = iCursor;
+    let curGroupVerts = 0;
+
+    const flushCmd = () => {
+      if (iCursor > cmdIdxStart) {
+        drawList.push({
+          pageIndex: -1,
+          blendMode: 0,
+          firstVertByte: cmdVertStart * BYTES_PER_VERTEX,
+          vertByteLen: curGroupVerts * BYTES_PER_VERTEX,
+          firstIndex: cmdIdxStart,
+          indexCount: iCursor - cmdIdxStart,
+        });
+      }
+      cmdVertStart = vCursor;
+      cmdIdxStart = iCursor;
+      curGroupVerts = 0;
+    };
+
+    const reserve = (nv, ni) => {
+      if (curGroupVerts + nv > 60000) flushCmd();
+      if (vCursor + nv > staging.vCap || iCursor + ni > staging.iCap) {
+        ensureStaging(staging, vCursor + nv + 2048, iCursor + ni + 4096);
+      }
+    };
+
+    const pushSegment = (x0, y0, x1, y1, halfThick, colorU32) => {
+      const dx = x1 - x0;
+      const dy = y1 - y0;
+      const len = Math.hypot(dx, dy);
+      if (len < 1e-6) return;
+      const nx = (-dy / len) * halfThick;
+      const ny = (dx / len) * halfThick;
+      reserve(4, 6);
+      const { vF32, vU32, iU16 } = staging;
+      const lb = curGroupVerts;
+      let b5 = vCursor * 5;
+      vF32[b5] = x0 + nx; vF32[b5 + 1] = y0 + ny; vF32[b5 + 2] = 0.5; vF32[b5 + 3] = 0.5; vU32[b5 + 4] = colorU32; b5 += 5;
+      vF32[b5] = x1 + nx; vF32[b5 + 1] = y1 + ny; vF32[b5 + 2] = 0.5; vF32[b5 + 3] = 0.5; vU32[b5 + 4] = colorU32; b5 += 5;
+      vF32[b5] = x1 - nx; vF32[b5 + 1] = y1 - ny; vF32[b5 + 2] = 0.5; vF32[b5 + 3] = 0.5; vU32[b5 + 4] = colorU32; b5 += 5;
+      vF32[b5] = x0 - nx; vF32[b5 + 1] = y0 - ny; vF32[b5 + 2] = 0.5; vF32[b5 + 3] = 0.5; vU32[b5 + 4] = colorU32;
+      vCursor += 4;
+      curGroupVerts += 4;
+      iU16[iCursor++] = lb; iU16[iCursor++] = lb + 1; iU16[iCursor++] = lb + 2;
+      iU16[iCursor++] = lb; iU16[iCursor++] = lb + 2; iU16[iCursor++] = lb + 3;
+    };
+
+    const pushDisc = (cx, cy, radius, colorU32) => {
+      if (radius <= 0) return;
+      reserve(RING_SEGS + 1, RING_SEGS * 3);
+      const { vF32, vU32, iU16 } = staging;
+      const lb = curGroupVerts;
+      let b5 = vCursor * 5;
+      vF32[b5] = cx; vF32[b5 + 1] = cy; vF32[b5 + 2] = 0.5; vF32[b5 + 3] = 0.5; vU32[b5 + 4] = colorU32;
+      b5 += 5;
+      for (let i = 0; i < RING_SEGS; i += 1) {
+        vF32[b5] = cx + RING_COS[i] * radius;
+        vF32[b5 + 1] = cy + RING_SIN[i] * radius;
+        vF32[b5 + 2] = 0.5;
+        vF32[b5 + 3] = 0.5;
+        vU32[b5 + 4] = colorU32;
+        b5 += 5;
+      }
+      vCursor += RING_SEGS + 1;
+      curGroupVerts += RING_SEGS + 1;
+      for (let i = 0; i < RING_SEGS; i += 1) {
+        const next = (i + 1) % RING_SEGS;
+        iU16[iCursor++] = lb;
+        iU16[iCursor++] = lb + 1 + i;
+        iU16[iCursor++] = lb + 1 + next;
+      }
+    };
+
+    const pushRing = (cx, cy, innerR, outerR, colorU32) => {
+      if (outerR <= innerR) return;
+      reserve(RING_SEGS * 2, RING_SEGS * 6);
+      const { vF32, vU32, iU16 } = staging;
+      const lb = curGroupVerts;
+      let b5 = vCursor * 5;
+      for (let i = 0; i < RING_SEGS; i += 1) {
+        const c = RING_COS[i];
+        const s = RING_SIN[i];
+        vF32[b5] = cx + c * innerR; vF32[b5 + 1] = cy + s * innerR; vF32[b5 + 2] = 0.5; vF32[b5 + 3] = 0.5; vU32[b5 + 4] = colorU32; b5 += 5;
+        vF32[b5] = cx + c * outerR; vF32[b5 + 1] = cy + s * outerR; vF32[b5 + 2] = 0.5; vF32[b5 + 3] = 0.5; vU32[b5 + 4] = colorU32; b5 += 5;
+      }
+      vCursor += RING_SEGS * 2;
+      curGroupVerts += RING_SEGS * 2;
+      for (let i = 0; i < RING_SEGS; i += 1) {
+        const a0 = lb + i * 2;
+        const a1 = a0 + 1;
+        const next = ((i + 1) % RING_SEGS) * 2;
+        const b0 = lb + next;
+        const b1 = b0 + 1;
+        iU16[iCursor++] = a0; iU16[iCursor++] = a1; iU16[iCursor++] = b1;
+        iU16[iCursor++] = a0; iU16[iCursor++] = b1; iU16[iCursor++] = b0;
+      }
+    };
+
+    const pushQuadPoly = (p0x, p0y, p1x, p1y, p2x, p2y, p3x, p3y, colorU32) => {
+      reserve(4, 6);
+      const { vF32, vU32, iU16 } = staging;
+      const lb = curGroupVerts;
+      let b5 = vCursor * 5;
+      vF32[b5] = p0x; vF32[b5 + 1] = p0y; vF32[b5 + 2] = 0.5; vF32[b5 + 3] = 0.5; vU32[b5 + 4] = colorU32; b5 += 5;
+      vF32[b5] = p1x; vF32[b5 + 1] = p1y; vF32[b5 + 2] = 0.5; vF32[b5 + 3] = 0.5; vU32[b5 + 4] = colorU32; b5 += 5;
+      vF32[b5] = p2x; vF32[b5 + 1] = p2y; vF32[b5 + 2] = 0.5; vF32[b5 + 3] = 0.5; vU32[b5 + 4] = colorU32; b5 += 5;
+      vF32[b5] = p3x; vF32[b5 + 1] = p3y; vF32[b5 + 2] = 0.5; vF32[b5 + 3] = 0.5; vU32[b5 + 4] = colorU32;
+      vCursor += 4;
+      curGroupVerts += 4;
+      iU16[iCursor++] = lb; iU16[iCursor++] = lb + 1; iU16[iCursor++] = lb + 2;
+      iU16[iCursor++] = lb; iU16[iCursor++] = lb + 2; iU16[iCursor++] = lb + 3;
+    };
+
+    // 1) Mesh overlay edges & vertices (rendered beneath bones, matching Spine order)
+    if (hasMesh) {
+      const edges = mesh.edges;
+      if (Array.isArray(edges)) {
+        for (let i = 0; i < edges.length; i += 1) {
+          const e = edges[i];
+          pushSegment(e.x0, e.y0, e.x1, e.y1, (e.width || 1.2) * 0.5 * px, e.color >>> 0);
+        }
+      }
+      const verts = mesh.vertices;
+      if (Array.isArray(verts)) {
+        for (let i = 0; i < verts.length; i += 1) {
+          const v = verts[i];
+          if (v.haloColor) {
+            pushDisc(v.x, v.y, 8.2 * px, v.haloColor >>> 0);
+          }
+          const r = (v.radius || 4.2) * px;
+          const sw = (v.strokeWidth || 1.4) * px;
+          pushDisc(v.x, v.y, r + sw * 0.5, v.strokeColor >>> 0);
+          pushDisc(v.x, v.y, Math.max(0.5 * px, r - sw * 0.35), v.fillColor >>> 0);
+        }
+      }
+    }
+
+    // 2) Bones overlay (wedges, IK hollow frames, zero-length crosshairs, joint rings)
+    if (hasBones) {
+      const jointR = 5.5 * px;
+      const selColor = packRgbaBytes(229, 255, 172, 255);
+      for (let i = 0; i < bones.length; i += 1) {
+        const b = bones[i];
+        const opacity = b.selected ? Math.max(0.08, b.a) : b.a;
+        if (opacity <= 0.005) continue;
+        const bodyCol = packRgbaFloat(b.r, b.g, b.b, (b.selected ? 0.96 : 0.88) * opacity);
+        const darkStroke = packRgbaFloat(14, 16, 20, 0.92 * opacity);
+        const darkCore = packRgbaFloat(32, 34, 38, 0.92 * opacity);
+        const ringR = Math.round(b.r + (255 - b.r) * 0.62);
+        const ringG = Math.round(b.g + (255 - b.g) * 0.62);
+        const ringB = Math.round(b.b + (255 - b.b) * 0.62);
+        const ringCol = packRgbaFloat(ringR, ringG, ringB, 0.94 * opacity);
+        const selCol = packRgbaFloat(229, 255, 172, opacity);
+
+        const dx = b.endX - b.x;
+        const dy = b.endY - b.y;
+        const dist = Math.hypot(dx, dy);
+
+        if (b.hasLength && dist > 2 * px) {
+          const ux = dx / dist;
+          const uy = dy / dist;
+          const pnx = -uy;
+          const pny = ux;
+          const halfW = Math.min(5.5 * px, Math.max(2.2 * px, dist * 0.28));
+          const baseDist = Math.min(jointR * 0.92, dist * 0.25);
+          const shoulderDist = Math.min(baseDist + halfW * 1.15, baseDist + (dist - baseDist) * 0.35);
+
+          const p0x = b.x + ux * baseDist;
+          const p0y = b.y + uy * baseDist;
+          const p1x = b.x + ux * shoulderDist + pnx * halfW;
+          const p1y = b.y + uy * shoulderDist + pny * halfW;
+          const p2x = b.endX;
+          const p2y = b.endY;
+          const p3x = b.x + ux * shoulderDist - pnx * halfW;
+          const p3y = b.y + uy * shoulderDist - pny * halfW;
+
+          const strokeEdges = (halfThick, col) => {
+            pushSegment(p0x, p0y, p1x, p1y, halfThick, col);
+            pushSegment(p1x, p1y, p2x, p2y, halfThick, col);
+            pushSegment(p2x, p2y, p3x, p3y, halfThick, col);
+            pushSegment(p3x, p3y, p0x, p0y, halfThick, col);
+          };
+
+          if (b.isIk) {
+            if (b.selected) strokeEdges(2.0 * px, selCol);
+            strokeEdges(1.45 * px, darkStroke);
+            strokeEdges(0.95 * px, bodyCol);
+          } else {
+            if (b.selected) strokeEdges(1.6 * px, selCol);
+            strokeEdges(0.75 * px, darkStroke);
+            pushQuadPoly(p0x, p0y, p1x, p1y, p2x, p2y, p3x, p3y, bodyCol);
+          }
+        } else {
+          const crossLen = 8.5 * px;
+          const l1 = Math.hypot(b.ax1, b.ay1) || 1;
+          const l2 = Math.hypot(b.ax2, b.ay2) || 1;
+          const u1x = b.ax1 / l1;
+          const u1y = b.ay1 / l1;
+          const u2x = b.ax2 / l2;
+          const u2y = b.ay2 / l2;
+          const crossDark = packRgbaFloat(14, 16, 20, 0.85 * opacity);
+          pushSegment(b.x - u1x * crossLen, b.y - u1y * crossLen, b.x + u1x * crossLen, b.y + u1y * crossLen, 1.3 * px, crossDark);
+          pushSegment(b.x - u2x * crossLen, b.y - u2y * crossLen, b.x + u2x * crossLen, b.y + u2y * crossLen, 1.3 * px, crossDark);
+          pushSegment(b.x - u1x * crossLen, b.y - u1y * crossLen, b.x + u1x * crossLen, b.y + u1y * crossLen, 0.65 * px, bodyCol);
+          pushSegment(b.x - u2x * crossLen, b.y - u2y * crossLen, b.x + u2x * crossLen, b.y + u2y * crossLen, 0.65 * px, bodyCol);
+        }
+
+        // Joint ring at bone origin
+        if (b.selected) {
+          pushRing(b.x, b.y, jointR, jointR + 2.1 * px, opacity >= 0.99 ? selColor : selCol);
+        }
+        pushDisc(b.x, b.y, jointR + 1.5 * px, darkStroke);
+        pushDisc(b.x, b.y, jointR + 0.4 * px, ringCol);
+        pushDisc(b.x, b.y, Math.max(1.2 * px, jointR - 1.3 * px), darkCore);
+      }
+    }
+
+    flushCmd();
+    return { vCursor, iCursor };
+  }
+
+  /**
+   * Build a standard RenderBatch array for native Desktop Vulkan/OpenGL GPU overlay.
+   */
+  function buildOverlayBatchesForDesktop(overlaySpec, viewportTransform) {
+    if (!overlaySpec || !viewportTransform) return [];
+    const tmpStaging = { vCap: 0, iCap: 0, vBuf: null, vF32: null, vU32: null, vU8: null, iU16: null };
+    const drawList = [];
+    const res = appendGpuOverlayGeometry(tmpStaging, drawList, 0, 0, overlaySpec, viewportTransform);
+    if (!res.iCursor || !drawList.length) return [];
+    const out = [];
+    for (let c = 0; c < drawList.length; c += 1) {
+      const cmd = drawList[c];
+      const vStart = cmd.firstVertByte / BYTES_PER_VERTEX;
+      const vCount = cmd.vertByteLen / BYTES_PER_VERTEX;
+      const vertices = new Array(vCount);
+      for (let i = 0; i < vCount; i += 1) {
+        const b5 = (vStart + i) * 5;
+        vertices[i] = {
+          x: tmpStaging.vF32[b5],
+          y: tmpStaging.vF32[b5 + 1],
+          u: 0.5,
+          v: 0.5,
+          color: tmpStaging.vU32[b5 + 4],
+        };
+      }
+      const indices = Array.from(tmpStaging.iU16.subarray(cmd.firstIndex, cmd.firstIndex + cmd.indexCount));
+      out.push({
+        page_index: -1,
+        blend_mode: 0,
+        slot_name: "",
+        attachment_name: "",
+        is_mesh: false,
+        vertices,
+        indices,
+      });
+    }
+    return out;
+  }
+
+  /**
+   * Zero-allocation-per-vertex command packer: writes directly into reusable typed
+   * arrays (`staging.vF32`/`vU32`/`vU8`/`iU16`) and merges adjacent compatible runs.
+   * Supports both JS batch objects and zero-copy binary batches (`_binVertBytes`/`_binIndices`).
+   */
+  function packRenderCommands(staging, batches, viewportTransform, showImages, showAxes, overlaySpec = null) {
     let maxVerts = 0;
     let maxIndices = 0;
 
@@ -66,21 +367,22 @@
     if (showImages && Array.isArray(batches)) {
       for (let b = 0; b < batches.length; b += 1) {
         const batch = batches[b];
-        const verts = batch?.vertices;
-        const idxs = batch?.indices;
-        if (!verts?.length || !idxs?.length) continue;
-        maxVerts += verts.length;
-        maxIndices += idxs.length;
+        const vLen = batch?._binVertCount ?? batch?.vertices?.length ?? 0;
+        const iLen = batch?._binIndices?.length ?? batch?.indices?.length ?? 0;
+        if (!vLen || !iLen) continue;
+        maxVerts += vLen;
+        maxIndices += iLen;
       }
     }
 
+    const hasOverlay = Boolean(overlaySpec && (overlaySpec.bones?.length || overlaySpec.mesh));
     const drawList = [];
-    if (maxIndices === 0 || maxVerts === 0) {
+    if (maxIndices === 0 && !hasOverlay) {
       return { drawList, vCursor: 0, iCursor: 0 };
     }
 
-    ensureStaging(staging, maxVerts, maxIndices);
-    const { vF32, vU32, iU16 } = staging;
+    ensureStaging(staging, Math.max(maxVerts, 64), Math.max(maxIndices, 128));
+    const { vF32, vU32, vU8, iU16 } = staging;
     let vCursor = 0;
     let iCursor = 0;
 
@@ -128,14 +430,16 @@
 
       for (let b = 0; b < batches.length; b += 1) {
         const batch = batches[b];
-        const verts = batch?.vertices;
-        const idxs = batch?.indices;
-        if (!verts?.length || !idxs?.length) continue;
+        const binVertBytes = batch?._binVertBytes || null;
+        const binIndices = batch?._binIndices || null;
+        const verts = binVertBytes ? null : batch?.vertices;
+        const idxs = binIndices || batch?.indices;
+        const vLen = binVertBytes ? batch._binVertCount : (verts?.length || 0);
+        const iLen = idxs?.length || 0;
+        if (!vLen || !iLen) continue;
 
         const pageIndex = typeof batch.page_index === "number" ? batch.page_index : -1;
         const blendMode = Number.isInteger(batch.blend_mode) ? (batch.blend_mode & 3) : 0;
-        const vLen = verts.length;
-        const iLen = idxs.length;
 
         const canMerge =
           curCmd !== null &&
@@ -157,32 +461,49 @@
         }
 
         const localBase = curGroupVerts;
-        for (let i = 0; i < vLen; i += 1) {
-          const v = verts[i];
-          const base5 = (vCursor + i) * 5;
-          vF32[base5] = v.x;
-          vF32[base5 + 1] = v.y;
-          vF32[base5 + 2] = v.u;
-          vF32[base5 + 3] = v.v;
-          vU32[base5 + 4] = (v.color ?? 0xffffffff) >>> 0;
+        if (binVertBytes) {
+          // Zero-parse fast memcpy directly from binary IPC ArrayBuffer into GPU staging!
+          vU8.set(binVertBytes, vCursor * BYTES_PER_VERTEX);
+        } else {
+          for (let i = 0; i < vLen; i += 1) {
+            const v = verts[i];
+            const base5 = (vCursor + i) * 5;
+            vF32[base5] = v.x;
+            vF32[base5 + 1] = v.y;
+            vF32[base5 + 2] = v.u;
+            vF32[base5 + 3] = v.v;
+            vU32[base5 + 4] = (v.color ?? 0xffffffff) >>> 0;
+          }
         }
         vCursor += vLen;
         curGroupVerts += vLen;
         curCmd.vertByteLen = curGroupVerts * BYTES_PER_VERTEX;
 
         const iStart = iCursor;
-        for (let i = 0; i + 2 < iLen; i += 3) {
-          const i0 = idxs[i];
-          const i1 = idxs[i + 1];
-          const i2 = idxs[i + 2];
-          if (i0 < vLen && i1 < vLen && i2 < vLen) {
-            iU16[iCursor++] = localBase + i0;
-            iU16[iCursor++] = localBase + i1;
-            iU16[iCursor++] = localBase + i2;
+        if (localBase === 0 && binIndices && (iLen % 3 === 0)) {
+          iU16.set(binIndices, iCursor);
+          iCursor += iLen;
+        } else {
+          for (let i = 0; i + 2 < iLen; i += 3) {
+            const i0 = idxs[i];
+            const i1 = idxs[i + 1];
+            const i2 = idxs[i + 2];
+            if (i0 < vLen && i1 < vLen && i2 < vLen) {
+              iU16[iCursor++] = localBase + i0;
+              iU16[iCursor++] = localBase + i1;
+              iU16[iCursor++] = localBase + i2;
+            }
           }
         }
         curCmd.indexCount += iCursor - iStart;
       }
+    }
+
+    // 3) GPU overlay geometry (bones, mesh wireframes, vertices) in the exact same GPU pass
+    if (hasOverlay) {
+      const after = appendGpuOverlayGeometry(staging, drawList, vCursor, iCursor, overlaySpec, viewportTransform);
+      vCursor = after.vCursor;
+      iCursor = after.iCursor;
     }
 
     return { drawList, vCursor, iCursor };
@@ -191,8 +512,10 @@
   // ── WebGPU Backend ──────────────────────────────────────────────────────────
 
   class WebGpuBackend {
-    constructor(canvas, device, context, format) {
+    constructor(canvas, device, context, format, adapterName = "", isHardwareGpu = true) {
       this.kind = "webgpu";
+      this.adapterName = adapterName;
+      this.isHardwareGpu = isHardwareGpu;
       this.canvas = canvas;
       this.device = device;
       this.context = context;
@@ -209,15 +532,25 @@
       this.initResources();
     }
 
-    static async create(canvas) {
+    static async create(canvas, { requireHardware = false } = {}) {
       if (!global.navigator?.gpu) {
         throw new Error("Current browser/WebView does not support WebGPU.");
       }
       const adapter =
+        (await global.navigator.gpu.requestAdapter({ powerPreference: "high-performance" })) ||
         (await global.navigator.gpu.requestAdapter({ powerPreference: "low-power" })) ||
         (await global.navigator.gpu.requestAdapter());
       if (!adapter) {
         throw new Error("No WebGPU-capable GPU adapter found.");
+      }
+      let adapterName = "";
+      try {
+        const info = adapter.info || (typeof adapter.requestAdapterInfo === "function" ? await adapter.requestAdapterInfo() : null);
+        adapterName = [info?.vendor, info?.device, info?.description].filter(Boolean).join(" ").trim();
+      } catch (_) {}
+      const isHardwareGpu = !adapter.isFallbackAdapter && !SOFTWARE_GPU_RE.test(adapterName);
+      if (requireHardware && !isHardwareGpu) {
+        throw new Error(`WebGPU adapter is software fallback (${adapterName || "CPU"}).`);
       }
       const device = await adapter.requestDevice();
       const context = canvas.getContext("webgpu");
@@ -230,7 +563,7 @@
         format,
         alphaMode: "premultiplied",
       });
-      return new WebGpuBackend(canvas, device, context, format);
+      return new WebGpuBackend(canvas, device, context, format, adapterName, isHardwareGpu);
     }
 
     initResources() {
@@ -487,7 +820,7 @@
       this.device.queue.submit([encoder.finish()]);
     }
 
-    render(batches, textures, viewportTransform, showImages, showAxes) {
+    render(batches, textures, viewportTransform, showImages, showAxes, overlaySpec = null) {
       if (!this.canvas.width || !this.canvas.height || !viewportTransform) {
         this.clear();
         return;
@@ -498,6 +831,7 @@
         viewportTransform,
         showImages,
         showAxes,
+        overlaySpec,
       );
       if (iCursor === 0 || drawList.length === 0) {
         this.clear();
@@ -565,11 +899,13 @@
   // ── WebGL2 / WebGL1 Backend ─────────────────────────────────────────────────
 
   class WebGlBackend {
-    constructor(canvas, gl, isWebGl2) {
+    constructor(canvas, gl, isWebGl2, adapterName = "", isHardwareGpu = true) {
       this.kind = isWebGl2 ? "webgl2" : "webgl";
+      this.adapterName = adapterName;
+      this.isHardwareGpu = isHardwareGpu;
       this.canvas = canvas;
       this.gl = gl;
-      this.staging = { vCap: 0, iCap: 0, vBuf: null, vF32: null, vU32: null, iU16: null };
+      this.staging = { vCap: 0, iCap: 0, vBuf: null, vF32: null, vU32: null, vU8: null, iU16: null };
       this.pageTextures = new Map();
       this.imageIds = new WeakMap();
       this.nextTexId = 1;
@@ -578,8 +914,14 @@
       this.initResources();
     }
 
-    static create(canvas) {
-      const opts = { alpha: true, premultipliedAlpha: true, antialias: true, powerPreference: "low-power" };
+    static create(canvas, { requireHardware = false } = {}) {
+      const opts = {
+        alpha: true,
+        premultipliedAlpha: true,
+        antialias: true,
+        powerPreference: "high-performance",
+        failIfMajorPerformanceCaveat: Boolean(requireHardware),
+      };
       let gl = canvas.getContext("webgl2", opts);
       let isWebGl2 = true;
       if (!gl) {
@@ -587,9 +929,20 @@
         gl = canvas.getContext("webgl", opts) || canvas.getContext("experimental-webgl", opts);
       }
       if (!gl) {
-        throw new Error("Current browser/WebView does not support WebGL.");
+        throw new Error("Current browser/WebView does not support hardware WebGL.");
       }
-      return new WebGlBackend(canvas, gl, isWebGl2);
+      let adapterName = "";
+      try {
+        const ext = gl.getExtension("WEBGL_debug_renderer_info");
+        if (ext) {
+          adapterName = String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) || "").trim();
+        }
+      } catch (_) {}
+      const isHardwareGpu = !SOFTWARE_GPU_RE.test(adapterName);
+      if (requireHardware && !isHardwareGpu) {
+        throw new Error(`WebGL adapter is software rasterizer (${adapterName || "CPU"}).`);
+      }
+      return new WebGlBackend(canvas, gl, isWebGl2, adapterName, isHardwareGpu);
     }
 
     initResources() {
@@ -732,7 +1085,7 @@
       gl.clear(gl.COLOR_BUFFER_BIT);
     }
 
-    render(batches, textures, viewportTransform, showImages, showAxes) {
+    render(batches, textures, viewportTransform, showImages, showAxes, overlaySpec = null) {
       const gl = this.gl;
       if (!this.canvas.width || !this.canvas.height || !viewportTransform) {
         this.clear();
@@ -744,6 +1097,7 @@
         viewportTransform,
         showImages,
         showAxes,
+        overlaySpec,
       );
       gl.viewport(0, 0, this.canvas.width, this.canvas.height);
       gl.clearColor(0, 0, 0, 0);
@@ -832,7 +1186,7 @@
     loadSavedMode() {
       try {
         const val = global.localStorage?.getItem(STORAGE_KEY);
-        if (val === "webgpu" || val === "webgl" || val === "auto") return val;
+        if (val === "webgpu" || val === "webgl" || val === "2d" || val === "auto") return val;
       } catch (_) {}
       return "auto";
     }
@@ -841,6 +1195,17 @@
       try {
         global.localStorage?.setItem(STORAGE_KEY, mode);
       } catch (_) {}
+    }
+
+    disable() {
+      this.initSeq += 1;
+      this.backend?.destroy();
+      this.backend = null;
+      this.activeBackendName = "2d";
+      this.adapterName = "";
+      this.isHardwareGpu = false;
+      const stale = document.getElementById("workspaceGpuCanvas");
+      stale?.classList.add("hidden");
     }
 
     recreateGpuCanvas() {
@@ -864,15 +1229,26 @@
       return canvas;
     }
 
-    async init(modePreference = this.modePreference) {
-      const pref = modePreference === "webgpu" || modePreference === "webgl" ? modePreference : "auto";
+    async init(modePreference = this.modePreference, { persist = true, requireHardware = false } = {}) {
+      const pref = modePreference === "webgpu" || modePreference === "webgl" || modePreference === "2d"
+        ? modePreference
+        : "auto";
       this.modePreference = pref;
-      this.saveMode(pref);
+      if (persist) this.saveMode(pref);
       const seq = ++this.initSeq;
 
       this.backend?.destroy();
       this.backend = null;
       this.lastError = null;
+      this.adapterName = "";
+      this.isHardwareGpu = false;
+
+      if (pref === "2d") {
+        const stale = document.getElementById("workspaceGpuCanvas");
+        stale?.classList.add("hidden");
+        this.activeBackendName = "2d";
+        return { activeBackend: "2d", adapterName: "", isHardwareGpu: false, warning: null };
+      }
 
       const order = pref === "webgl" ? ["webgl"] : ["webgpu", "webgl"];
       const errors = [];
@@ -883,16 +1259,22 @@
         try {
           let nextBackend = null;
           if (candidate === "webgpu") {
-            nextBackend = await WebGpuBackend.create(canvas);
+            nextBackend = await WebGpuBackend.create(canvas, { requireHardware });
           } else {
-            nextBackend = WebGlBackend.create(canvas);
+            nextBackend = WebGlBackend.create(canvas, { requireHardware });
           }
           if (seq !== this.initSeq) {
             nextBackend.destroy();
-            return { activeBackend: this.activeBackendName };
+            return {
+              activeBackend: this.activeBackendName,
+              adapterName: this.adapterName || "",
+              isHardwareGpu: Boolean(this.isHardwareGpu),
+            };
           }
           this.backend = nextBackend;
           this.activeBackendName = nextBackend.kind;
+          this.adapterName = nextBackend.adapterName || "";
+          this.isHardwareGpu = Boolean(nextBackend.isHardwareGpu);
           if (this.textures.length) {
             this.backend.setTextures(this.textures);
           }
@@ -900,7 +1282,12 @@
           if (errors.length && pref === "webgpu") {
             this.lastError = `${errors[0]} -> switched to ${nextBackend.kind.toUpperCase()}.`;
           }
-          return { activeBackend: this.activeBackendName, warning: this.lastError };
+          return {
+            activeBackend: this.activeBackendName,
+            adapterName: this.adapterName,
+            isHardwareGpu: this.isHardwareGpu,
+            warning: this.lastError,
+          };
         } catch (err) {
           errors.push(err?.message || String(err));
         }
@@ -910,7 +1297,7 @@
       stale?.classList.add("hidden");
       this.activeBackendName = "2d";
       this.lastError = errors.join(" | ") || "Canvas 2D fallback";
-      return { activeBackend: "2d", warning: this.lastError };
+      return { activeBackend: "2d", adapterName: "", isHardwareGpu: false, warning: this.lastError };
     }
 
     isActive() {
@@ -932,10 +1319,14 @@
       this.backend?.clear();
     }
 
-    render(batches, viewportTransform, showImages = true, showAxes = true) {
+    render(batches, viewportTransform, showImages = true, showAxes = true, overlaySpec = null) {
       if (!this.backend) return false;
-      this.backend.render(batches, this.textures, viewportTransform, showImages, showAxes);
+      this.backend.render(batches, this.textures, viewportTransform, showImages, showAxes, overlaySpec);
       return true;
+    }
+
+    buildOverlayBatches(overlaySpec, viewportTransform) {
+      return buildOverlayBatchesForDesktop(overlaySpec, viewportTransform);
     }
   }
 

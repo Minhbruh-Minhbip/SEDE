@@ -1,19 +1,15 @@
 //! Loader module – high-level API for loading Spine assets from disk.
 //!
-//! Detects file type and Spine version (`3.8.x`, `4.1.x`, `4.3.x`) and delegates
-//! to the appropriate native runtime (`spine-cpp` 3.8 or `spine-4.1-godot`).
+//! Detects file type and Spine version (`3.8.x`, `4.1.x`, `4.3.x`) and loads
+//! directly into the pure-Rust Spine runtime engine (MIT-licensed).
 
-use crate::atlas_io::{prepare_runtime_v38_atlas, RuntimeAtlasHandle};
 use crate::codec_v43::{
     convert_43_to_38, detect_skeleton_version, read_skel_43_to_json, SpineVersion,
 };
 use crate::model::{AnimationState, Atlas, Skeleton, SkeletonData};
+use crate::vfs;
 use anyhow::{anyhow, Context, Result};
-use std::fs;
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
-
-static TEMP_JSON_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// A fully loaded Spine asset ready for inspection, editing and export.
 pub struct SpineAsset {
@@ -22,7 +18,6 @@ pub struct SpineAsset {
     pub anim: AnimationState,
     pub spine_version: SpineVersion,
     pub raw_spine_version: Option<String>,
-    _runtime_atlas: Option<RuntimeAtlasHandle>,
 }
 
 impl SpineAsset {
@@ -57,7 +52,7 @@ impl SpineAsset {
             .unwrap_or("")
             .to_ascii_lowercase();
 
-        // ── Spine 4.1.x native runtime (`spine-4.1-godot`) ────────────────────
+        // ── Spine 4.1.x pure-Rust runtime ─────────────────────────────────────
         if spine_version == SpineVersion::V41 {
             let atlas = Atlas::load_v41(atlas_str)?;
             let data = match ext.as_str() {
@@ -76,22 +71,16 @@ impl SpineAsset {
                 anim,
                 spine_version: SpineVersion::V41,
                 raw_spine_version: runtime_ver,
-                _runtime_atlas: None,
             });
         }
 
-        // ── Spine 3.8.x / 4.3.x runtime ───────────────────────────────────────
-        let rt_atlas = prepare_runtime_v38_atlas(Path::new(atlas_str))?;
-        let runtime_atlas_str = rt_atlas
-            .atlas_path
-            .to_str()
-            .ok_or_else(|| anyhow!("Non-UTF-8 atlas path"))?;
-        let atlas = Atlas::load(runtime_atlas_str)?;
+        // ── Spine 3.8.x / 4.3.x pure-Rust runtime ─────────────────────────────
+        let atlas = Atlas::load(atlas_str)?;
 
         let data = match ext.as_str() {
             "json" => {
                 if spine_version == SpineVersion::V43 {
-                    let raw = fs::read_to_string(sk_path)
+                    let raw = vfs::read_to_string(sk_path)
                         .with_context(|| format!("Read skeleton JSON {}", sk_path.display()))?;
                     let v43: serde_json::Value = serde_json::from_str(&raw)
                         .with_context(|| format!("Parse skeleton JSON {}", sk_path.display()))?;
@@ -102,7 +91,7 @@ impl SpineAsset {
             }
             "skel" | "spine" => {
                 if spine_version == SpineVersion::V43 {
-                    let bytes = fs::read(sk_path)
+                    let bytes = vfs::read(sk_path)
                         .with_context(|| format!("Read binary skeleton {}", sk_path.display()))?;
                     let v43 = read_skel_43_to_json(&bytes)?;
                     load_v43_json_via_v38_bridge(atlas, &v43)?
@@ -126,11 +115,44 @@ impl SpineAsset {
             anim,
             spine_version,
             raw_spine_version,
-            _runtime_atlas: Some(rt_atlas),
         })
     }
 
-    /// Internal-only: rebuild a native Spine 4.1 `SpineAsset` from an edited in-memory 4.1 JSON document.
+    /// Build a Spine 3.8 runtime `SpineAsset` directly from an in-memory JSON string (zero temp files).
+    pub fn load_json_str_v38(
+        atlas_path: &str,
+        json_text: &str,
+        spine_version: SpineVersion,
+        raw_spine_version: Option<String>,
+    ) -> Result<Self> {
+        let atlas = Atlas::load(atlas_path)?;
+        let data = SkeletonData::load_json_str(atlas, json_text)?;
+        let skel = Skeleton::create(&data)?;
+        skel.set_to_setup_pose();
+        skel.update_world_transform();
+        let anim = AnimationState::create(&data)?;
+        Ok(SpineAsset {
+            data,
+            skel,
+            anim,
+            spine_version,
+            raw_spine_version,
+        })
+    }
+
+    /// Build a Spine 3.8 runtime `SpineAsset` directly from an in-memory `serde_json::Value` (zero temp files).
+    pub fn load_json_value_v38(atlas_path: &str, v38_json: &serde_json::Value) -> Result<Self> {
+        let json_text =
+            serde_json::to_string(v38_json).context("Serialize v3.8 runtime JSON value")?;
+        let raw_ver = v38_json
+            .get("skeleton")
+            .and_then(|s| s.get("spine"))
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned);
+        Self::load_json_str_v38(atlas_path, &json_text, SpineVersion::V38, raw_ver)
+    }
+
+    /// Internal-only: rebuild a Spine 4.1 `SpineAsset` from an edited in-memory 4.1 JSON document.
     pub(crate) fn load_internal_json_v41(
         atlas_path: &str,
         v41_json: &serde_json::Value,
@@ -151,7 +173,6 @@ impl SpineAsset {
             anim,
             spine_version: SpineVersion::V41,
             raw_spine_version: runtime_ver,
-            _runtime_atlas: None,
         })
     }
 
@@ -198,18 +219,8 @@ impl SpineAsset {
 
 fn load_v43_json_via_v38_bridge(atlas: Atlas, v43: &serde_json::Value) -> Result<SkeletonData> {
     let v38 = convert_43_to_38(v43);
-    let bytes = serde_json::to_vec(&v38).context("Serialize v3.8 runtime bridge JSON")?;
-    let id = TEMP_JSON_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let tmp_path =
-        std::env::temp_dir().join(format!("spine_rt38_{}_{}.json", std::process::id(), id));
-    fs::write(&tmp_path, &bytes)
-        .with_context(|| format!("Write runtime bridge JSON {}", tmp_path.display()))?;
-    let tmp_str = tmp_path
-        .to_str()
-        .ok_or_else(|| anyhow!("Non-UTF-8 temp path"))?;
-    let res = SkeletonData::load_json(atlas, tmp_str);
-    let _ = fs::remove_file(&tmp_path);
-    res
+    let json_text = serde_json::to_string(&v38).context("Serialize v3.8 runtime bridge JSON")?;
+    SkeletonData::load_json_str(atlas, &json_text)
 }
 
 #[cfg(test)]

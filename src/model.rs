@@ -1,498 +1,255 @@
-//! Safe Rust model types that wrap the raw C++ pointers from spine-cpp (3.8)
-//! and spine-4.1-godot (4.1).
+//! Safe, pure-Rust Spine model types backed by [`crate::runtime`] (MIT-licensed).
 //!
-//! All heap-allocated C++ objects are freed via `Drop`. Shared references
-//! between `SkeletonData` and `Skeleton` are expressed via raw pointers
-//! kept *inside* each wrapper – callers must not outlive the data.
+//! All objects are 100% safe Rust (`Send + Sync`, zero `unsafe` blocks) using
+//! `Arc<SkeletonDataOwner>` to guarantee deterministic shared lifetimes between
+//! `Atlas`, `SkeletonData`, `Skeleton`, and `AnimationState`.
 
-use crate::codec_v41::SPINE_41_LATEST_VERSION;
-use crate::ffi;
-use crate::spine41;
-use anyhow::{anyhow, Result};
-use std::ffi::{CStr, CString};
+use crate::codec_v38::{read_skel_38_to_json, write_json_to_skel_38_with_atlas_sizes};
+use crate::codec_v41::{read_skel_41_to_json, write_json_to_skel_41, SPINE_41_LATEST_VERSION};
+use crate::runtime::{
+    build_render_batches, AnimStateInner, Rgba, RuntimeAtlas, SkeletonDataInner, SkeletonPose,
+    SpineRuntimeVersion,
+};
+use crate::vfs as fs;
+use anyhow::{anyhow, Context, Result};
+use std::sync::{Arc, Mutex, RwLock};
 
 // ── Atlas ─────────────────────────────────────────────────────────────────────
 
-pub(crate) enum AtlasHandle {
-    V38(*mut ffi::SpineAtlas),
-    V41(*mut spine41::ffi::Spine41Atlas),
-}
-
 /// Owns a parsed Spine atlas (texture pages + regions).
 pub struct Atlas {
-    pub(crate) handle: AtlasHandle,
+    pub(crate) inner: Arc<RuntimeAtlas>,
+    pub(crate) version: SpineRuntimeVersion,
 }
 
-unsafe impl Send for Atlas {}
-
 impl Atlas {
-    /// Load a Spine 3.8 `.atlas` file from disk using the 3.8 C++ runtime.
+    /// Load a Spine 3.8 (or 4.x) `.atlas` file from disk.
     pub fn load(path: &str) -> Result<Self> {
-        let c = CString::new(path)?;
-        let ptr = unsafe { ffi::spine_atlas_load(c.as_ptr()) };
-        if ptr.is_null() {
-            return Err(anyhow!("Failed to load atlas: {path}"));
-        }
-        let atlas = Atlas {
-            handle: AtlasHandle::V38(ptr),
-        };
-        let page_count = unsafe { ffi::spine_atlas_get_page_count(ptr) }.max(0) as usize;
-        if page_count == 0 {
-            return Err(anyhow!("Atlas contains no texture pages: {path}"));
-        }
-        for index in 0..page_count {
-            let page_path =
-                unsafe { cstr_to_string(ffi::spine_atlas_get_page_path(ptr, index as i32)) };
-            validate_and_measure_png(&page_path, |width, height| {
-                let result =
-                    unsafe { ffi::spine_atlas_set_page_size(ptr, index as i32, width, height) };
-                if result != 0 {
-                    Err(anyhow!("Cannot set atlas PNG dimensions: {page_path}"))
-                } else {
-                    Ok(())
-                }
-            })?;
-        }
-        Ok(atlas)
+        let inner = Arc::new(RuntimeAtlas::load(path)?);
+        Ok(Self {
+            inner,
+            version: SpineRuntimeVersion::V38,
+        })
     }
 
-    /// Load a Spine 4.1 `.atlas` file from disk natively using `spine-4.1-godot`.
+    /// Load a Spine 4.1 `.atlas` file from disk.
     pub fn load_v41(path: &str) -> Result<Self> {
-        let c = CString::new(path)?;
-        let ptr = unsafe { spine41::ffi::spine41_atlas_load(c.as_ptr()) };
-        if ptr.is_null() {
-            let detail = spine41::last_error();
-            return Err(if detail.is_empty() {
-                anyhow!("Failed to load Spine 4.1 atlas: {path}")
-            } else {
-                anyhow!("Failed to load Spine 4.1 atlas ({path}): {detail}")
-            });
-        }
-        let atlas = Atlas {
-            handle: AtlasHandle::V41(ptr),
-        };
-        let page_count =
-            unsafe { spine41::ffi::spine41_atlas_get_page_count(ptr) }.max(0) as usize;
-        if page_count == 0 {
-            return Err(anyhow!("Spine 4.1 atlas contains no texture pages: {path}"));
-        }
-        for index in 0..page_count {
-            let page_path = unsafe {
-                cstr_to_string(spine41::ffi::spine41_atlas_get_page_path(ptr, index as i32))
-            };
-            validate_and_measure_png(&page_path, |width, height| {
-                let result = unsafe {
-                    spine41::ffi::spine41_atlas_set_page_size(ptr, index as i32, width, height)
-                };
-                if result != 0 {
-                    Err(anyhow!(
-                        "Cannot set Spine 4.1 atlas PNG dimensions: {page_path}"
-                    ))
-                } else {
-                    Ok(())
-                }
-            })?;
-        }
-        Ok(atlas)
+        let inner = Arc::new(RuntimeAtlas::load(path)?);
+        Ok(Self {
+            inner,
+            version: SpineRuntimeVersion::V41,
+        })
     }
 
     pub fn page_paths(&self) -> Vec<String> {
-        match self.handle {
-            AtlasHandle::V38(ptr) => {
-                let count = unsafe { ffi::spine_atlas_get_page_count(ptr) }.max(0) as usize;
-                (0..count)
-                    .map(|index| unsafe {
-                        cstr_to_string(ffi::spine_atlas_get_page_path(ptr, index as i32))
-                    })
-                    .collect()
-            }
-            AtlasHandle::V41(ptr) => {
-                let count =
-                    unsafe { spine41::ffi::spine41_atlas_get_page_count(ptr) }.max(0) as usize;
-                (0..count)
-                    .map(|index| unsafe {
-                        cstr_to_string(spine41::ffi::spine41_atlas_get_page_path(ptr, index as i32))
-                    })
-                    .collect()
-            }
-        }
+        self.inner.page_paths()
     }
-}
-
-impl Drop for Atlas {
-    fn drop(&mut self) {
-        match self.handle {
-            AtlasHandle::V38(ptr) => unsafe { ffi::spine_atlas_free(ptr) },
-            AtlasHandle::V41(ptr) => unsafe { spine41::ffi::spine41_atlas_free(ptr) },
-        }
-    }
-}
-
-fn validate_and_measure_png<F>(page_path: &str, apply_size: F) -> Result<()>
-where
-    F: FnOnce(i32, i32) -> Result<()>,
-{
-    if !std::path::Path::new(page_path)
-        .extension()
-        .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| extension.eq_ignore_ascii_case("png"))
-    {
-        return Err(anyhow!("Atlas page must be a PNG file: {page_path}"));
-    }
-    let (width, height) = image::image_dimensions(page_path)
-        .map_err(|error| anyhow!("Cannot load atlas PNG {page_path}: {error}"))?;
-    let width =
-        i32::try_from(width).map_err(|_| anyhow!("Atlas PNG width is too large: {page_path}"))?;
-    let height =
-        i32::try_from(height).map_err(|_| anyhow!("Atlas PNG height is too large: {page_path}"))?;
-    apply_size(width, height)
 }
 
 // ── SkeletonData ──────────────────────────────────────────────────────────────
 
-pub(crate) enum SkeletonDataHandle {
-    V38(*mut ffi::SpineSkeletonData),
-    V41(*mut spine41::ffi::Spine41SkeletonData),
+struct SkeletonDataOwner {
+    data: RwLock<SkeletonDataInner>,
 }
 
 /// Owns the parsed skeleton definition (bones, slots, skins, animations).
 pub struct SkeletonData {
-    pub(crate) handle: SkeletonDataHandle,
-    pub(crate) _atlas: Atlas, // keep atlas alive as long as data lives
+    inner: Arc<SkeletonDataOwner>,
 }
 
-unsafe impl Send for SkeletonData {}
-
 impl SkeletonData {
+    fn from_inner(inner: SkeletonDataInner) -> Self {
+        Self {
+            inner: Arc::new(SkeletonDataOwner {
+                data: RwLock::new(inner),
+            }),
+        }
+    }
+
     /// Load Spine 3.8 or 4.1 skeleton from a JSON file, combined with a matching atlas.
     pub fn load_json(atlas: Atlas, json_path: &str) -> Result<Self> {
-        match atlas.handle {
-            AtlasHandle::V38(atlas_ptr) => {
-                let c = CString::new(json_path)?;
-                let ptr = unsafe { ffi::spine_skeleton_data_load_json(atlas_ptr, c.as_ptr()) };
-                if ptr.is_null() {
-                    Err(anyhow!("Failed to load skeleton JSON: {json_path}"))
-                } else {
-                    Ok(SkeletonData {
-                        handle: SkeletonDataHandle::V38(ptr),
-                        _atlas: atlas,
-                    })
-                }
+        match atlas.version {
+            SpineRuntimeVersion::V38 => {
+                let raw_text = fs::read_to_string(json_path)
+                    .with_context(|| format!("Failed to load skeleton JSON: {json_path}"))?;
+                Self::load_json_str(atlas, &raw_text)
             }
-            AtlasHandle::V41(_) => Self::load_json_v41(atlas, json_path),
+            SpineRuntimeVersion::V41 => Self::load_json_v41(atlas, json_path),
         }
     }
 
-    /// Load Spine 4.1 skeleton from a `.json` file natively via `spine-4.1-godot`.
-    pub fn load_json_v41(atlas: Atlas, json_path: &str) -> Result<Self> {
-        let atlas_ptr = match atlas.handle {
-            AtlasHandle::V41(p) => p,
-            AtlasHandle::V38(_) => {
-                return Err(anyhow!("Spine 4.1 JSON loading requires a Spine 4.1 atlas"))
+    /// Load Spine 3.8 or 4.1 skeleton directly from an in-memory JSON string (zero temp files).
+    pub fn load_json_str(atlas: Atlas, json_text: &str) -> Result<Self> {
+        let trimmed = json_text.strip_prefix('\u{feff}').unwrap_or(json_text);
+        match atlas.version {
+            SpineRuntimeVersion::V38 => {
+                let doc: serde_json::Value = serde_json::from_str(trimmed)
+                    .context("Failed to load in-memory Spine 3.8 skeleton JSON")?;
+                let inner =
+                    SkeletonDataInner::from_json_value(atlas.inner, doc, SpineRuntimeVersion::V38)?;
+                Ok(Self::from_inner(inner))
             }
-        };
-        let raw_text = std::fs::read_to_string(json_path)
+            SpineRuntimeVersion::V41 => Self::load_internal_json_v41(atlas, trimmed),
+        }
+    }
+
+    /// Load Spine 4.1 skeleton from a `.json` file.
+    pub fn load_json_v41(atlas: Atlas, json_path: &str) -> Result<Self> {
+        if atlas.version != SpineRuntimeVersion::V41 {
+            return Err(anyhow!("Spine 4.1 JSON loading requires a Spine 4.1 atlas"));
+        }
+        let raw_text = fs::read_to_string(json_path)
             .map_err(|e| anyhow!("Failed to read Spine 4.1 JSON skeleton ({json_path}): {e}"))?;
         let trimmed = raw_text.strip_prefix('\u{feff}').unwrap_or(&raw_text);
-        let c = CString::new(trimmed)
-            .map_err(|e| anyhow!("Spine 4.1 JSON skeleton contains NUL byte ({json_path}): {e}"))?;
-        let ptr = unsafe {
-            spine41::ffi::spine41_skeleton_data_load_internal_json(atlas_ptr, c.as_ptr())
-        };
-        if ptr.is_null() {
-            let detail = spine41::last_error();
-            Err(if detail.is_empty() {
-                anyhow!("Failed to load Spine 4.1 JSON skeleton: {json_path}")
-            } else {
-                anyhow!("Failed to load Spine 4.1 JSON skeleton ({json_path}): {detail}")
-            })
-        } else {
-            Ok(SkeletonData {
-                handle: SkeletonDataHandle::V41(ptr),
-                _atlas: atlas,
-            })
-        }
+        let doc: serde_json::Value = serde_json::from_str(trimmed)
+            .map_err(|e| anyhow!("Failed to load Spine 4.1 JSON skeleton ({json_path}): {e}"))?;
+        let inner = SkeletonDataInner::from_json_value(atlas.inner, doc, SpineRuntimeVersion::V41)?;
+        Ok(Self::from_inner(inner))
     }
 
-    /// Load Spine 3.8 skeleton from a binary `.skel` file, combined with a 3.8 atlas.
+    /// Load Spine 3.8 or 4.1 skeleton from a binary `.skel` file, combined with a matching atlas.
     pub fn load_binary(atlas: Atlas, skel_path: &str) -> Result<Self> {
-        match atlas.handle {
-            AtlasHandle::V38(atlas_ptr) => {
-                let c = CString::new(skel_path)?;
-                let ptr = unsafe { ffi::spine_skeleton_data_load_binary(atlas_ptr, c.as_ptr()) };
-                if ptr.is_null() {
-                    Err(anyhow!("Failed to load binary skeleton: {skel_path}"))
-                } else {
-                    Ok(SkeletonData {
-                        handle: SkeletonDataHandle::V38(ptr),
-                        _atlas: atlas,
-                    })
-                }
+        match atlas.version {
+            SpineRuntimeVersion::V38 => {
+                let bytes = fs::read(skel_path)
+                    .with_context(|| format!("Failed to load binary skeleton: {skel_path}"))?;
+                let doc = read_skel_38_to_json(&bytes)
+                    .with_context(|| format!("Failed to load binary skeleton: {skel_path}"))?;
+                let inner =
+                    SkeletonDataInner::from_json_value(atlas.inner, doc, SpineRuntimeVersion::V38)?;
+                Ok(Self::from_inner(inner))
             }
-            AtlasHandle::V41(_) => Self::load_binary_v41(atlas, skel_path),
+            SpineRuntimeVersion::V41 => Self::load_binary_v41(atlas, skel_path),
         }
     }
 
-    /// Load Spine 4.1 skeleton from a binary `.skel` file natively via `spine-4.1-godot`.
+    /// Load Spine 4.1 skeleton from a binary `.skel` file.
     pub fn load_binary_v41(atlas: Atlas, skel_path: &str) -> Result<Self> {
-        let atlas_ptr = match atlas.handle {
-            AtlasHandle::V41(p) => p,
-            AtlasHandle::V38(_) => {
-                return Err(anyhow!("Spine 4.1 binary loading requires a Spine 4.1 atlas"))
-            }
-        };
-        let c = CString::new(skel_path)?;
-        let ptr = unsafe { spine41::ffi::spine41_skeleton_data_load_binary(atlas_ptr, c.as_ptr()) };
-        if ptr.is_null() {
-            let detail = spine41::last_error();
-            Err(if detail.is_empty() {
-                anyhow!("Failed to load Spine 4.1 binary skeleton: {skel_path}")
-            } else {
-                anyhow!("Failed to load Spine 4.1 binary skeleton ({skel_path}): {detail}")
-            })
-        } else {
-            Ok(SkeletonData {
-                handle: SkeletonDataHandle::V41(ptr),
-                _atlas: atlas,
-            })
+        if atlas.version != SpineRuntimeVersion::V41 {
+            return Err(anyhow!(
+                "Spine 4.1 binary loading requires a Spine 4.1 atlas"
+            ));
         }
+        let bytes = fs::read(skel_path)
+            .with_context(|| format!("Failed to load Spine 4.1 binary skeleton: {skel_path}"))?;
+        let doc = read_skel_41_to_json(&bytes)
+            .with_context(|| format!("Failed to load Spine 4.1 binary skeleton: {skel_path}"))?;
+        let inner = SkeletonDataInner::from_json_value(atlas.inner, doc, SpineRuntimeVersion::V41)?;
+        Ok(Self::from_inner(inner))
     }
 
-    /// Load Spine 4.1 skeleton from in-memory `.skel` binary bytes natively via `spine-4.1-godot`.
+    /// Load Spine 4.1 skeleton from in-memory `.skel` binary bytes.
     pub fn load_binary_bytes_v41(atlas: Atlas, bytes: &[u8]) -> Result<Self> {
-        let atlas_ptr = match atlas.handle {
-            AtlasHandle::V41(p) => p,
-            AtlasHandle::V38(_) => {
-                return Err(anyhow!("Spine 4.1 binary loading requires a Spine 4.1 atlas"))
-            }
-        };
-        let len = i32::try_from(bytes.len())
-            .map_err(|_| anyhow!("Spine 4.1 binary payload exceeds maximum size"))?;
-        let ptr = unsafe {
-            spine41::ffi::spine41_skeleton_data_load_binary_bytes(atlas_ptr, bytes.as_ptr(), len)
-        };
-        if ptr.is_null() {
-            let detail = spine41::last_error();
-            Err(if detail.is_empty() {
-                anyhow!("Failed to parse Spine 4.1 binary skeleton bytes")
-            } else {
-                anyhow!("Failed to parse Spine 4.1 binary skeleton bytes: {detail}")
-            })
-        } else {
-            Ok(SkeletonData {
-                handle: SkeletonDataHandle::V41(ptr),
-                _atlas: atlas,
-            })
+        if atlas.version != SpineRuntimeVersion::V41 {
+            return Err(anyhow!(
+                "Spine 4.1 binary loading requires a Spine 4.1 atlas"
+            ));
         }
+        let doc = read_skel_41_to_json(bytes)
+            .context("Failed to parse Spine 4.1 binary skeleton bytes")?;
+        let inner = SkeletonDataInner::from_json_value(atlas.inner, doc, SpineRuntimeVersion::V41)?;
+        Ok(Self::from_inner(inner))
     }
 
-    /// Internal-only: rebuild a native Spine 4.1 `SkeletonData` from in-memory reconstructed JSON.
-    /// NOT used for public `.json` file import.
+    /// Internal-only: rebuild a Spine 4.1 `SkeletonData` from in-memory reconstructed JSON.
     pub(crate) fn load_internal_json_v41(atlas: Atlas, json_text: &str) -> Result<Self> {
-        let atlas_ptr = match atlas.handle {
-            AtlasHandle::V41(p) => p,
-            AtlasHandle::V38(_) => {
-                return Err(anyhow!(
-                    "Spine 4.1 internal state reload requires a Spine 4.1 atlas"
-                ))
-            }
-        };
-        let c = CString::new(json_text)?;
-        let ptr = unsafe {
-            spine41::ffi::spine41_skeleton_data_load_internal_json(atlas_ptr, c.as_ptr())
-        };
-        if ptr.is_null() {
-            let detail = spine41::last_error();
-            Err(if detail.is_empty() {
-                anyhow!("Failed to rebuild Spine 4.1 skeleton state")
-            } else {
-                anyhow!("Failed to rebuild Spine 4.1 skeleton state: {detail}")
-            })
-        } else {
-            Ok(SkeletonData {
-                handle: SkeletonDataHandle::V41(ptr),
-                _atlas: atlas,
-            })
+        if atlas.version != SpineRuntimeVersion::V41 {
+            return Err(anyhow!(
+                "Spine 4.1 internal state reload requires a Spine 4.1 atlas"
+            ));
         }
+        let trimmed = json_text.strip_prefix('\u{feff}').unwrap_or(json_text);
+        let doc: serde_json::Value =
+            serde_json::from_str(trimmed).context("Failed to rebuild Spine 4.1 skeleton state")?;
+        let inner = SkeletonDataInner::from_json_value(atlas.inner, doc, SpineRuntimeVersion::V41)?;
+        Ok(Self::from_inner(inner))
     }
 
     pub fn is_v41(&self) -> bool {
-        matches!(self.handle, SkeletonDataHandle::V41(_))
+        let d = self.inner.data.read().unwrap();
+        d.version == SpineRuntimeVersion::V41
     }
 
     pub fn version_v41(&self) -> Option<String> {
-        match self.handle {
-            SkeletonDataHandle::V41(ptr) => {
-                let raw = unsafe { spine41::ffi::spine41_skeleton_data_version(ptr) };
-                if raw.is_null() {
-                    None
-                } else {
-                    Some(unsafe { cstr_to_string(raw) })
-                }
-            }
-            SkeletonDataHandle::V38(_) => None,
+        let d = self.inner.data.read().unwrap();
+        if d.version == SpineRuntimeVersion::V41 {
+            d.raw_version.clone()
+        } else {
+            None
         }
     }
 
     pub fn is_nonessential_v41(&self) -> bool {
-        match self.handle {
-            SkeletonDataHandle::V41(ptr) => {
-                unsafe { spine41::ffi::spine41_skeleton_data_is_nonessential(ptr) != 0 }
-            }
-            SkeletonDataHandle::V38(_) => true,
+        let d = self.inner.data.read().unwrap();
+        if d.version == SpineRuntimeVersion::V41 {
+            d.nonessential
+        } else {
+            true
         }
     }
 
-    /// Internal-only: serialize a native Spine 4.1 `SkeletonData` into an in-memory JSON document
-    /// for editor inspection, undo/redo, and lossless re-serialization to `.skel`.
+    /// Internal-only: return a cloned in-memory Spine 4.1 JSON document for editor inspection,
+    /// undo/redo, and lossless re-serialization to `.skel`.
     pub(crate) fn to_internal_json_v41(&self) -> Result<serde_json::Value> {
-        let ptr = match self.handle {
-            SkeletonDataHandle::V41(p) => p,
-            SkeletonDataHandle::V38(_) => {
-                return Err(anyhow!(
-                    "to_internal_json_v41 called on a non-4.1 SkeletonData"
-                ))
-            }
-        };
-        let mut len: usize = 0;
-        let raw = unsafe { spine41::ffi::spine41_export_internal_json(ptr, &mut len) };
-        if raw.is_null() {
-            let detail = spine41::last_error();
-            return Err(if detail.is_empty() {
-                anyhow!("Failed to reconstruct internal Spine 4.1 skeleton document")
-            } else {
-                anyhow!("Failed to reconstruct internal Spine 4.1 skeleton document: {detail}")
-            });
+        let d = self.inner.data.read().unwrap();
+        if d.version != SpineRuntimeVersion::V41 {
+            return Err(anyhow!(
+                "to_internal_json_v41 called on a non-4.1 SkeletonData"
+            ));
         }
-        let parse_res = unsafe {
-            let slice = std::slice::from_raw_parts(raw as *const u8, len);
-            serde_json::from_slice::<serde_json::Value>(slice)
-        };
-        unsafe { spine41::ffi::spine41_free_string(raw) };
-        parse_res.map_err(|e| anyhow!("Invalid internal Spine 4.1 JSON payload: {e}"))
+        Ok(d.source_doc.clone())
     }
 
     // ── Counts ────────────────────────────────────────────────────────────────
     pub fn bone_count(&self) -> usize {
-        match self.handle {
-            SkeletonDataHandle::V38(_) => {
-                unsafe { ffi::spine_skeleton_get_bone_count(std::ptr::null_mut()) as usize }
-            }
-            SkeletonDataHandle::V41(_) => 0,
-        }
+        self.inner.data.read().unwrap().bones.len()
     }
 
     pub fn skin_count(&self) -> usize {
-        match self.handle {
-            SkeletonDataHandle::V38(ptr) => unsafe { ffi::spine_skeleton_get_skin_count(ptr) as usize },
-            SkeletonDataHandle::V41(ptr) => unsafe {
-                spine41::ffi::spine41_skeleton_get_skin_count(ptr) as usize
-            },
-        }
+        self.inner.data.read().unwrap().skins.len()
     }
 
     pub fn anim_count(&self) -> usize {
-        match self.handle {
-            SkeletonDataHandle::V38(ptr) => unsafe { ffi::spine_skeleton_get_anim_count(ptr) as usize },
-            SkeletonDataHandle::V41(ptr) => unsafe {
-                spine41::ffi::spine41_skeleton_get_anim_count(ptr) as usize
-            },
-        }
+        self.inner.data.read().unwrap().animations.len()
     }
 
     // ── Skins ─────────────────────────────────────────────────────────────────
     pub fn skins(&self) -> Vec<SkinInfo> {
-        let n = self.skin_count();
-        let mut raw = vec![
-            ffi::SpineSkinInfo {
-                name: std::ptr::null()
-            };
-            n
-        ];
-        match self.handle {
-            SkeletonDataHandle::V38(ptr) => unsafe {
-                ffi::spine_skeleton_get_skins(ptr, raw.as_mut_ptr(), n as i32);
-            },
-            SkeletonDataHandle::V41(ptr) => unsafe {
-                spine41::ffi::spine41_skeleton_get_skins(ptr, raw.as_mut_ptr(), n as i32);
-            },
-        }
-        raw.iter()
+        let d = self.inner.data.read().unwrap();
+        d.skins
+            .iter()
             .map(|s| SkinInfo {
-                name: unsafe { cstr_to_string(s.name) },
+                name: s.name.clone(),
             })
             .collect()
     }
 
     pub fn skin_attachments(&self) -> Vec<SkinAttachmentEntry> {
-        let count = match self.handle {
-            SkeletonDataHandle::V38(ptr) => unsafe {
-                ffi::spine_skeleton_data_get_skin_attachment_count(ptr)
-            },
-            SkeletonDataHandle::V41(ptr) => unsafe {
-                spine41::ffi::spine41_skeleton_data_get_skin_attachment_count(ptr)
-            },
-        };
-        if count <= 0 {
-            return Vec::new();
+        let d = self.inner.data.read().unwrap();
+        let mut out = Vec::new();
+        for skin in &d.skins {
+            for entry in &skin.attachments {
+                let Some(slot) = d.slots.get(entry.slot_index) else {
+                    continue;
+                };
+                out.push(SkinAttachmentEntry {
+                    skin_name: skin.name.clone(),
+                    slot_name: slot.name.clone(),
+                    attachment_name: entry.key.clone(),
+                    attachment_type: entry.attachment.type_name().to_owned(),
+                });
+            }
         }
-        let n = count as usize;
-        let mut raw = vec![
-            ffi::SpineSkinAttachmentInfo {
-                skin_name: std::ptr::null(),
-                slot_name: std::ptr::null(),
-                attachment_name: std::ptr::null(),
-                attachment_type: std::ptr::null(),
-            };
-            n
-        ];
-        let written = match self.handle {
-            SkeletonDataHandle::V38(ptr) => unsafe {
-                ffi::spine_skeleton_data_get_skin_attachments(ptr, raw.as_mut_ptr(), count)
-            },
-            SkeletonDataHandle::V41(ptr) => unsafe {
-                spine41::ffi::spine41_skeleton_data_get_skin_attachments(
-                    ptr,
-                    raw.as_mut_ptr(),
-                    count,
-                )
-            },
-        };
-        if written <= 0 {
-            return Vec::new();
-        }
-        raw[..written as usize]
-            .iter()
-            .map(|entry| SkinAttachmentEntry {
-                skin_name: unsafe { cstr_to_string(entry.skin_name) },
-                slot_name: unsafe { cstr_to_string(entry.slot_name) },
-                attachment_name: unsafe { cstr_to_string(entry.attachment_name) },
-                attachment_type: unsafe { cstr_to_string(entry.attachment_type) },
-            })
-            .collect()
+        out
     }
 
     // ── Animations ────────────────────────────────────────────────────────────
     pub fn animations(&self) -> Vec<AnimInfo> {
-        let n = self.anim_count();
-        let mut raw = vec![
-            ffi::SpineAnimInfo {
-                name: std::ptr::null(),
-                duration: 0.0
-            };
-            n
-        ];
-        match self.handle {
-            SkeletonDataHandle::V38(ptr) => unsafe {
-                ffi::spine_skeleton_get_anims(ptr, raw.as_mut_ptr(), n as i32);
-            },
-            SkeletonDataHandle::V41(ptr) => unsafe {
-                spine41::ffi::spine41_skeleton_get_anims(ptr, raw.as_mut_ptr(), n as i32);
-            },
-        }
-        raw.iter()
+        let d = self.inner.data.read().unwrap();
+        d.animations
+            .iter()
             .map(|a| AnimInfo {
-                name: unsafe { cstr_to_string(a.name) },
+                name: a.name.clone(),
                 duration: a.duration,
             })
             .collect()
@@ -500,49 +257,53 @@ impl SkeletonData {
 
     // ── Export ────────────────────────────────────────────────────────────────
     pub fn export_json(&self, out_path: &str) -> Result<()> {
-        match self.handle {
-            SkeletonDataHandle::V38(ptr) => {
-                let c = CString::new(out_path)?;
-                let r = unsafe { ffi::spine_export_json(ptr, c.as_ptr()) };
-                match r {
-                    0 => Ok(()),
-                    _ => Err(anyhow!("Export JSON failed (code {r})")),
-                }
+        let d = self.inner.data.read().unwrap();
+        match d.version {
+            SpineRuntimeVersion::V38 => {
+                let text = serde_json::to_string(&d.source_doc)
+                    .context("Serialize Spine 3.8 JSON document")?;
+                fs::write(out_path, text.as_bytes())
+                    .with_context(|| format!("Export JSON failed: {out_path}"))
             }
-            SkeletonDataHandle::V41(_) => Err(anyhow!(
+            SpineRuntimeVersion::V41 => Err(anyhow!(
                 "Spine 4.1 JSON export is not implemented; use binary (.skel)."
             )),
         }
     }
 
+    /// Serialize skeleton data to a JSON string directly in memory (zero temp files).
+    pub fn export_json_string(&self) -> Result<String> {
+        let d = self.inner.data.read().unwrap();
+        serde_json::to_string(&d.source_doc).context("In-memory skeleton JSON export failed")
+    }
+
     pub fn export_binary(&self, out_path: &str) -> Result<()> {
-        match self.handle {
-            SkeletonDataHandle::V38(_) => self.export_binary_with_options(out_path, true),
-            SkeletonDataHandle::V41(_) => self.export_binary_v41(
-                out_path,
-                self.is_nonessential_v41(),
-                Some(SPINE_41_LATEST_VERSION),
-            ),
+        let (is_v41, nonessential) = {
+            let d = self.inner.data.read().unwrap();
+            (d.version == SpineRuntimeVersion::V41, d.nonessential)
+        };
+        if is_v41 {
+            self.export_binary_v41(out_path, nonessential, Some(SPINE_41_LATEST_VERSION))
+        } else {
+            self.export_binary_with_options(out_path, true)
         }
     }
 
     pub fn export_binary_with_options(&self, out_path: &str, nonessential: bool) -> Result<()> {
-        match self.handle {
-            SkeletonDataHandle::V38(ptr) => {
-                let c = CString::new(out_path)?;
-                let r = unsafe {
-                    ffi::spine_export_binary_ex(ptr, c.as_ptr(), if nonessential { 1 } else { 0 })
-                };
-                match r {
-                    0 => Ok(()),
-                    -2 => Err(anyhow!("Binary export not yet implemented")),
-                    _ => Err(anyhow!("Export binary failed (code {r})")),
-                }
-            }
-            SkeletonDataHandle::V41(_) => {
-                self.export_binary_v41(out_path, nonessential, Some(SPINE_41_LATEST_VERSION))
-            }
+        let is_v41 = {
+            let d = self.inner.data.read().unwrap();
+            d.version == SpineRuntimeVersion::V41
+        };
+        if is_v41 {
+            return self.export_binary_v41(out_path, nonessential, Some(SPINE_41_LATEST_VERSION));
         }
+        let bytes = {
+            let d = self.inner.data.read().unwrap();
+            let sizes = d.atlas.region_sizes();
+            write_json_to_skel_38_with_atlas_sizes(&d.source_doc, nonessential, Some(&sizes))?
+        };
+        fs::write(out_path, &bytes)
+            .with_context(|| format!("Export Spine 3.8 binary failed: {out_path}"))
     }
 
     pub fn export_binary_v41(
@@ -551,303 +312,121 @@ impl SkeletonData {
         nonessential: bool,
         version_override: Option<&str>,
     ) -> Result<()> {
-        let ptr = match self.handle {
-            SkeletonDataHandle::V41(p) => p,
-            SkeletonDataHandle::V38(_) => {
-                return Err(anyhow!("export_binary_v41 called on non-4.1 SkeletonData"))
+        let bytes = {
+            let d = self.inner.data.read().unwrap();
+            if d.version != SpineRuntimeVersion::V41 {
+                return Err(anyhow!("export_binary_v41 called on non-4.1 SkeletonData"));
             }
+            write_json_to_skel_41(&d.source_doc, nonessential, version_override)?
         };
-        let c_out = CString::new(out_path)?;
-        let c_ver = match version_override {
-            Some(v) => Some(CString::new(v)?),
-            None => None,
-        };
-        let ver_ptr = c_ver
-            .as_ref()
-            .map(|c| c.as_ptr())
-            .unwrap_or(std::ptr::null());
-        let r = unsafe {
-            spine41::ffi::spine41_export_binary_ex(
-                ptr,
-                c_out.as_ptr(),
-                if nonessential { 1 } else { 0 },
-                ver_ptr,
-            )
-        };
-        if r == 0 {
-            Ok(())
-        } else {
-            let detail = spine41::last_error();
-            Err(if detail.is_empty() {
-                anyhow!("Spine 4.1 binary export failed (code {r})")
-            } else {
-                anyhow!("Spine 4.1 binary export failed (code {r}): {detail}")
-            })
-        }
+        fs::write(out_path, &bytes)
+            .with_context(|| format!("Spine 4.1 binary export failed: {out_path}"))
     }
 
     // ── Bone mutations (affect SkeletonData directly) ─────────────────────────
     pub fn set_bone_length(&self, bone: &str, length: f32) -> Result<()> {
-        let c = CString::new(bone)?;
-        let r = match self.handle {
-            SkeletonDataHandle::V38(ptr) => unsafe {
-                ffi::spine_bone_set_length(ptr, c.as_ptr(), length)
-            },
-            SkeletonDataHandle::V41(ptr) => unsafe {
-                spine41::ffi::spine41_bone_set_length(ptr, c.as_ptr(), length)
-            },
+        let mut d = self.inner.data.write().unwrap();
+        let Some(&idx) = d.bone_index.get(bone) else {
+            return Err(anyhow!("Bone not found: {bone}"));
         };
-        if r < 0 {
-            Err(anyhow!("Bone not found: {bone}"))
-        } else {
-            Ok(())
-        }
+        d.bones[idx].length = length;
+        d.sync_bone_field_in_doc(idx, "length", length);
+        Ok(())
     }
 
     pub fn find_region(&self, region_name: &str) -> Option<AtlasRegionInfo> {
-        let c = CString::new(region_name).ok()?;
-        let mut raw = ffi::SpineAtlasRegionInfo {
-            page_index: -1,
-            x: 0,
-            y: 0,
-            width: 0,
-            height: 0,
-            degrees: 0,
-            offset_x: 0.0,
-            offset_y: 0.0,
-            original_width: 0,
-            original_height: 0,
-            u: 0.0,
-            v: 0.0,
-            u2: 0.0,
-            v2: 0.0,
-        };
-        let r = match self.handle {
-            SkeletonDataHandle::V38(ptr) => unsafe {
-                ffi::spine_skeleton_data_find_region(ptr, c.as_ptr(), &mut raw)
-            },
-            SkeletonDataHandle::V41(ptr) => unsafe {
-                spine41::ffi::spine41_skeleton_data_find_region(ptr, c.as_ptr(), &mut raw)
-            },
-        };
-        if r < 0 || raw.page_index < 0 {
-            return None;
-        }
-        Some(AtlasRegionInfo {
-            page_index: raw.page_index as usize,
-            x: raw.x,
-            y: raw.y,
-            width: raw.width,
-            height: raw.height,
-            degrees: raw.degrees,
-            offset_x: raw.offset_x,
-            offset_y: raw.offset_y,
-            original_width: raw.original_width,
-            original_height: raw.original_height,
-            u: raw.u,
-            v: raw.v,
-            u2: raw.u2,
-            v2: raw.v2,
-        })
+        let d = self.inner.data.read().unwrap();
+        d.atlas.find_region(region_name).map(|r| r.to_info())
     }
 
     pub fn atlas_page_paths(&self) -> Vec<String> {
-        self._atlas.page_paths()
+        let d = self.inner.data.read().unwrap();
+        d.atlas.page_paths()
     }
 
     pub fn ik_bone_flags(&self, count: usize) -> Vec<bool> {
         if count == 0 {
             return Vec::new();
         }
-        let mut raw = vec![0i32; count];
-        match self.handle {
-            SkeletonDataHandle::V38(ptr) => unsafe {
-                ffi::spine_skeleton_data_get_ik_bone_flags(ptr, raw.as_mut_ptr(), count as i32);
-            },
-            SkeletonDataHandle::V41(ptr) => unsafe {
-                spine41::ffi::spine41_skeleton_data_get_ik_bone_flags(
-                    ptr,
-                    raw.as_mut_ptr(),
-                    count as i32,
-                );
-            },
+        let d = self.inner.data.read().unwrap();
+        let mut flags = vec![false; count];
+        for ik in &d.ik_constraints {
+            for &bi in &ik.bones {
+                if bi < count {
+                    flags[bi] = true;
+                }
+            }
         }
-        raw.into_iter().map(|flag| flag != 0).collect()
-    }
-}
-
-impl Drop for SkeletonData {
-    fn drop(&mut self) {
-        match self.handle {
-            SkeletonDataHandle::V38(ptr) => unsafe { ffi::spine_skeleton_data_free(ptr) },
-            SkeletonDataHandle::V41(ptr) => unsafe { spine41::ffi::spine41_skeleton_data_free(ptr) },
-        }
+        flags
     }
 }
 
 // ── Skeleton instance ─────────────────────────────────────────────────────────
 
-pub(crate) enum SkeletonHandle {
-    V38(*mut ffi::SpineSkeleton),
-    V41(*mut spine41::ffi::Spine41Skeleton),
-}
-
 /// A posed skeleton instance (runtime pose, can be animated and queried).
 pub struct Skeleton {
-    pub(crate) handle: SkeletonHandle,
+    pose: Mutex<SkeletonPose>,
+    data: Arc<SkeletonDataOwner>,
 }
-
-unsafe impl Send for Skeleton {}
 
 impl Skeleton {
     /// Create a new Skeleton instance from SkeletonData.
-    /// The returned Skeleton does *not* own `data`; keep `data` alive.
+    /// The returned Skeleton retains its data and atlas for the instance's lifetime.
     pub fn create(data: &SkeletonData) -> Result<Self> {
-        match data.handle {
-            SkeletonDataHandle::V38(dptr) => {
-                let ptr = unsafe { ffi::spine_skeleton_create(dptr) };
-                if ptr.is_null() {
-                    Err(anyhow!("Failed to create skeleton instance"))
-                } else {
-                    Ok(Skeleton {
-                        handle: SkeletonHandle::V38(ptr),
-                    })
-                }
-            }
-            SkeletonDataHandle::V41(dptr) => {
-                let ptr = unsafe { spine41::ffi::spine41_skeleton_create(dptr) };
-                if ptr.is_null() {
-                    Err(anyhow!("Failed to create Spine 4.1 skeleton instance"))
-                } else {
-                    Ok(Skeleton {
-                        handle: SkeletonHandle::V41(ptr),
-                    })
-                }
-            }
-        }
+        let pose = {
+            let d = data.inner.data.read().unwrap();
+            SkeletonPose::new(&d)
+        };
+        Ok(Self {
+            pose: Mutex::new(pose),
+            data: Arc::clone(&data.inner),
+        })
     }
 
     pub fn update_world_transform(&self) {
-        match self.handle {
-            SkeletonHandle::V38(ptr) => unsafe { ffi::spine_skeleton_update_world_transform(ptr) },
-            SkeletonHandle::V41(ptr) => unsafe {
-                spine41::ffi::spine41_skeleton_update_world_transform(ptr)
-            },
-        }
+        let d = self.data.data.read().unwrap();
+        let mut pose = self.pose.lock().unwrap();
+        pose.update_world_transform(&d);
     }
 
     pub fn set_to_setup_pose(&self) {
-        match self.handle {
-            SkeletonHandle::V38(ptr) => unsafe { ffi::spine_skeleton_set_to_setup_pose(ptr) },
-            SkeletonHandle::V41(ptr) => unsafe {
-                spine41::ffi::spine41_skeleton_set_to_setup_pose(ptr)
-            },
-        }
+        let d = self.data.data.read().unwrap();
+        let mut pose = self.pose.lock().unwrap();
+        pose.set_to_setup_pose(&d);
     }
 
     pub fn set_skins(&self, skin_names: &[&str]) -> Result<()> {
-        let c_strings: Vec<CString> = skin_names
-            .iter()
-            .map(|&s| CString::new(s).map_err(|e| anyhow!("{e}")))
-            .collect::<Result<Vec<_>>>()?;
-        let ptrs: Vec<*const std::os::raw::c_char> =
-            c_strings.iter().map(|cs| cs.as_ptr()).collect();
-        let res = match self.handle {
-            SkeletonHandle::V38(ptr) => unsafe {
-                ffi::spine_skeleton_set_skins(
-                    ptr,
-                    ptrs.as_ptr(),
-                    ptrs.len() as std::os::raw::c_int,
-                )
-            },
-            SkeletonHandle::V41(ptr) => unsafe {
-                spine41::ffi::spine41_skeleton_set_skins(
-                    ptr,
-                    ptrs.as_ptr(),
-                    ptrs.len() as std::os::raw::c_int,
-                )
-            },
-        };
-        if res != 0 {
-            Err(anyhow!("Failed to set skins"))
-        } else {
-            Ok(())
-        }
+        let d = self.data.data.read().unwrap();
+        let mut pose = self.pose.lock().unwrap();
+        pose.set_skins(&d, skin_names);
+        Ok(())
     }
 
-    pub(crate) unsafe fn get_render_commands_raw(
-        &self,
-        vbuf: *mut ffi::SpineVertex,
-        vcap: i32,
-        ibuf: *mut u16,
-        icap: i32,
-        cbuf: *mut ffi::SpineRenderCmd,
-        ccap: i32,
-    ) -> i32 {
-        match self.handle {
-            SkeletonHandle::V38(ptr) => {
-                ffi::spine_skeleton_get_render_commands(ptr, vbuf, vcap, ibuf, icap, cbuf, ccap)
-            }
-            SkeletonHandle::V41(ptr) => spine41::ffi::spine41_skeleton_get_render_commands(
-                ptr, vbuf, vcap, ibuf, icap, cbuf, ccap,
-            ),
-        }
+    /// Generate all render batches for the current skeleton pose (regions, meshes, clipping).
+    pub fn render_batches(&self) -> Vec<RenderBatch> {
+        let d = self.data.data.read().unwrap();
+        let pose = self.pose.lock().unwrap();
+        build_render_batches(&d, &pose)
     }
 
     // ── Counts ────────────────────────────────────────────────────────────────
     pub fn bone_count(&self) -> usize {
-        match self.handle {
-            SkeletonHandle::V38(ptr) => unsafe { ffi::spine_skeleton_get_bone_count(ptr) as usize },
-            SkeletonHandle::V41(ptr) => unsafe {
-                spine41::ffi::spine41_skeleton_get_bone_count(ptr) as usize
-            },
-        }
+        self.pose.lock().unwrap().bones.len()
     }
 
     pub fn slot_count(&self) -> usize {
-        match self.handle {
-            SkeletonHandle::V38(ptr) => unsafe { ffi::spine_skeleton_get_slot_count(ptr) as usize },
-            SkeletonHandle::V41(ptr) => unsafe {
-                spine41::ffi::spine41_skeleton_get_slot_count(ptr) as usize
-            },
-        }
+        self.pose.lock().unwrap().slots.len()
     }
 
     // ── Bone data ─────────────────────────────────────────────────────────────
     pub fn bones(&self) -> Vec<BoneInfo> {
-        let n = self.bone_count();
-        let mut raw: Vec<ffi::SpineBoneInfo> = (0..n)
-            .map(|_| ffi::SpineBoneInfo {
-                name: std::ptr::null(),
-                x: 0.0,
-                y: 0.0,
-                rotation: 0.0,
-                scale_x: 1.0,
-                scale_y: 1.0,
-                shear_x: 0.0,
-                shear_y: 0.0,
-                length: 0.0,
-                parent_index: -1,
-                world_x: 0.0,
-                world_y: 0.0,
-                a: 1.0,
-                b: 0.0,
-                c: 0.0,
-                d: 1.0,
-                color: 0,
-            })
-            .collect();
-        match self.handle {
-            SkeletonHandle::V38(ptr) => unsafe {
-                ffi::spine_skeleton_get_bones(ptr, raw.as_mut_ptr(), n as i32);
-            },
-            SkeletonHandle::V41(ptr) => unsafe {
-                spine41::ffi::spine41_skeleton_get_bones(ptr, raw.as_mut_ptr(), n as i32);
-            },
-        }
-        raw.iter()
-            .map(|b| BoneInfo {
-                name: unsafe { cstr_to_string(b.name) },
+        let d = self.data.data.read().unwrap();
+        let pose = self.pose.lock().unwrap();
+        pose.bones
+            .iter()
+            .zip(&d.bones)
+            .map(|(b, bd)| BoneInfo {
+                name: bd.name.clone(),
                 x: b.x,
                 y: b.y,
                 rotation: b.rotation,
@@ -855,20 +434,16 @@ impl Skeleton {
                 scale_y: b.scale_y,
                 shear_x: b.shear_x,
                 shear_y: b.shear_y,
-                length: b.length,
-                parent_index: if b.parent_index < 0 {
-                    None
-                } else {
-                    Some(b.parent_index as usize)
-                },
+                length: bd.length,
+                parent_index: bd.parent,
                 world_x: b.world_x,
                 world_y: b.world_y,
                 a: b.a,
                 b: b.b,
                 c: b.c,
                 d: b.d,
-                color: if b.color != 0 {
-                    Some(format!("{:08x}", b.color))
+                color: if bd.color != 0 {
+                    Some(format!("{:08x}", bd.color))
                 } else {
                     None
                 },
@@ -879,107 +454,86 @@ impl Skeleton {
 
     // ── Slot data ─────────────────────────────────────────────────────────────
     pub fn slots(&self) -> Vec<SlotInfo> {
-        let n = self.slot_count();
-        let mut raw: Vec<ffi::SpineSlotInfo> = (0..n)
-            .map(|_| ffi::SpineSlotInfo {
-                name: std::ptr::null(),
-                bone_name: std::ptr::null(),
-                attachment_name: std::ptr::null(),
-                color: ffi::SpineColor {
-                    r: 1.0,
-                    g: 1.0,
-                    b: 1.0,
-                    a: 1.0,
-                },
-            })
-            .collect();
-        match self.handle {
-            SkeletonHandle::V38(ptr) => unsafe {
-                ffi::spine_skeleton_get_slots(ptr, raw.as_mut_ptr(), n as i32);
-            },
-            SkeletonHandle::V41(ptr) => unsafe {
-                spine41::ffi::spine41_skeleton_get_slots(ptr, raw.as_mut_ptr(), n as i32);
-            },
-        }
-        raw.iter()
-            .map(|s| SlotInfo {
-                name: unsafe { cstr_to_string(s.name) },
-                bone_name: unsafe { cstr_to_string(s.bone_name) },
-                attachment_name: if s.attachment_name.is_null() {
-                    None
-                } else {
-                    Some(unsafe { cstr_to_string(s.attachment_name) })
-                },
-                color: Color {
-                    r: s.color.r,
-                    g: s.color.g,
-                    b: s.color.b,
-                    a: s.color.a,
-                },
+        let d = self.data.data.read().unwrap();
+        let pose = self.pose.lock().unwrap();
+        pose.slots
+            .iter()
+            .enumerate()
+            .map(|(idx, s)| {
+                let sd = &d.slots[idx];
+                let bone_name = d.bones[sd.bone_index].name.clone();
+                let attachment_name = s
+                    .attachment
+                    .map(|aref| pose.resolve_placeholder_name(&d, idx, aref).to_owned());
+                SlotInfo {
+                    name: sd.name.clone(),
+                    bone_name,
+                    attachment_name,
+                    color: Color {
+                        r: s.color.r,
+                        g: s.color.g,
+                        b: s.color.b,
+                        a: s.color.a,
+                    },
+                }
             })
             .collect()
     }
 
     // ── Bone mutations ────────────────────────────────────────────────────────
     pub fn set_bone_x(&self, bone: &str, v: f32) -> Result<()> {
-        let cb = cstr(bone);
-        let r = match self.handle {
-            SkeletonHandle::V38(ptr) => unsafe { ffi::spine_bone_set_x(ptr, cb.as_ptr(), v) },
-            SkeletonHandle::V41(ptr) => unsafe {
-                spine41::ffi::spine41_bone_set_x(ptr, cb.as_ptr(), v)
-            },
+        let mut d = self.data.data.write().unwrap();
+        let Some(&idx) = d.bone_index.get(bone) else {
+            return Err(anyhow!("Bone not found: {bone}"));
         };
-        bone_mut(r, bone)
+        d.bones[idx].x = v;
+        d.sync_bone_field_in_doc(idx, "x", v);
+        self.pose.lock().unwrap().bones[idx].x = v;
+        Ok(())
     }
 
     pub fn set_bone_y(&self, bone: &str, v: f32) -> Result<()> {
-        let cb = cstr(bone);
-        let r = match self.handle {
-            SkeletonHandle::V38(ptr) => unsafe { ffi::spine_bone_set_y(ptr, cb.as_ptr(), v) },
-            SkeletonHandle::V41(ptr) => unsafe {
-                spine41::ffi::spine41_bone_set_y(ptr, cb.as_ptr(), v)
-            },
+        let mut d = self.data.data.write().unwrap();
+        let Some(&idx) = d.bone_index.get(bone) else {
+            return Err(anyhow!("Bone not found: {bone}"));
         };
-        bone_mut(r, bone)
+        d.bones[idx].y = v;
+        d.sync_bone_field_in_doc(idx, "y", v);
+        self.pose.lock().unwrap().bones[idx].y = v;
+        Ok(())
     }
 
     pub fn set_bone_rotation(&self, bone: &str, v: f32) -> Result<()> {
-        let cb = cstr(bone);
-        let r = match self.handle {
-            SkeletonHandle::V38(ptr) => unsafe {
-                ffi::spine_bone_set_rotation(ptr, cb.as_ptr(), v)
-            },
-            SkeletonHandle::V41(ptr) => unsafe {
-                spine41::ffi::spine41_bone_set_rotation(ptr, cb.as_ptr(), v)
-            },
+        let mut d = self.data.data.write().unwrap();
+        let Some(&idx) = d.bone_index.get(bone) else {
+            return Err(anyhow!("Bone not found: {bone}"));
         };
-        bone_mut(r, bone)
+        d.bones[idx].rotation = v;
+        d.sync_bone_field_in_doc(idx, "rotation", v);
+        self.pose.lock().unwrap().bones[idx].rotation = v;
+        Ok(())
     }
 
     pub fn set_bone_scale_x(&self, bone: &str, v: f32) -> Result<()> {
-        let cb = cstr(bone);
-        let r = match self.handle {
-            SkeletonHandle::V38(ptr) => unsafe {
-                ffi::spine_bone_set_scale_x(ptr, cb.as_ptr(), v)
-            },
-            SkeletonHandle::V41(ptr) => unsafe {
-                spine41::ffi::spine41_bone_set_scale_x(ptr, cb.as_ptr(), v)
-            },
+        let mut d = self.data.data.write().unwrap();
+        let Some(&idx) = d.bone_index.get(bone) else {
+            return Err(anyhow!("Bone not found: {bone}"));
         };
-        bone_mut(r, bone)
+        d.bones[idx].scale_x = v;
+        d.sync_bone_field_in_doc(idx, "scaleX", v);
+        self.pose.lock().unwrap().bones[idx].scale_x = v;
+        Ok(())
     }
 
     pub fn set_bone_scale_y(&self, bone: &str, v: f32) -> Result<()> {
-        let cb = cstr(bone);
-        let r = match self.handle {
-            SkeletonHandle::V38(ptr) => unsafe {
-                ffi::spine_bone_set_scale_y(ptr, cb.as_ptr(), v)
-            },
-            SkeletonHandle::V41(ptr) => unsafe {
-                spine41::ffi::spine41_bone_set_scale_y(ptr, cb.as_ptr(), v)
-            },
+        let mut d = self.data.data.write().unwrap();
+        let Some(&idx) = d.bone_index.get(bone) else {
+            return Err(anyhow!("Bone not found: {bone}"));
         };
-        bone_mut(r, bone)
+        d.bones[idx].scale_y = v;
+        d.sync_bone_field_in_doc(idx, "scaleY", v);
+        self.pose.lock().unwrap().bones[idx].scale_y = v;
+        Ok(())
     }
 
     pub fn set_bone_pose_transform(
@@ -991,187 +545,119 @@ impl Skeleton {
         scale_x: f32,
         scale_y: f32,
     ) -> Result<()> {
-        let cb = cstr(bone);
-        let r = match self.handle {
-            SkeletonHandle::V38(ptr) => unsafe {
-                ffi::spine_bone_set_pose_transform(
-                    ptr,
-                    cb.as_ptr(),
-                    x,
-                    y,
-                    rotation,
-                    scale_x,
-                    scale_y,
-                )
-            },
-            SkeletonHandle::V41(ptr) => unsafe {
-                spine41::ffi::spine41_bone_set_pose_transform(
-                    ptr,
-                    cb.as_ptr(),
-                    x,
-                    y,
-                    rotation,
-                    scale_x,
-                    scale_y,
-                )
-            },
+        let d = self.data.data.read().unwrap();
+        let Some(&idx) = d.bone_index.get(bone) else {
+            return Err(anyhow!("Bone not found: {bone}"));
         };
-        bone_mut(r, bone)
+        let mut pose = self.pose.lock().unwrap();
+        let b = &mut pose.bones[idx];
+        b.x = x;
+        b.y = y;
+        b.rotation = rotation;
+        b.scale_x = scale_x;
+        b.scale_y = scale_y;
+        Ok(())
     }
 
     pub fn set_bone_shear_x(&self, bone: &str, v: f32) -> Result<()> {
-        let cb = cstr(bone);
-        let r = match self.handle {
-            SkeletonHandle::V38(ptr) => unsafe {
-                ffi::spine_bone_set_shear_x(ptr, cb.as_ptr(), v)
-            },
-            SkeletonHandle::V41(ptr) => unsafe {
-                spine41::ffi::spine41_bone_set_shear_x(ptr, cb.as_ptr(), v)
-            },
+        let mut d = self.data.data.write().unwrap();
+        let Some(&idx) = d.bone_index.get(bone) else {
+            return Err(anyhow!("Bone not found: {bone}"));
         };
-        bone_mut(r, bone)
+        d.bones[idx].shear_x = v;
+        d.sync_bone_field_in_doc(idx, "shearX", v);
+        self.pose.lock().unwrap().bones[idx].shear_x = v;
+        Ok(())
     }
 
     pub fn set_bone_shear_y(&self, bone: &str, v: f32) -> Result<()> {
-        let cb = cstr(bone);
-        let r = match self.handle {
-            SkeletonHandle::V38(ptr) => unsafe {
-                ffi::spine_bone_set_shear_y(ptr, cb.as_ptr(), v)
-            },
-            SkeletonHandle::V41(ptr) => unsafe {
-                spine41::ffi::spine41_bone_set_shear_y(ptr, cb.as_ptr(), v)
-            },
+        let mut d = self.data.data.write().unwrap();
+        let Some(&idx) = d.bone_index.get(bone) else {
+            return Err(anyhow!("Bone not found: {bone}"));
         };
-        bone_mut(r, bone)
+        d.bones[idx].shear_y = v;
+        d.sync_bone_field_in_doc(idx, "shearY", v);
+        self.pose.lock().unwrap().bones[idx].shear_y = v;
+        Ok(())
     }
 
     // ── Slot mutations ────────────────────────────────────────────────────────
     pub fn set_slot_color(&self, slot: &str, r: f32, g: f32, b: f32, a: f32) -> Result<()> {
-        let c = CString::new(slot)?;
-        let res = match self.handle {
-            SkeletonHandle::V38(ptr) => unsafe {
-                ffi::spine_slot_set_color(ptr, c.as_ptr(), r, g, b, a)
-            },
-            SkeletonHandle::V41(ptr) => unsafe {
-                spine41::ffi::spine41_slot_set_color(ptr, c.as_ptr(), r, g, b, a)
-            },
+        let mut d = self.data.data.write().unwrap();
+        let Some(&idx) = d.slot_index.get(slot) else {
+            return Err(anyhow!("Slot not found: {slot}"));
         };
-        if res < 0 {
-            Err(anyhow!("Slot not found: {slot}"))
-        } else {
-            Ok(())
-        }
+        let color = Rgba { r, g, b, a };
+        d.slots[idx].color = color;
+        d.sync_slot_color_in_doc(idx, color);
+        self.pose.lock().unwrap().slots[idx].color = color;
+        Ok(())
     }
 
     pub fn set_slot_attachment(&self, slot: &str, attachment: Option<&str>) -> Result<()> {
-        let sc = CString::new(slot)?;
-        let ac = attachment.map(|s| CString::new(s).unwrap());
-        let ap = ac.as_ref().map(|c| c.as_ptr()).unwrap_or(std::ptr::null());
-        let res = match self.handle {
-            SkeletonHandle::V38(ptr) => unsafe {
-                ffi::spine_slot_set_attachment(ptr, sc.as_ptr(), ap)
-            },
-            SkeletonHandle::V41(ptr) => unsafe {
-                spine41::ffi::spine41_slot_set_attachment(ptr, sc.as_ptr(), ap)
-            },
+        let mut d = self.data.data.write().unwrap();
+        let Some(&idx) = d.slot_index.get(slot) else {
+            return Err(anyhow!("Slot/attachment not found: {slot}"));
         };
-        if res < 0 {
-            Err(anyhow!("Slot/attachment not found: {slot}"))
-        } else {
-            Ok(())
-        }
-    }
-}
-
-impl Drop for Skeleton {
-    fn drop(&mut self) {
-        match self.handle {
-            SkeletonHandle::V38(ptr) => unsafe { ffi::spine_skeleton_free(ptr) },
-            SkeletonHandle::V41(ptr) => unsafe { spine41::ffi::spine41_skeleton_free(ptr) },
+        let mut pose = self.pose.lock().unwrap();
+        match attachment.filter(|s| !s.is_empty()) {
+            None => {
+                pose.slots[idx].attachment = None;
+                pose.slots[idx].sequence_index = -1;
+                pose.slots[idx].deform.clear();
+                d.slots[idx].attachment_name = None;
+                d.sync_slot_attachment_in_doc(idx, None);
+                Ok(())
+            }
+            Some(att_name) => {
+                if let Some(aref) = pose.get_attachment(&d, idx, att_name) {
+                    pose.slots[idx].attachment = Some(aref);
+                    pose.slots[idx].sequence_index = -1;
+                    pose.slots[idx].deform.clear();
+                    d.slots[idx].attachment_name = Some(att_name.to_owned());
+                    d.sync_slot_attachment_in_doc(idx, Some(att_name));
+                    Ok(())
+                } else {
+                    let exists_in_any_skin = d
+                        .skins
+                        .iter()
+                        .any(|skin| skin.find_attachment(idx, att_name).is_some());
+                    if !exists_in_any_skin {
+                        return Err(anyhow!("Slot/attachment not found: {slot}"));
+                    }
+                    pose.slots[idx].attachment = None;
+                    pose.slots[idx].sequence_index = -1;
+                    pose.slots[idx].deform.clear();
+                    d.slots[idx].attachment_name = Some(att_name.to_owned());
+                    d.sync_slot_attachment_in_doc(idx, Some(att_name));
+                    Ok(())
+                }
+            }
         }
     }
 }
 
 // ── AnimationState ────────────────────────────────────────────────────────────
 
-pub(crate) enum AnimStateHandle {
-    V38 {
-        state_ptr: *mut ffi::SpineAnimState,
-        data_ptr: *mut ffi::SpineAnimStateData,
-    },
-    V41 {
-        state_ptr: *mut spine41::ffi::Spine41AnimState,
-        data_ptr: *mut spine41::ffi::Spine41AnimStateData,
-    },
-}
-
 /// Controls which animation is playing and at what time.
 pub struct AnimationState {
-    pub(crate) handle: AnimStateHandle,
+    state: Mutex<AnimStateInner>,
+    data: Arc<SkeletonDataOwner>,
 }
-
-unsafe impl Send for AnimationState {}
 
 impl AnimationState {
     pub fn create(skel_data: &SkeletonData) -> Result<Self> {
-        match skel_data.handle {
-            SkeletonDataHandle::V38(dptr) => {
-                let data_ptr = unsafe { ffi::spine_anim_state_data_create(dptr) };
-                if data_ptr.is_null() {
-                    return Err(anyhow!("Failed to create AnimStateData"));
-                }
-                let state_ptr = unsafe { ffi::spine_anim_state_create(data_ptr) };
-                if state_ptr.is_null() {
-                    unsafe { ffi::spine_anim_state_data_free(data_ptr) };
-                    return Err(anyhow!("Failed to create AnimState"));
-                }
-                Ok(AnimationState {
-                    handle: AnimStateHandle::V38 {
-                        state_ptr,
-                        data_ptr,
-                    },
-                })
-            }
-            SkeletonDataHandle::V41(dptr) => {
-                let data_ptr = unsafe { spine41::ffi::spine41_anim_state_data_create(dptr) };
-                if data_ptr.is_null() {
-                    return Err(anyhow!("Failed to create Spine 4.1 AnimStateData"));
-                }
-                let state_ptr = unsafe { spine41::ffi::spine41_anim_state_create(data_ptr) };
-                if state_ptr.is_null() {
-                    unsafe { spine41::ffi::spine41_anim_state_data_free(data_ptr) };
-                    return Err(anyhow!("Failed to create Spine 4.1 AnimState"));
-                }
-                Ok(AnimationState {
-                    handle: AnimStateHandle::V41 {
-                        state_ptr,
-                        data_ptr,
-                    },
-                })
-            }
-        }
+        Ok(Self {
+            state: Mutex::new(AnimStateInner::new()),
+            data: Arc::clone(&skel_data.inner),
+        })
     }
 
     /// Set the current animation (track 0).
     pub fn set_animation(&self, name: &str, looping: bool) -> Result<()> {
-        let c = CString::new(name)?;
-        let r = match self.handle {
-            AnimStateHandle::V38 { state_ptr, .. } => unsafe {
-                ffi::spine_anim_state_set_animation(state_ptr, c.as_ptr(), looping as i32)
-            },
-            AnimStateHandle::V41 { state_ptr, .. } => unsafe {
-                spine41::ffi::spine41_anim_state_set_animation(
-                    state_ptr,
-                    c.as_ptr(),
-                    looping as i32,
-                )
-            },
-        };
-        if r < 0 {
-            Err(anyhow!("Animation not found: {name}"))
-        } else {
-            Ok(())
-        }
+        let d = self.data.data.read().unwrap();
+        let mut st = self.state.lock().unwrap();
+        st.set_animation(&d, name, looping)
     }
 
     /// Start an animation (track 0) immediately at `start_time` without mix latency.
@@ -1182,96 +668,99 @@ impl AnimationState {
         looping: bool,
         start_time: f32,
     ) -> Result<()> {
-        let c = CString::new(name)?;
-        let r = match (&self.handle, &skeleton.handle) {
-            (AnimStateHandle::V38 { state_ptr, .. }, SkeletonHandle::V38(sk_ptr)) => unsafe {
-                ffi::spine_anim_state_set_animation_at(
-                    *state_ptr,
-                    *sk_ptr,
-                    c.as_ptr(),
-                    looping as i32,
-                    start_time,
-                )
-            },
-            (AnimStateHandle::V41 { state_ptr, .. }, SkeletonHandle::V41(sk_ptr)) => unsafe {
-                spine41::ffi::spine41_anim_state_set_animation_at(
-                    *state_ptr,
-                    *sk_ptr,
-                    c.as_ptr(),
-                    looping as i32,
-                    start_time,
-                )
-            },
-            _ => return Err(anyhow!("Runtime mismatch between AnimationState and Skeleton")),
-        };
-        if r < 0 {
-            Err(anyhow!("Animation not found: {name}"))
-        } else {
-            Ok(())
+        if !Arc::ptr_eq(&self.data, &skeleton.data) {
+            return Err(anyhow!(
+                "AnimationState and Skeleton use different SkeletonData"
+            ));
         }
+        let d = self.data.data.read().unwrap();
+        let mut st = self.state.lock().unwrap();
+        let mut pose = skeleton.pose.lock().unwrap();
+        st.set_animation_at(&d, &mut pose, name, looping, start_time)
     }
 
     /// Set animation time directly (scrubbing).
     pub fn set_time(&self, skeleton: &Skeleton, name: &str, time: f32) -> Result<()> {
-        let c = CString::new(name)?;
-        let r = match (&self.handle, &skeleton.handle) {
-            (AnimStateHandle::V38 { state_ptr, .. }, SkeletonHandle::V38(sk_ptr)) => unsafe {
-                ffi::spine_anim_state_set_time(*state_ptr, *sk_ptr, c.as_ptr(), time)
-            },
-            (AnimStateHandle::V41 { state_ptr, .. }, SkeletonHandle::V41(sk_ptr)) => unsafe {
-                spine41::ffi::spine41_anim_state_set_time(*state_ptr, *sk_ptr, c.as_ptr(), time)
-            },
-            _ => return Err(anyhow!("Runtime mismatch between AnimationState and Skeleton")),
-        };
-        if r < 0 {
-            Err(anyhow!("Failed to set animation time for {name}"))
-        } else {
-            Ok(())
+        if !Arc::ptr_eq(&self.data, &skeleton.data) {
+            return Err(anyhow!(
+                "AnimationState and Skeleton use different SkeletonData"
+            ));
         }
+        let d = self.data.data.read().unwrap();
+        let mut st = self.state.lock().unwrap();
+        let mut pose = skeleton.pose.lock().unwrap();
+        st.set_time(&d, &mut pose, name, time)
     }
 
     pub fn update(&self, delta: f32) {
-        match self.handle {
-            AnimStateHandle::V38 { state_ptr, .. } => unsafe {
-                ffi::spine_anim_state_update(state_ptr, delta)
-            },
-            AnimStateHandle::V41 { state_ptr, .. } => unsafe {
-                spine41::ffi::spine41_anim_state_update(state_ptr, delta)
-            },
-        }
+        self.state.lock().unwrap().update(delta);
     }
 
     pub fn apply(&self, skeleton: &Skeleton) {
-        match (&self.handle, &skeleton.handle) {
-            (AnimStateHandle::V38 { state_ptr, .. }, SkeletonHandle::V38(sk_ptr)) => unsafe {
-                ffi::spine_anim_state_apply(*state_ptr, *sk_ptr)
-            },
-            (AnimStateHandle::V41 { state_ptr, .. }, SkeletonHandle::V41(sk_ptr)) => unsafe {
-                spine41::ffi::spine41_anim_state_apply(*state_ptr, *sk_ptr)
-            },
-            _ => {}
+        if !Arc::ptr_eq(&self.data, &skeleton.data) {
+            return;
         }
+        let d = self.data.data.read().unwrap();
+        let st = self.state.lock().unwrap();
+        let mut pose = skeleton.pose.lock().unwrap();
+        st.apply(&d, &mut pose);
     }
 }
 
-impl Drop for AnimationState {
-    fn drop(&mut self) {
-        match self.handle {
-            AnimStateHandle::V38 {
-                state_ptr,
-                data_ptr,
-            } => unsafe {
-                ffi::spine_anim_state_free(state_ptr);
-                ffi::spine_anim_state_data_free(data_ptr);
-            },
-            AnimStateHandle::V41 {
-                state_ptr,
-                data_ptr,
-            } => unsafe {
-                spine41::ffi::spine41_anim_state_free(state_ptr);
-                spine41::ffi::spine41_anim_state_data_free(data_ptr);
-            },
-        }
+#[cfg(test)]
+mod ownership_tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn exercise_data_lifetime(data: SkeletonData) {
+        let skeleton = Skeleton::create(&data).expect("create skeleton");
+        let animation = AnimationState::create(&data).expect("create animation state");
+        let animation_name = data
+            .animations()
+            .first()
+            .expect("fixture has an animation")
+            .name
+            .clone();
+        let owner = Arc::clone(&data.inner);
+
+        assert_eq!(Arc::strong_count(&owner), 4);
+        drop(data);
+        assert_eq!(Arc::strong_count(&owner), 3);
+
+        assert!(skeleton.bone_count() > 0);
+        animation
+            .set_animation_at(&skeleton, &animation_name, true, 0.0)
+            .expect("set animation after SkeletonData handle was dropped");
+        animation.update(1.0 / 60.0);
+        animation.apply(&skeleton);
+        assert!(!skeleton.bones().is_empty());
+
+        drop(skeleton);
+        assert_eq!(Arc::strong_count(&owner), 2);
+        animation.update(1.0 / 60.0);
+        drop(animation);
+        assert_eq!(Arc::strong_count(&owner), 1);
+    }
+
+    #[test]
+    fn native_handles_keep_skeleton_data_and_atlas_alive_for_spine_38() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("3.8.75 export data test");
+        let atlas = Atlas::load(root.join("spearton.atlas").to_str().unwrap()).unwrap();
+        let data =
+            SkeletonData::load_binary(atlas, root.join("spearton.skel").to_str().unwrap()).unwrap();
+        exercise_data_lifetime(data);
+    }
+
+    #[test]
+    fn native_handles_keep_skeleton_data_and_atlas_alive_for_spine_41() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("4.1.x export data test")
+            .join("Hell_Fist");
+        let atlas = Atlas::load_v41(root.join("hell-fist.atlas").to_str().unwrap()).unwrap();
+        let data =
+            SkeletonData::load_binary_v41(atlas, root.join("hell-fist.skel").to_str().unwrap())
+                .unwrap();
+        exercise_data_lifetime(data);
     }
 }
 
@@ -1374,24 +863,4 @@ pub struct AtlasRegionInfo {
     pub v: f32,
     pub u2: f32,
     pub v2: f32,
-}
-
-// ── Helpers ───────────────────────────────────────────────────────────────────
-unsafe fn cstr_to_string(p: *const std::os::raw::c_char) -> String {
-    if p.is_null() {
-        return String::new();
-    }
-    CStr::from_ptr(p).to_string_lossy().into_owned()
-}
-
-fn cstr(s: &str) -> CString {
-    CString::new(s).expect("interior NUL")
-}
-
-fn bone_mut(r: i32, bone: &str) -> Result<()> {
-    if r < 0 {
-        Err(anyhow!("Bone not found: {bone}"))
-    } else {
-        Ok(())
-    }
 }

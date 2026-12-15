@@ -45,6 +45,9 @@ cd SEDE
 Build and run the GUI application using Cargo:
 
 ```bash
+# Release build
+cargo run --release --features gui,custom-protocol --bin sede_gui
+# Or dev build
 cargo run --features gui --bin spine_toolkit_gui
 ```
 

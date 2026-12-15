@@ -4,15 +4,44 @@ use crate::editor;
 use crate::exporter::{self, ExportFormat};
 use crate::loader::SpineAsset;
 use crate::model::{AnimInfo, BoneInfo, RenderBatch, SlotInfo};
+use crate::vfs as fs;
 use base64::Engine;
 use serde::{Deserialize, Serialize};
-use std::fs::{self, OpenOptions};
-use std::io::{Cursor, Write as _};
+#[cfg(not(target_arch = "wasm32"))]
+use std::fs::OpenOptions;
+use std::io::Cursor;
+#[cfg(not(target_arch = "wasm32"))]
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
-use std::time::{SystemTime, UNIX_EPOCH};
+#[path = "app_backend/session.rs"]
+pub mod session;
+pub use session::*;
+#[path = "app_backend/commands.rs"]
+pub mod commands;
+pub use commands::dispatch_command;
+#[path = "app_backend/history.rs"]
+pub mod history;
+pub use history::*;
+pub(crate) use history::{push_undo, push_undo_live, trim_live_history_assets};
+#[path = "app_backend/import.rs"]
+pub mod import;
+#[cfg(test)]
+pub(crate) use import::scan_import_folder;
+pub use import::*;
+pub(crate) use import::{check_version_pair_match, spine_version_family};
+#[path = "app_backend/export.rs"]
+pub mod export;
+pub use export::*;
+pub(crate) use export::{export_runtime_asset_v38_json, export_spine_with_session};
+#[path = "app_backend/editing.rs"]
+pub mod editing;
+pub use editing::*;
+#[path = "app_backend/preview.rs"]
+pub mod preview;
+pub use preview::*;
 
 static APP_LOG_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 static MEMORY_LIMIT_MB: AtomicU64 = AtomicU64::new(0);
@@ -53,10 +82,17 @@ pub struct HotkeyEntry {
 }
 
 pub fn app_exe_dir() -> PathBuf {
-    std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(Path::to_path_buf))
-        .unwrap_or_else(|| PathBuf::from("."))
+    #[cfg(target_arch = "wasm32")]
+    {
+        PathBuf::from("/__app__")
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(Path::to_path_buf))
+            .unwrap_or_else(|| PathBuf::from("."))
+    }
 }
 
 pub fn app_log_path() -> PathBuf {
@@ -72,55 +108,66 @@ pub fn app_backups_dir() -> PathBuf {
 }
 
 fn unix_timestamp_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
+    fs::unix_timestamp_secs()
 }
 
 /// Overwrite `This_is.log` next to `spine_toolkit_gui.exe` on every application launch.
 pub fn init_app_log() {
-    let lock = APP_LOG_LOCK.get_or_init(|| Mutex::new(()));
-    let _guard = lock.lock();
-    let path = app_log_path();
-    let exe = std::env::current_exe()
-        .map(|p| p.display().to_string())
-        .unwrap_or_else(|_| "unknown".to_owned());
-    let header = format!(
-        "=== Spine Alternative Editor Log ===\n\
-         Timestamp (Unix): {}\n\
-         PID: {}\n\
-         Executable: {}\n\
-         OS: {} ({})\n\
-         ====================================\n",
-        unix_timestamp_secs(),
-        std::process::id(),
-        exe,
-        std::env::consts::OS,
-        std::env::consts::ARCH
-    );
-    let _ = fs::write(&path, header);
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = APP_LOG_LOCK.get_or_init(|| Mutex::new(()));
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let lock = APP_LOG_LOCK.get_or_init(|| Mutex::new(()));
+        let _guard = lock.lock();
+        let path = app_log_path();
+        let exe = std::env::current_exe()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|_| "unknown".to_owned());
+        let header = format!(
+            "=== Spine Alternative Editor Log ===\n\
+             Timestamp (Unix): {}\n\
+             PID: {}\n\
+             Executable: {}\n\
+             OS: {} ({})\n\
+             ====================================\n",
+            unix_timestamp_secs(),
+            fs::process_id(),
+            exe,
+            std::env::consts::OS,
+            std::env::consts::ARCH
+        );
+        let _ = fs::write(&path, header);
+    }
 }
 
 /// Append a log line into `This_is.log` next to `spine_toolkit_gui.exe`.
 pub fn append_app_log(level: &str, message: &str) {
-    let lock = APP_LOG_LOCK.get_or_init(|| Mutex::new(()));
-    let _guard = lock.lock();
-    let path = app_log_path();
-    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(&path) {
-        let clean_level = level.trim().to_ascii_uppercase();
-        let lvl = if clean_level.is_empty() {
-            "INFO"
-        } else {
-            clean_level.as_str()
-        };
-        let clean_msg = message.replace('\r', " ").replace('\n', " ");
-        let _ = writeln!(f, "[{}][{}] {}", unix_timestamp_secs(), lvl, clean_msg);
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (level, message);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let lock = APP_LOG_LOCK.get_or_init(|| Mutex::new(()));
+        let _guard = lock.lock();
+        let path = app_log_path();
+        if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(&path) {
+            let clean_level = level.trim().to_ascii_uppercase();
+            let lvl = if clean_level.is_empty() {
+                "INFO"
+            } else {
+                clean_level.as_str()
+            };
+            let clean_msg = message.replace(['\r', '\n'], " ");
+            let _ = writeln!(f, "[{}][{}] {}", unix_timestamp_secs(), lvl, clean_msg);
+        }
     }
 }
 
 pub fn ensure_hotkeys_file_at(path: &Path) -> Result<PathBuf, String> {
-    if !path.is_file() {
+    if !fs::is_file(path) {
         if let Some(parent) = path.parent() {
             if !parent.as_os_str().is_empty() {
                 fs::create_dir_all(parent).map_err(|e| e.to_string())?;
@@ -198,6 +245,7 @@ pub fn set_memory_limit(
         while session.redo_stack.len() > max_undo {
             session.redo_stack.remove(0);
         }
+        trim_live_history_assets(&mut session);
         if effective.is_some_and(|mb| mb <= 512) {
             // Release cached base64 textures on tight 500MB cap so RAM drops immediately.
             session.cached_texture_paths.clear();
@@ -233,13 +281,17 @@ pub fn load_hotkeys() -> Result<Vec<HotkeyEntry>, String> {
 }
 
 fn open_text_file_in_editor(path: &Path) {
+    let _ = path;
     #[cfg(target_os = "windows")]
     {
         let _ = std::process::Command::new("notepad.exe").arg(path).spawn();
     }
     #[cfg(target_os = "macos")]
     {
-        let _ = std::process::Command::new("open").args(["-t"]).arg(path).spawn();
+        let _ = std::process::Command::new("open")
+            .args(["-t"])
+            .arg(path)
+            .spawn();
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
@@ -265,7 +317,7 @@ pub fn open_settings_file(kind: String) -> Result<String, String> {
         }
         "log" => {
             let path = app_log_path();
-            if !path.is_file() {
+            if !fs::is_file(&path) {
                 init_app_log();
             }
             open_text_file_in_editor(&path);
@@ -360,7 +412,7 @@ pub struct SpineSummary {
     atlas_version: String,
     export_version: String,
     editable: bool,
-    bone_count: usize,
+    pub(crate) bone_count: usize,
     slot_count: usize,
     skin_count: usize,
     animation_count: usize,
@@ -625,138 +677,22 @@ pub struct FolderInspectResult {
 
 #[derive(Serialize)]
 pub struct ExportResponse {
-    files: Vec<String>,
+    pub(crate) files: Vec<String>,
     warnings: Vec<String>,
 }
 
-#[derive(Default)]
-pub struct GuiSession {
-    input: Option<PathBuf>,
-    atlas: Option<String>,
-    asset: Option<SpineAsset>,
-    source_json: Option<serde_json::Value>,
-    source_version: SpineVersion,
-    source_version_label: Option<String>,
-    atlas_version_label: Option<String>,
-    source_v43_json: Option<serde_json::Value>,
-    source_v41_json: Option<serde_json::Value>,
-    source_v41_nonessential: bool,
-    source_edited: bool,
-    bone_colors: std::collections::HashMap<String, String>,
-    active_skins: Vec<String>,
-    undo_stack: Vec<serde_json::Value>,
-    redo_stack: Vec<serde_json::Value>,
-    last_batches: Vec<RenderBatch>,
-    cached_texture_paths: Vec<String>,
-    cached_textures: Vec<PreviewTexture>,
-}
-
-impl GuiSession {
-    fn active_native_doc(&self) -> Option<&serde_json::Value> {
-        match self.source_version {
-            SpineVersion::V43 => self.source_v43_json.as_ref().or(self.source_json.as_ref()),
-            SpineVersion::V41 => self.source_v41_json.as_ref(),
-            SpineVersion::V38 => self.source_json.as_ref(),
-        }
-    }
-
-    fn reset_loaded_state(&mut self, clear_atlas: bool) {
-        self.input = None;
-        if clear_atlas {
-            self.atlas = None;
-        }
-        self.asset = None;
-        self.source_json = None;
-        self.source_v43_json = None;
-        self.source_v41_json = None;
-        self.source_v41_nonessential = false;
-        self.source_version = SpineVersion::V38;
-        self.source_version_label = None;
-        self.atlas_version_label = None;
-        self.source_edited = false;
-        self.last_batches.clear();
-        self.cached_texture_paths.clear();
-        self.cached_textures.clear();
-    }
-}
-
-#[derive(Serialize, Clone)]
-pub struct PreviewTexture {
-    data_url: String,
-}
-
-#[derive(Serialize)]
-pub struct PreviewFrame {
-    batches: Vec<RenderBatch>,
-    textures: Vec<PreviewTexture>,
-    bones: Vec<BoneInfo>,
-}
-
 pub fn default_export_dir() -> String {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("output")
-        .to_string_lossy()
-        .into_owned()
-}
-
-pub fn session_page_paths(state: &Mutex<GuiSession>) -> Result<Vec<String>, String> {
-    let session = state
-        .lock()
-        .map_err(|_| "GUI session is unavailable".to_owned())?;
-    let asset = session
-        .asset
-        .as_ref()
-        .ok_or_else(|| "No Spine data imported yet.".to_owned())?;
-    Ok(asset.data.atlas_page_paths())
-}
-
-pub fn session_render_inputs(
-    state: &Mutex<GuiSession>,
-    override_batches: Option<Vec<RenderBatch>>,
-) -> Result<(Vec<String>, Vec<RenderBatch>), String> {
-    let mut session = state
-        .lock()
-        .map_err(|_| "GUI session is unavailable".to_owned())?;
-    let asset = session
-        .asset
-        .as_ref()
-        .ok_or_else(|| "No Spine data loaded for rendering.".to_owned())?;
-    let page_paths = asset.data.atlas_page_paths();
-    let batches = match override_batches {
-        Some(b) => b,
-        None => {
-            if session.last_batches.is_empty() {
-                let sampled = crate::preview::sample_frame(asset);
-                session.last_batches = sampled.clone();
-                sampled
-            } else {
-                session.last_batches.clone()
-            }
-        }
-    };
-    Ok((page_paths, batches))
-}
-
-pub fn import_folder_assets(
-    folder: String,
-    state: &Mutex<GuiSession>,
-) -> Result<FolderImportResult, String> {
-    let folder_path = PathBuf::from(folder.trim());
-    let (input_path, atlas_path, png_count) = scan_import_folder(&folder_path)?;
-    let input_str = input_path.to_string_lossy().into_owned();
-    let atlas_str = atlas_path.to_string_lossy().into_owned();
-
-    let mut session = state
-        .lock()
-        .map_err(|_| "GUI session is unavailable".to_owned())?;
-    session.reset_loaded_state(true);
-    ensure_session(&mut session, &input_str, Some(&atlas_str))?;
-    Ok(FolderImportResult {
-        summary: session_summary(&session, input_str.clone()),
-        input: input_str,
-        atlas: atlas_str,
-        png_count,
-    })
+    #[cfg(target_arch = "wasm32")]
+    {
+        "mem://export".to_owned()
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("output")
+            .to_string_lossy()
+            .into_owned()
+    }
 }
 
 pub fn inspect_spine(
@@ -800,2584 +736,7 @@ pub fn create_animation(
     Ok(session_summary(&session, input))
 }
 
-pub fn save_export_preset(path: String, content: String) -> Result<(), String> {
-    let target = PathBuf::from(path.trim());
-    if let Some(parent) = target.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("Không thể tạo thư mục preset: {e}"))?;
-    }
-    fs::write(&target, content.as_bytes())
-        .map_err(|e| format!("Không thể lưu preset vào {}: {e}", target.display()))
-}
-
-pub fn load_export_preset(path: String) -> Result<String, String> {
-    let target = PathBuf::from(path.trim());
-    fs::read_to_string(&target)
-        .map_err(|e| format!("Không thể đọc preset từ {}: {e}", target.display()))
-}
-
-pub fn export_gif(
-    options: crate::gif_export::GifExportOptions,
-    state: &Mutex<GuiSession>,
-) -> Result<ExportResponse, String> {
-    let mut session = state
-        .lock()
-        .map_err(|_| "GUI session is unavailable".to_owned())?;
-    ensure_session(&mut session, &options.input, options.atlas.as_deref())?;
-    let asset = session
-        .asset
-        .as_ref()
-        .ok_or_else(|| "No Spine data loaded.".to_owned())?;
-    let outcome = crate::gif_export::export_spine_gif(
-        asset,
-        &session.bone_colors,
-        &session.active_skins,
-        &options,
-    )?;
-    if options.open_after_export {
-        if let Some(ref target) = outcome.open_target {
-            open_folder_in_explorer(target);
-        }
-    }
-    Ok(ExportResponse {
-        files: outcome.files,
-        warnings: outcome.warnings,
-    })
-}
-
-pub fn gif_preview_init(
-    options: crate::gif_export::GifExportOptions,
-    state: &Mutex<GuiSession>,
-) -> Result<crate::gif_export::GifPreviewInit, String> {
-    let mut session = state
-        .lock()
-        .map_err(|_| "GUI session is unavailable".to_owned())?;
-    ensure_session(&mut session, &options.input, options.atlas.as_deref())?;
-    let asset = session
-        .asset
-        .as_ref()
-        .ok_or_else(|| "No Spine data loaded.".to_owned())?;
-    crate::gif_export::prepare_gif_preview(
-        asset,
-        &session.bone_colors,
-        &session.active_skins,
-        &options,
-    )
-}
-
-pub fn gif_preview_frame(frame_index: u32) -> Result<crate::gif_export::GifPreviewFrame, String> {
-    crate::gif_export::get_cached_gif_preview_frame(frame_index)
-}
-
-pub fn start_gif_export(
-    options: crate::gif_export::GifExportOptions,
-    state: &Mutex<GuiSession>,
-) -> Result<crate::gif_export::GifExportProgress, String> {
-    let plan = {
-        let mut session = state
-            .lock()
-            .map_err(|_| "GUI session is unavailable".to_owned())?;
-        ensure_session(&mut session, &options.input, options.atlas.as_deref())?;
-        let asset = session
-            .asset
-            .as_ref()
-            .ok_or_else(|| "No Spine data loaded.".to_owned())?;
-        crate::gif_export::prepare_gif_export_plan(
-            asset,
-            &session.bone_colors,
-            &session.active_skins,
-            &options,
-        )?
-    };
-    Ok(crate::gif_export::start_gif_export_job(plan))
-}
-
-pub fn get_gif_export_progress(job_id: u64) -> Result<crate::gif_export::GifExportProgress, String> {
-    crate::gif_export::get_gif_export_job(job_id)
-}
-
-pub fn cancel_gif_export(job_id: u64) -> Result<crate::gif_export::GifExportProgress, String> {
-    crate::gif_export::cancel_gif_export_job(job_id)
-}
-
 #[allow(clippy::too_many_arguments)]
-pub fn export_spine(
-    input: String,
-    atlas: Option<String>,
-    output_dir: String,
-    format: String,
-    copy_textures: bool,
-    extension: Option<String>,
-    json_format: Option<String>,
-    pretty_print: Option<bool>,
-    nonessential: Option<bool>,
-    animation_cleanup: Option<bool>,
-    warnings: Option<bool>,
-    open_after_export: Option<bool>,
-    spine_version: Option<String>,
-    state: &Mutex<GuiSession>,
-) -> Result<ExportResponse, String> {
-    export_spine_with_pack(
-        input,
-        atlas,
-        output_dir,
-        format,
-        copy_textures,
-        extension,
-        json_format,
-        pretty_print,
-        nonessential,
-        animation_cleanup,
-        warnings,
-        open_after_export,
-        spine_version,
-        None,
-        None,
-        state,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn export_spine_with_pack(
-    input: String,
-    atlas: Option<String>,
-    output_dir: String,
-    format: String,
-    copy_textures: bool,
-    extension: Option<String>,
-    json_format: Option<String>,
-    pretty_print: Option<bool>,
-    nonessential: Option<bool>,
-    animation_cleanup: Option<bool>,
-    warnings: Option<bool>,
-    open_after_export: Option<bool>,
-    spine_version: Option<String>,
-    pack_mode: Option<String>,
-    pack_settings: Option<crate::texture_packer::TexturePackSettings>,
-    state: &Mutex<GuiSession>,
-) -> Result<ExportResponse, String> {
-    let mut session = state
-        .lock()
-        .map_err(|_| "GUI session is unavailable".to_owned())?;
-    export_spine_with_session_pack(
-        &mut session,
-        &input,
-        atlas.as_deref(),
-        &output_dir,
-        &format,
-        copy_textures,
-        extension.as_deref(),
-        json_format.as_deref(),
-        pretty_print,
-        nonessential,
-        animation_cleanup,
-        warnings,
-        open_after_export,
-        spine_version.as_deref(),
-        pack_mode.as_deref(),
-        pack_settings.as_ref(),
-    )
-}
-
-pub fn pack_texture_atlas(
-    input_dir: String,
-    output_dir: String,
-    atlas_name: String,
-    settings: Option<crate::texture_packer::TexturePackSettings>,
-    spine_version: Option<String>,
-) -> Result<crate::texture_packer::PackReport, String> {
-    let in_path = PathBuf::from(input_dir.trim());
-    let out_path = PathBuf::from(output_dir.trim());
-    if output_dir.trim().is_empty() {
-        return Err("Please select an output folder for Texture Packer.".to_owned());
-    }
-    let stem = if atlas_name.trim().is_empty() {
-        in_path
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("atlas")
-            .to_owned()
-    } else {
-        atlas_name.trim().to_owned()
-    };
-    let target_atlas = match spine_version.as_deref().map(str::trim) {
-        Some(v) if v.starts_with("3.") => AtlasVersion::V38,
-        _ => AtlasVersion::V43,
-    };
-    let cfg = settings.unwrap_or_default();
-    crate::texture_packer::pack_image_folder(&in_path, &out_path, &stem, &cfg, target_atlas)
-}
-
-pub fn unpack_texture_atlas(
-    atlas_path: String,
-    output_dir: String,
-) -> Result<Vec<String>, String> {
-    let src = PathBuf::from(atlas_path.trim());
-    let dst = PathBuf::from(output_dir.trim());
-    if atlas_path.trim().is_empty() || !src.is_file() {
-        return Err(format!("Atlas file not found: {atlas_path}"));
-    }
-    if output_dir.trim().is_empty() {
-        return Err("Please select an output folder to unpack images.".to_owned());
-    }
-    let written = crate::texture_packer::unpack_atlas_to_folder(&src, &dst)?;
-    Ok(written
-        .into_iter()
-        .map(|p| p.to_string_lossy().into_owned())
-        .collect())
-}
-
-#[allow(clippy::too_many_arguments)]
-fn export_spine_with_session(
-    session: &mut GuiSession,
-    input: &str,
-    atlas: Option<&str>,
-    output_dir: &str,
-    format: &str,
-    copy_textures: bool,
-    extension: Option<&str>,
-    json_format: Option<&str>,
-    pretty_print: Option<bool>,
-    nonessential: Option<bool>,
-    animation_cleanup: Option<bool>,
-    warnings: Option<bool>,
-    open_after_export: Option<bool>,
-    spine_version: Option<&str>,
-) -> Result<ExportResponse, String> {
-    export_spine_with_session_pack(
-        session,
-        input,
-        atlas,
-        output_dir,
-        format,
-        copy_textures,
-        extension,
-        json_format,
-        pretty_print,
-        nonessential,
-        animation_cleanup,
-        warnings,
-        open_after_export,
-        spine_version,
-        None,
-        None,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-fn export_spine_with_session_pack(
-    session: &mut GuiSession,
-    input: &str,
-    atlas: Option<&str>,
-    output_dir: &str,
-    format: &str,
-    copy_textures: bool,
-    extension: Option<&str>,
-    json_format: Option<&str>,
-    pretty_print: Option<bool>,
-    nonessential: Option<bool>,
-    animation_cleanup: Option<bool>,
-    warnings: Option<bool>,
-    open_after_export: Option<bool>,
-    spine_version: Option<&str>,
-    pack_mode: Option<&str>,
-    pack_settings: Option<&crate::texture_packer::TexturePackSettings>,
-) -> Result<ExportResponse, String> {
-    let input_path = PathBuf::from(input);
-    let output_path = PathBuf::from(output_dir.trim());
-    if output_dir.trim().is_empty() {
-        return Err("Please select an export folder.".to_owned());
-    }
-    fs::create_dir_all(&output_path)
-        .map_err(|error| format!("Không thể tạo thư mục export: {error}"))?;
-
-    ensure_session(session, input, atlas)?;
-    let format = ExportFormat::from_str(format).map_err(|error| error.to_string())?;
-    let atlas_path = resolve_atlas(&input_path, atlas);
-    let noness = nonessential.unwrap_or(true);
-    let anim_cleanup = animation_cleanup.unwrap_or(false);
-    let pretty = pretty_print.unwrap_or(true);
-    let want_warnings = warnings.unwrap_or(true);
-    let jfmt = json_format.unwrap_or("json").trim().to_ascii_lowercase();
-    let target_version = match spine_version.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(raw) => SpineVersion::from_arg(raw).map_err(|error| error.to_string())?,
-        None => session.source_version,
-    };
-
-    let default_ext = match format {
-        ExportFormat::Json => ".json",
-        ExportFormat::Binary => ".skel",
-    };
-    let ext = normalize_export_extension(extension, default_ext)?;
-    let stem = input_path
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .ok_or_else(|| "Không xác định được tên file skeleton.".to_owned())?;
-    let skel_out = output_path.join(format!("{stem}{ext}"));
-    let skel_out_str = skel_out
-        .to_str()
-        .ok_or_else(|| "Đường dẫn output không phải UTF-8.".to_owned())?;
-
-    let mut export_warnings = Vec::new();
-    let mut written: Vec<PathBuf> = Vec::new();
-
-    match target_version {
-        SpineVersion::V41 => {
-            if format != ExportFormat::Binary {
-                return Err("Spine 4.1 JSON export is not supported yet; please select .skel.".to_owned());
-            }
-            let noness_v41 = if session.source_version == SpineVersion::V41 {
-                nonessential.unwrap_or(session.source_v41_nonessential)
-            } else {
-                noness
-            };
-            if session.source_version == SpineVersion::V41 && !session.source_edited && !anim_cleanup
-            {
-                let asset = session
-                    .asset
-                    .as_ref()
-                    .ok_or_else(|| "Chưa nạp dữ liệu Spine 4.1 để export.".to_owned())?;
-                asset
-                    .data
-                    .export_binary_v41(
-                        skel_out_str,
-                        noness_v41,
-                        Some(target_version.export_str()),
-                    )
-                    .map_err(|error| error.to_string())?;
-            } else {
-                let doc41 = build_v41_export_doc(session, target_version)?;
-                let atlas_src = atlas_path
-                    .as_ref()
-                    .ok_or_else(|| "Phải có file .atlas khi xuất binary Spine 4.1.".to_owned())?;
-                let mut prepared =
-                    prepare_export_json(&doc41, noness_v41, anim_cleanup, &mut export_warnings);
-                set_skeleton_spine_version(&mut prepared, target_version.export_str());
-                let (effective_atlas, _tmp_atlas_guard) =
-                    prepare_atlas_for_version(atlas_src, AtlasVersion::V43)?;
-                let effective_atlas_str = effective_atlas
-                    .to_str()
-                    .ok_or_else(|| "Đường dẫn .atlas không phải UTF-8.".to_owned())?;
-                let tmp_asset = SpineAsset::load_internal_json_v41(
-                    effective_atlas_str,
-                    &prepared,
-                    Some(target_version.export_str().to_owned()),
-                )
-                .map_err(|error| error.to_string())?;
-                drop(_tmp_atlas_guard);
-                tmp_asset
-                    .data
-                    .export_binary_v41(
-                        skel_out_str,
-                        noness_v41,
-                        Some(target_version.export_str()),
-                    )
-                    .map_err(|error| error.to_string())?;
-            }
-            written.push(skel_out.clone());
-        }
-        SpineVersion::V43 => {
-            let doc43 = build_v43_export_doc(session, target_version)?;
-            let prepared = prepare_export_json(&doc43, noness, anim_cleanup, &mut export_warnings);
-            match format {
-                ExportFormat::Json => {
-                    let bytes = format_export_json_bytes(&prepared, &jfmt, pretty)?;
-                    fs::write(&skel_out, bytes).map_err(|error| {
-                        format!("Không thể ghi file vào {}: {error}", skel_out.display())
-                    })?;
-                    written.push(skel_out.clone());
-                }
-                ExportFormat::Binary => {
-                    let bytes = codec_v43::write_json_to_skel_43(&prepared, noness)
-                        .map_err(|error| error.to_string())?;
-                    fs::write(&skel_out, bytes).map_err(|error| {
-                        format!("Không thể ghi file vào {}: {error}", skel_out.display())
-                    })?;
-                    written.push(skel_out.clone());
-                }
-            }
-        }
-        SpineVersion::V38 => {
-            let v38_doc_opt = build_v38_export_doc_opt(session)?;
-            if let Some(source_json) = v38_doc_opt.as_ref() {
-                let mut prepared =
-                    prepare_export_json(source_json, noness, anim_cleanup, &mut export_warnings);
-                set_skeleton_spine_version(&mut prepared, target_version.export_str());
-                match format {
-                    ExportFormat::Json => {
-                        let bytes = format_export_json_bytes(&prepared, &jfmt, pretty)?;
-                        fs::write(&skel_out, bytes).map_err(|error| {
-                            format!("Không thể ghi file vào {}: {error}", skel_out.display())
-                        })?;
-                        written.push(skel_out.clone());
-                    }
-                    ExportFormat::Binary => {
-                        let atlas_src = atlas_path
-                            .as_ref()
-                            .ok_or_else(|| "Phải có file .atlas khi xuất binary.".to_owned())?;
-                        let (effective_atlas, _tmp_atlas_guard) =
-                            prepare_atlas_for_version(atlas_src, AtlasVersion::V38)?;
-                        let effective_atlas_str = effective_atlas
-                            .to_str()
-                            .ok_or_else(|| "Đường dẫn .atlas không phải UTF-8.".to_owned())?;
-                        let tmp_json = std::env::temp_dir().join(format!(
-                            "spine-toolkit-export-{}-{}.json",
-                            std::process::id(),
-                            EDIT_FILE_ID.fetch_add(1, Ordering::Relaxed)
-                        ));
-                        let _tmp_json_guard = TempFileGuard(Some(tmp_json.clone()));
-                        let tmp_bytes = serde_json::to_vec(&prepared).map_err(|e| e.to_string())?;
-                        fs::write(&tmp_json, tmp_bytes).map_err(|e| e.to_string())?;
-                        let tmp_asset = load_asset(&tmp_json, Some(effective_atlas_str))?;
-                        drop(_tmp_json_guard);
-                        drop(_tmp_atlas_guard);
-                        tmp_asset
-                            .data
-                            .export_binary_with_options(skel_out_str, noness)
-                            .map_err(|e| e.to_string())?;
-                        written.push(skel_out.clone());
-                    }
-                }
-            } else {
-                let asset = session
-                    .asset
-                    .as_ref()
-                    .ok_or_else(|| "No Spine data loaded.".to_owned())?;
-                match format {
-                    ExportFormat::Json => {
-                        asset
-                            .data
-                            .export_json(skel_out_str)
-                            .map_err(|e| e.to_string())?;
-                        if let Ok(raw_text) = fs::read_to_string(&skel_out) {
-                            if let Ok(mut parsed) =
-                                serde_json::from_str::<serde_json::Value>(&raw_text)
-                            {
-                                set_skeleton_spine_version(
-                                    &mut parsed,
-                                    target_version.export_str(),
-                                );
-                                let bytes = format_export_json_bytes(&parsed, &jfmt, pretty)?;
-                                fs::write(&skel_out, bytes).map_err(|e| e.to_string())?;
-                            }
-                        }
-                        written.push(skel_out.clone());
-                    }
-                    ExportFormat::Binary => {
-                        asset
-                            .data
-                            .export_binary_with_options(skel_out_str, noness)
-                            .map_err(|e| e.to_string())?;
-                        written.push(skel_out.clone());
-                    }
-                }
-            }
-        }
-    }
-
-    if copy_textures {
-        if let Some(atlas_src) = atlas_path.as_deref() {
-            let target_atlas = match target_version {
-                SpineVersion::V38 => AtlasVersion::V38,
-                SpineVersion::V41 => AtlasVersion::V43,
-                SpineVersion::V43 => AtlasVersion::V43,
-            };
-            if let Some(cfg) = pack_settings.filter(|c| c.repack) {
-                let atlas_stem = atlas_src
-                    .file_stem()
-                    .and_then(|s| s.to_str())
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or(stem);
-                let used_regions = if pack_mode
-                    .map(|m| m.eq_ignore_ascii_case("attachments"))
-                    .unwrap_or(true)
-                {
-                    session.active_native_doc().map(collect_used_attachment_regions)
-                } else {
-                    None
-                };
-                let report = crate::texture_packer::repack_atlas(
-                    atlas_src,
-                    &output_path,
-                    atlas_stem,
-                    used_regions.as_ref(),
-                    cfg,
-                    target_atlas,
-                )?;
-                written.extend(report.files.into_iter().map(PathBuf::from));
-                export_warnings.extend(report.warnings);
-            } else {
-                written.extend(
-                    exporter::copy_atlas_and_textures_for_version(
-                        atlas_src,
-                        &output_path,
-                        Some(target_atlas),
-                    )
-                    .map_err(|error| error.to_string())?,
-                );
-            }
-        } else {
-            export_warnings.push("No .atlas file found to pack textures.".to_owned());
-        }
-    }
-
-    if open_after_export.unwrap_or(false) {
-        open_folder_in_explorer(&output_path);
-    }
-
-    Ok(ExportResponse {
-        files: written
-            .into_iter()
-            .map(|path| path.to_string_lossy().into_owned())
-            .collect(),
-        warnings: if want_warnings {
-            export_warnings
-        } else {
-            Vec::new()
-        },
-    })
-}
-
-fn collect_used_attachment_regions(doc: &serde_json::Value) -> std::collections::HashSet<String> {
-    let mut used = std::collections::HashSet::new();
-    let mut collect_skin = |atts: &serde_json::Value| {
-        let Some(slots) = atts.as_object() else {
-            return;
-        };
-        for slot_map in slots.values() {
-            let Some(slot_obj) = slot_map.as_object() else {
-                continue;
-            };
-            for (att_key, att_val) in slot_obj {
-                let Some(obj) = att_val.as_object() else {
-                    continue;
-                };
-                if obj.get("export").and_then(serde_json::Value::as_bool) == Some(false) {
-                    continue;
-                }
-                let kind = obj
-                    .get("type")
-                    .and_then(serde_json::Value::as_str)
-                    .unwrap_or("region");
-                if matches!(kind, "region" | "mesh" | "linkedmesh") {
-                    let region_name = crate::pipeline::effective_region_name(att_key, obj);
-                    used.insert(region_name);
-                }
-            }
-        }
-    };
-    if let Some(skins) = doc.get("skins").and_then(serde_json::Value::as_array) {
-        for sk in skins {
-            if let Some(atts) = sk.get("attachments") {
-                collect_skin(atts);
-            }
-        }
-    } else if let Some(skins) = doc.get("skins").and_then(serde_json::Value::as_object) {
-        for sk in skins.values() {
-            collect_skin(sk);
-        }
-    }
-    used
-}
-
-fn set_skeleton_spine_version(doc: &mut serde_json::Value, version: &str) {
-    if let Some(root) = doc.as_object_mut() {
-        let skel = root
-            .entry("skeleton".to_owned())
-            .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
-        if let Some(obj) = skel.as_object_mut() {
-            obj.insert(
-                "spine".to_owned(),
-                serde_json::Value::String(version.to_owned()),
-            );
-        }
-    }
-}
-
-fn export_runtime_asset_v38_json(asset: &SpineAsset) -> Result<serde_json::Value, String> {
-    let tmp_json = std::env::temp_dir().join(format!(
-        "spine-toolkit-rt-export-{}-{}.json",
-        std::process::id(),
-        EDIT_FILE_ID.fetch_add(1, Ordering::Relaxed)
-    ));
-    let tmp_str = tmp_json
-        .to_str()
-        .ok_or_else(|| "Đường dẫn tạm không phải UTF-8.".to_owned())?;
-    let export_res = asset.data.export_json(tmp_str);
-    let content_res = if export_res.is_ok() {
-        fs::read_to_string(&tmp_json).map_err(|e| e.to_string())
-    } else {
-        Err(export_res.unwrap_err().to_string())
-    };
-    let _ = fs::remove_file(&tmp_json);
-    let raw = content_res?;
-    serde_json::from_str(&raw).map_err(|e| e.to_string())
-}
-
-struct TempFileGuard(Option<PathBuf>);
-
-impl Drop for TempFileGuard {
-    fn drop(&mut self) {
-        if let Some(p) = self.0.take() {
-            let _ = fs::remove_file(p);
-        }
-    }
-}
-
-fn prepare_atlas_for_version(
-    atlas_src: &Path,
-    target_atlas: AtlasVersion,
-) -> Result<(PathBuf, TempFileGuard), String> {
-    let text = fs::read_to_string(atlas_src)
-        .map_err(|e| format!("Không thể đọc file atlas `{}`: {e}", atlas_src.display()))?;
-    let detected = crate::atlas_io::detect_atlas_version(&text);
-    if detected == target_atlas {
-        return Ok((atlas_src.to_path_buf(), TempFileGuard(None)));
-    }
-    let doc = crate::atlas_io::AtlasDoc::parse(&text)
-        .map_err(|e| format!("Không thể phân tích file atlas `{}`: {e}", atlas_src.display()))?;
-    let rendered = doc.render(target_atlas);
-    let parent = atlas_src
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    let tmp_atlas = parent.join(format!(
-        ".spine-toolkit-tmp-atlas-{}-{}.atlas",
-        std::process::id(),
-        EDIT_FILE_ID.fetch_add(1, Ordering::Relaxed)
-    ));
-    fs::write(&tmp_atlas, rendered).map_err(|e| {
-        format!(
-            "Không thể tạo file .atlas tạm `{}` khi chuyển đổi phiên bản: {e}",
-            tmp_atlas.display()
-        )
-    })?;
-    Ok((tmp_atlas.clone(), TempFileGuard(Some(tmp_atlas))))
-}
-
-fn build_v38_export_doc_opt(session: &GuiSession) -> Result<Option<serde_json::Value>, String> {
-    if session.source_version == SpineVersion::V41 {
-        if let Some(v41) = session.source_v41_json.as_ref() {
-            return Ok(Some(crate::codec_v41::convert_41_to_38(v41)));
-        }
-    }
-    Ok(session.source_json.clone())
-}
-
-fn build_v41_export_doc(
-    session: &GuiSession,
-    target_version: SpineVersion,
-) -> Result<serde_json::Value, String> {
-    if session.source_version == SpineVersion::V41 {
-        if let Some(doc41) = session.source_v41_json.as_ref() {
-            let mut cloned = doc41.clone();
-            set_skeleton_spine_version(&mut cloned, target_version.export_str());
-            return Ok(cloned);
-        }
-    }
-    if session.source_version == SpineVersion::V43 {
-        if let Some(raw_v43) = session.source_v43_json.as_ref() {
-            return Ok(crate::codec_v41::convert_43_to_41(
-                raw_v43,
-                target_version.export_str(),
-            ));
-        }
-    }
-    if let Some(src38) = session.source_json.as_ref() {
-        return Ok(crate::codec_v41::convert_38_to_41(
-            src38,
-            target_version.export_str(),
-        ));
-    }
-    let asset = session
-        .asset
-        .as_ref()
-        .ok_or_else(|| "Chưa nạp dữ liệu Spine để export.".to_owned())?;
-    let v38 = export_runtime_asset_v38_json(asset)?;
-    Ok(crate::codec_v41::convert_38_to_41(
-        &v38,
-        target_version.export_str(),
-    ))
-}
-
-fn build_v43_export_doc(
-    session: &GuiSession,
-    target_version: SpineVersion,
-) -> Result<serde_json::Value, String> {
-    if session.source_version == SpineVersion::V41 {
-        if let Some(raw_v41) = session.source_v41_json.as_ref() {
-            return Ok(crate::codec_v41::convert_41_to_43(
-                raw_v41,
-                target_version.export_str(),
-            ));
-        }
-    }
-    if session.source_version == SpineVersion::V43 {
-        if let Some(raw_v43) = session.source_v43_json.as_ref() {
-            let mut cloned = raw_v43.clone();
-            set_skeleton_spine_version(&mut cloned, target_version.export_str());
-            return Ok(cloned);
-        }
-    }
-    if let Some(src38) = session.source_json.as_ref() {
-        return Ok(codec_v43::convert_38_to_43(
-            src38,
-            session.source_v43_json.as_ref(),
-            target_version.export_str(),
-        ));
-    }
-    let asset = session
-        .asset
-        .as_ref()
-        .ok_or_else(|| "Chưa nạp dữ liệu Spine để export.".to_owned())?;
-    let v38 = export_runtime_asset_v38_json(asset)?;
-    Ok(codec_v43::convert_38_to_43(
-        &v38,
-        session.source_v43_json.as_ref(),
-        target_version.export_str(),
-    ))
-}
-
-pub fn apply_bone_edit(
-    input: String,
-    atlas: Option<String>,
-    bone: String,
-    property: String,
-    value: f32,
-    state: &Mutex<GuiSession>,
-) -> Result<SpineSummary, String> {
-    if !value.is_finite() {
-        return Err("Giá trị bone phải là số hữu hạn.".to_owned());
-    }
-    let mut session = state
-        .lock()
-        .map_err(|_| "GUI session is unavailable".to_owned())?;
-    ensure_session(&mut session, &input, atlas.as_deref())?;
-    if !matches!(
-        property.as_str(),
-        "length" | "x" | "y" | "rotation" | "scale_x" | "scale_y" | "shear_x" | "shear_y"
-    ) {
-        return Err(format!("Thuộc tính bone không được hỗ trợ: {property}"));
-    }
-    update_source_json(&mut session, &input, |json| {
-        set_json_number(json, "bones", &bone, &property, value)
-    })?;
-    Ok(session_summary(&session, input))
-}
-
-pub fn apply_bone_transform(
-    input: String,
-    atlas: Option<String>,
-    bone: String,
-    x: f32,
-    y: f32,
-    rotation: f32,
-    scale_x: f32,
-    scale_y: f32,
-    state: &Mutex<GuiSession>,
-) -> Result<SpineSummary, String> {
-    if ![x, y, rotation, scale_x, scale_y]
-        .into_iter()
-        .all(f32::is_finite)
-    {
-        return Err("Bone transform phải chứa các giá trị hữu hạn.".to_owned());
-    }
-    let mut session = state
-        .lock()
-        .map_err(|_| "GUI session is unavailable".to_owned())?;
-    ensure_session(&mut session, &input, atlas.as_deref())?;
-    update_source_json(&mut session, &input, |json| {
-        set_json_number(json, "bones", &bone, "x", x)?;
-        set_json_number(json, "bones", &bone, "y", y)?;
-        set_json_number(json, "bones", &bone, "rotation", rotation)?;
-        set_json_number(json, "bones", &bone, "scale_x", scale_x)?;
-        set_json_number(json, "bones", &bone, "scale_y", scale_y)
-    })?;
-    Ok(session_summary(&session, input))
-}
-
-pub fn apply_bone_transforms(
-    input: String,
-    atlas: Option<String>,
-    transforms: Vec<BonePoseTransformSpec>,
-    state: &Mutex<GuiSession>,
-) -> Result<SpineSummary, String> {
-    if transforms.is_empty() {
-        return Err("Chưa có bone nào để cập nhật Transform.".to_owned());
-    }
-    for t in &transforms {
-        if ![t.x, t.y, t.rotation, t.scale_x, t.scale_y]
-            .into_iter()
-            .all(f32::is_finite)
-        {
-            return Err("Bone transform phải chứa các giá trị hữu hạn.".to_owned());
-        }
-    }
-    let mut session = state
-        .lock()
-        .map_err(|_| "GUI session is unavailable".to_owned())?;
-    ensure_session(&mut session, &input, atlas.as_deref())?;
-    update_source_json(&mut session, &input, |json| {
-        for t in &transforms {
-            set_json_number(json, "bones", &t.bone, "x", t.x)?;
-            set_json_number(json, "bones", &t.bone, "y", t.y)?;
-            set_json_number(json, "bones", &t.bone, "rotation", t.rotation)?;
-            set_json_number(json, "bones", &t.bone, "scale_x", t.scale_x)?;
-            set_json_number(json, "bones", &t.bone, "scale_y", t.scale_y)?;
-        }
-        Ok(())
-    })?;
-    Ok(session_summary(&session, input))
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn apply_bone_properties(
-    input: String,
-    atlas: Option<String>,
-    bone: String,
-    transform_mode: Option<String>,
-    color: Option<String>,
-    clear_color: Option<bool>,
-    parent: Option<String>,
-    clear_parent: Option<bool>,
-    new_name: Option<String>,
-    state: &Mutex<GuiSession>,
-) -> Result<SpineSummary, String> {
-    let mut session = state
-        .lock()
-        .map_err(|_| "GUI session is unavailable".to_owned())?;
-    ensure_session(&mut session, &input, atlas.as_deref())?;
-    update_versioned_json(&mut session, &input, |ver, doc| match ver {
-        SpineVersion::V38 => crate::pipeline::v38::set_bone_properties(
-            doc,
-            &bone,
-            transform_mode.as_deref(),
-            color.as_deref(),
-            clear_color.unwrap_or(false),
-            parent.as_deref(),
-            clear_parent.unwrap_or(false),
-            new_name.as_deref(),
-        ),
-        SpineVersion::V41 => crate::pipeline::v41::set_bone_properties(
-            doc,
-            &bone,
-            transform_mode.as_deref(),
-            color.as_deref(),
-            clear_color.unwrap_or(false),
-            parent.as_deref(),
-            clear_parent.unwrap_or(false),
-            new_name.as_deref(),
-        ),
-        SpineVersion::V43 => crate::pipeline::v43::set_bone_properties(
-            doc,
-            &bone,
-            transform_mode.as_deref(),
-            color.as_deref(),
-            clear_color.unwrap_or(false),
-            parent.as_deref(),
-            clear_parent.unwrap_or(false),
-            new_name.as_deref(),
-        ),
-    })?;
-    Ok(session_summary(&session, input))
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn update_attachment_properties(
-    input: String,
-    atlas: Option<String>,
-    skin: String,
-    slot: String,
-    attachment: String,
-    path: Option<String>,
-    clear_path: Option<bool>,
-    color: Option<String>,
-    clear_color: Option<bool>,
-    export: Option<bool>,
-    new_name: Option<String>,
-    state: &Mutex<GuiSession>,
-) -> Result<SpineSummary, String> {
-    let mut session = state
-        .lock()
-        .map_err(|_| "GUI session is unavailable".to_owned())?;
-    ensure_session(&mut session, &input, atlas.as_deref())?;
-    if !clear_path.unwrap_or(false) {
-        if let Some(p) = path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            if let Some(doc) = session.active_native_doc() {
-                let att_val = get_json_attachment(doc, &skin, &slot, &attachment)?;
-                if let Some(obj) = att_val.as_object() {
-                    let kind = obj
-                        .get("type")
-                        .and_then(serde_json::Value::as_str)
-                        .unwrap_or("region");
-                    if matches!(kind, "region" | "mesh") {
-                        if let Some(asset) = session.asset.as_ref() {
-                            if asset.data.find_region(p).is_none() {
-                                return Err(format!(
-                                    "Không tìm thấy region `{p}` trong atlas cho attachment `{attachment}`."
-                                ));
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-    update_versioned_json(&mut session, &input, |ver, doc| {
-        crate::pipeline::set_attachment_properties_shared(
-            doc,
-            &skin,
-            &slot,
-            &attachment,
-            path.as_deref(),
-            clear_path.unwrap_or(false),
-            color.as_deref(),
-            clear_color.unwrap_or(false),
-            export,
-            new_name.as_deref(),
-            |anim, sk, sl, old_n, new_n| match ver {
-                SpineVersion::V38 => {
-                    crate::pipeline::v38::rename_deform_timelines(anim, sk, sl, old_n, new_n)
-                }
-                SpineVersion::V43 => {
-                    crate::pipeline::v43::rename_deform_timelines(anim, sk, sl, old_n, new_n)
-                }
-                SpineVersion::V41 => {
-                    crate::pipeline::v41::rename_deform_timelines(anim, sk, sl, old_n, new_n)
-                }
-            },
-        )
-    })?;
-    Ok(session_summary(&session, input))
-}
-
-pub fn reset_attachment_mesh(
-    input: String,
-    atlas: Option<String>,
-    skin: String,
-    slot: String,
-    attachment: String,
-    state: &Mutex<GuiSession>,
-) -> Result<SpineSummary, String> {
-    let mut session = state
-        .lock()
-        .map_err(|_| "GUI session is unavailable".to_owned())?;
-    ensure_session(&mut session, &input, atlas.as_deref())?;
-    let (img_w, img_h) = {
-        let json = session.active_native_doc().ok_or_else(|| {
-            "File .skel đang ở chế độ chỉ xem; chỉnh sửa cần file .json.".to_owned()
-        })?;
-        let att_val = get_json_attachment(json, &skin, &slot, &attachment)?;
-        let att_obj = att_val
-            .as_object()
-            .ok_or_else(|| "Attachment không phải object hợp lệ.".to_owned())?;
-        if crate::pipeline::is_linked_mesh_obj(att_obj) {
-            return Err(format!(
-                "Không thể Reset linkedmesh `{attachment}`; hãy chỉnh sửa mesh gốc."
-            ));
-        }
-        if att_obj.get("type").and_then(serde_json::Value::as_str) == Some("mesh")
-            && crate::auto_mesh::is_weighted_mesh_obj(att_obj)
-        {
-            return Err(format!(
-                "Không thể Reset weighted mesh `{attachment}` vì mesh đang gắn trọng số bone."
-            ));
-        }
-        let region_key = crate::pipeline::effective_region_name(&attachment, att_obj);
-        let asset = session
-            .asset
-            .as_ref()
-            .ok_or_else(|| "No Spine data loaded.".to_owned())?;
-        asset
-            .data
-            .find_region(&region_key)
-            .map(|r| {
-                (
-                    r.original_width.max(r.width).max(1) as u32,
-                    r.original_height.max(r.height).max(1) as u32,
-                )
-            })
-            .unwrap_or((100, 100))
-    };
-    update_versioned_json(&mut session, &input, |ver, doc| {
-        reset_json_attachment_for_version(ver, doc, &skin, &slot, &attachment, img_w, img_h)
-    })?;
-    Ok(session_summary(&session, input))
-}
-
-pub fn delete_attachment(
-    input: String,
-    atlas: Option<String>,
-    skin: String,
-    slot: String,
-    attachment: String,
-    state: &Mutex<GuiSession>,
-) -> Result<SpineSummary, String> {
-    let mut session = state
-        .lock()
-        .map_err(|_| "GUI session is unavailable".to_owned())?;
-    ensure_session(&mut session, &input, atlas.as_deref())?;
-    update_versioned_json(&mut session, &input, |ver, doc| {
-        crate::pipeline::delete_attachment_shared(
-            doc,
-            &skin,
-            &slot,
-            &attachment,
-            |d, sk, sl, ak| match ver {
-                SpineVersion::V38 => {
-                    crate::pipeline::v38::prune_deform_timelines_for_attachment(d, sk, sl, ak)
-                }
-                SpineVersion::V43 => {
-                    crate::pipeline::v43::prune_deform_timelines_for_attachment(d, sk, sl, ak)
-                }
-                SpineVersion::V41 => {
-                    crate::pipeline::v41::prune_deform_timelines_for_attachment(d, sk, sl, ak)
-                }
-            },
-        )
-    })?;
-    Ok(session_summary(&session, input))
-}
-
-pub fn duplicate_attachment(
-    input: String,
-    atlas: Option<String>,
-    skin: String,
-    slot: String,
-    attachment: String,
-    state: &Mutex<GuiSession>,
-) -> Result<SpineSummary, String> {
-    let mut session = state
-        .lock()
-        .map_err(|_| "GUI session is unavailable".to_owned())?;
-    ensure_session(&mut session, &input, atlas.as_deref())?;
-    update_versioned_json(&mut session, &input, |_ver, doc| {
-        crate::pipeline::duplicate_attachment_shared(doc, &skin, &slot, &attachment).map(|_| ())
-    })?;
-    Ok(session_summary(&session, input))
-}
-
-pub fn set_slot_bone(
-    input: String,
-    atlas: Option<String>,
-    slot: String,
-    bone: String,
-    state: &Mutex<GuiSession>,
-) -> Result<SpineSummary, String> {
-    let mut session = state
-        .lock()
-        .map_err(|_| "GUI session is unavailable".to_owned())?;
-    ensure_session(&mut session, &input, atlas.as_deref())?;
-    update_source_json(&mut session, &input, |json| {
-        set_json_slot_bone(json, &slot, &bone)
-    })?;
-    Ok(session_summary(&session, input))
-}
-
-pub fn preview_bone_transform(
-    input: String,
-    atlas: Option<String>,
-    bone: String,
-    x: f32,
-    y: f32,
-    rotation: f32,
-    scale_x: f32,
-    scale_y: f32,
-    state: &Mutex<GuiSession>,
-) -> Result<ScrubFrame, String> {
-    if ![x, y, rotation, scale_x, scale_y]
-        .into_iter()
-        .all(f32::is_finite)
-    {
-        return Err("Bone transform phải chứa các giá trị hữu hạn.".to_owned());
-    }
-    let mut session = state
-        .lock()
-        .map_err(|_| "GUI session is unavailable".to_owned())?;
-    ensure_session(&mut session, &input, atlas.as_deref())?;
-    let asset = session
-        .asset
-        .as_ref()
-        .ok_or_else(|| "No Spine data loaded.".to_owned())?;
-    asset.skel.set_to_setup_pose();
-    asset
-        .skel
-        .set_bone_pose_transform(&bone, x, y, rotation, scale_x, scale_y)
-        .map_err(|error| error.to_string())?;
-    asset.skel.update_world_transform();
-    let batches = crate::preview::sample_frame(asset);
-    let bones = collect_bones(asset, &session.bone_colors);
-    session.last_batches = batches.clone();
-    Ok(ScrubFrame { batches, bones })
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn preview_pose_bone_transform(
-    input: String,
-    atlas: Option<String>,
-    animation: Option<String>,
-    time: Option<f32>,
-    bone: String,
-    x: f32,
-    y: f32,
-    rotation: f32,
-    scale_x: f32,
-    scale_y: f32,
-    state: &Mutex<GuiSession>,
-) -> Result<ScrubFrame, String> {
-    if ![x, y, rotation, scale_x, scale_y]
-        .into_iter()
-        .all(f32::is_finite)
-    {
-        return Err("Bone transform phải chứa các giá trị hữu hạn.".to_owned());
-    }
-    let mut session = state
-        .lock()
-        .map_err(|_| "GUI session is unavailable".to_owned())?;
-    ensure_session(&mut session, &input, atlas.as_deref())?;
-    let asset = session
-        .asset
-        .as_ref()
-        .ok_or_else(|| "No Spine data loaded.".to_owned())?;
-    asset.skel.set_to_setup_pose();
-    if !session.active_skins.is_empty() {
-        let skin_refs: Vec<&str> = session.active_skins.iter().map(|s| s.as_str()).collect();
-        let _ = asset.skel.set_skins(&skin_refs);
-    }
-    if let (Some(anim_name), Some(t)) = (animation.as_deref(), time) {
-        if !anim_name.is_empty() && t.is_finite() {
-            asset
-                .anim
-                .set_time(&asset.skel, anim_name, t.max(0.0))
-                .map_err(|e| e.to_string())?;
-        }
-    }
-    asset
-        .skel
-        .set_bone_pose_transform(&bone, x, y, rotation, scale_x, scale_y)
-        .map_err(|error| error.to_string())?;
-    asset.skel.update_world_transform();
-    let batches = crate::preview::sample_frame(asset);
-    let bones = collect_bones(asset, &session.bone_colors);
-    session.last_batches = batches.clone();
-    Ok(ScrubFrame { batches, bones })
-}
-
-pub fn preview_pose_bone_transforms(
-    input: String,
-    atlas: Option<String>,
-    animation: Option<String>,
-    time: Option<f32>,
-    transforms: Vec<BonePoseTransformSpec>,
-    state: &Mutex<GuiSession>,
-) -> Result<ScrubFrame, String> {
-    if transforms.is_empty() {
-        return Err("Chưa có bone nào để preview Transform.".to_owned());
-    }
-    for t in &transforms {
-        if ![t.x, t.y, t.rotation, t.scale_x, t.scale_y]
-            .into_iter()
-            .all(f32::is_finite)
-        {
-            return Err("Bone transform phải chứa các giá trị hữu hạn.".to_owned());
-        }
-    }
-    let mut session = state
-        .lock()
-        .map_err(|_| "GUI session is unavailable".to_owned())?;
-    ensure_session(&mut session, &input, atlas.as_deref())?;
-    let asset = session
-        .asset
-        .as_ref()
-        .ok_or_else(|| "No Spine data loaded.".to_owned())?;
-    asset.skel.set_to_setup_pose();
-    if !session.active_skins.is_empty() {
-        let skin_refs: Vec<&str> = session.active_skins.iter().map(|s| s.as_str()).collect();
-        let _ = asset.skel.set_skins(&skin_refs);
-    }
-    if let (Some(anim_name), Some(t)) = (animation.as_deref(), time) {
-        if !anim_name.is_empty() && t.is_finite() {
-            asset
-                .anim
-                .set_time(&asset.skel, anim_name, t.max(0.0))
-                .map_err(|e| e.to_string())?;
-        }
-    }
-    for item in &transforms {
-        asset
-            .skel
-            .set_bone_pose_transform(
-                &item.bone,
-                item.x,
-                item.y,
-                item.rotation,
-                item.scale_x,
-                item.scale_y,
-            )
-            .map_err(|error| error.to_string())?;
-    }
-    asset.skel.update_world_transform();
-    let batches = crate::preview::sample_frame(asset);
-    let bones = collect_bones(asset, &session.bone_colors);
-    session.last_batches = batches.clone();
-    Ok(ScrubFrame { batches, bones })
-}
-
-pub fn edit_bone_structure(
-    input: String,
-    atlas: Option<String>,
-    operation: String,
-    name: String,
-    parent: Option<String>,
-    x: f32,
-    y: f32,
-    rotation: f32,
-    length: f32,
-    state: &Mutex<GuiSession>,
-) -> Result<SpineSummary, String> {
-    if ![x, y, rotation, length].into_iter().all(f32::is_finite) {
-        return Err("Giá trị bone phải là số hữu hạn.".to_owned());
-    }
-    let mut session = state
-        .lock()
-        .map_err(|_| "GUI session is unavailable".to_owned())?;
-    ensure_session(&mut session, &input, atlas.as_deref())?;
-    update_versioned_json(&mut session, &input, |ver, doc| match operation.as_str() {
-        "create" => create_json_bone(doc, &name, parent.as_deref(), x, y, rotation, length),
-        "delete" => match ver {
-            SpineVersion::V38 => crate::pipeline::v38::delete_bone(doc, &name),
-            SpineVersion::V41 => crate::pipeline::v41::delete_bone(doc, &name),
-            SpineVersion::V43 => crate::pipeline::v43::delete_bone(doc, &name),
-        },
-        _ => Err(format!("Thao tác bone không hỗ trợ: {operation}")),
-    })?;
-    Ok(session_summary(&session, input))
-}
-
-pub fn edit_constraint_structure(
-    input: String,
-    atlas: Option<String>,
-    operation: String,
-    kind: String,
-    name: String,
-    bone: String,
-    target: String,
-    state: &Mutex<GuiSession>,
-) -> Result<SpineSummary, String> {
-    let mut session = state
-        .lock()
-        .map_err(|_| "GUI session is unavailable".to_owned())?;
-    ensure_session(&mut session, &input, atlas.as_deref())?;
-    update_versioned_json(&mut session, &input, |ver, doc| match operation.as_str() {
-        "create" => match ver {
-            SpineVersion::V38 => create_json_constraint(doc, &kind, &name, &bone, &target),
-            SpineVersion::V41 => {
-                crate::pipeline::v41::create_constraint(doc, &kind, &name, &bone, &target)
-            }
-            SpineVersion::V43 => {
-                crate::pipeline::v43::create_constraint(doc, &kind, &name, &bone, &target)
-            }
-        },
-        "delete" => match ver {
-            SpineVersion::V38 => delete_json_constraint(doc, &kind, &name),
-            SpineVersion::V41 => crate::pipeline::v41::delete_constraint(doc, &kind, &name),
-            SpineVersion::V43 => crate::pipeline::v43::delete_constraint(doc, &kind, &name),
-        },
-        _ => Err(format!("Thao tác constraint không hỗ trợ: {operation}")),
-    })?;
-    Ok(session_summary(&session, input))
-}
-
-pub fn apply_slot_edit(
-    input: String,
-    atlas: Option<String>,
-    slot: String,
-    color: [f32; 4],
-    attachment: Option<String>,
-    state: &Mutex<GuiSession>,
-) -> Result<SpineSummary, String> {
-    let mut session = state
-        .lock()
-        .map_err(|_| "GUI session is unavailable".to_owned())?;
-    ensure_session(&mut session, &input, atlas.as_deref())?;
-    require_json_source(&session)?;
-    let asset = session.asset.as_ref().expect("session was loaded");
-    if !session.active_skins.is_empty() {
-        let skin_refs: Vec<&str> = session.active_skins.iter().map(|s| s.as_str()).collect();
-        let _ = asset.skel.set_skins(&skin_refs);
-    }
-    editor::set_slot_color(asset, &slot, color[0], color[1], color[2], color[3])
-        .map_err(|error| error.to_string())?;
-    editor::set_slot_attachment(asset, &slot, attachment.as_deref())
-        .map_err(|error| error.to_string())?;
-
-    push_undo(&mut session);
-    match session.source_version {
-        SpineVersion::V41 => {
-            if let Some(v41_doc) = session.source_v41_json.as_mut() {
-                set_json_slot(v41_doc, &slot, color, attachment.as_deref())?;
-                session.source_edited = true;
-            }
-        }
-        SpineVersion::V43 => {
-            if let Some(v43_doc) = session.source_v43_json.as_mut() {
-                set_json_slot(v43_doc, &slot, color, attachment.as_deref())?;
-            }
-            if let Some(source_json) = session.source_json.as_mut() {
-                set_json_slot(source_json, &slot, color, attachment.as_deref())?;
-                session.source_edited = true;
-            }
-        }
-        SpineVersion::V38 => {
-            if let Some(source_json) = session.source_json.as_mut() {
-                set_json_slot(source_json, &slot, color, attachment.as_deref())?;
-                session.source_edited = true;
-            }
-        }
-    }
-    Ok(session_summary(&session, input))
-}
-
-pub fn reorder_draw_order(
-    input: String,
-    atlas: Option<String>,
-    ordered_slots: Vec<String>,
-    animation: Option<String>,
-    time: Option<f32>,
-    keyframe_mode: Option<bool>,
-    state: &Mutex<GuiSession>,
-) -> Result<SpineSummary, String> {
-    let mut session = state
-        .lock()
-        .map_err(|_| "GUI session is unavailable".to_owned())?;
-    ensure_session(&mut session, &input, atlas.as_deref())?;
-    let is_keyframe = keyframe_mode.unwrap_or(false);
-    update_versioned_json(&mut session, &input, |_ver, doc| {
-        set_json_draw_order(
-            doc,
-            &ordered_slots,
-            animation.as_deref(),
-            time,
-            is_keyframe,
-        )
-    })?;
-    Ok(session_summary(&session, input))
-}
-
-pub fn upsert_slot_attachment_keyframe(
-    input: String,
-    atlas: Option<String>,
-    animation: String,
-    slot: String,
-    time: f32,
-    attachment: Option<String>,
-    state: &Mutex<GuiSession>,
-) -> Result<SpineSummary, String> {
-    if !time.is_finite() || time < 0.0 {
-        return Err("Keyframe time must be >= 0 and finite.".to_owned());
-    }
-    let mut session = state
-        .lock()
-        .map_err(|_| "GUI session is unavailable".to_owned())?;
-    ensure_session(&mut session, &input, atlas.as_deref())?;
-    update_versioned_json(&mut session, &input, |_ver, doc| {
-        set_json_slot_attachment_keyframe(doc, &animation, &slot, time, attachment.as_deref())
-    })?;
-    Ok(session_summary(&session, input))
-}
-
-pub fn apply_constraint_edit(
-    input: String,
-    atlas: Option<String>,
-    kind: String,
-    name: String,
-    property: String,
-    value: String,
-    state: &Mutex<GuiSession>,
-) -> Result<SpineSummary, String> {
-    let mut session = state
-        .lock()
-        .map_err(|_| "GUI session is unavailable".to_owned())?;
-    ensure_session(&mut session, &input, atlas.as_deref())?;
-    update_versioned_json(&mut session, &input, |ver, doc| match ver {
-        SpineVersion::V38 => set_json_constraint(doc, &kind, &name, &property, &value),
-        SpineVersion::V41 => {
-            let parsed = parse_edit_value(&value)?;
-            crate::pipeline::v41::set_constraint(doc, &kind, &name, &property, parsed)
-        }
-        SpineVersion::V43 => {
-            let parsed = parse_edit_value(&value)?;
-            crate::pipeline::v43::set_constraint(doc, &kind, &name, &property, parsed)
-        }
-    })?;
-    Ok(session_summary(&session, input))
-}
-
-pub fn apply_mesh_vertex_edit(
-    input: String,
-    atlas: Option<String>,
-    skin: String,
-    slot: String,
-    attachment: String,
-    component_index: usize,
-    value: f64,
-    state: &Mutex<GuiSession>,
-) -> Result<SpineSummary, String> {
-    if !value.is_finite() {
-        return Err("Giá trị vertex phải là số hữu hạn.".to_owned());
-    }
-    let mut session = state
-        .lock()
-        .map_err(|_| "GUI session is unavailable".to_owned())?;
-    ensure_session(&mut session, &input, atlas.as_deref())?;
-    update_source_json(&mut session, &input, |json| {
-        set_json_mesh_vertex(json, &skin, &slot, &attachment, component_index, value)
-    })?;
-    Ok(session_summary(&session, input))
-}
-
-pub fn apply_mesh_vertex_transform(
-    input: String,
-    atlas: Option<String>,
-    skin: String,
-    slot: String,
-    attachment: String,
-    vertex_index: usize,
-    x: f64,
-    y: f64,
-    state: &Mutex<GuiSession>,
-) -> Result<SpineSummary, String> {
-    if !x.is_finite() || !y.is_finite() {
-        return Err("Mesh vertex phải chứa các giá trị hữu hạn.".to_owned());
-    }
-    let mut session = state
-        .lock()
-        .map_err(|_| "GUI session is unavailable".to_owned())?;
-    ensure_session(&mut session, &input, atlas.as_deref())?;
-    update_source_json(&mut session, &input, |json| {
-        set_json_mesh_vertex_pair(json, &skin, &slot, &attachment, vertex_index, x, y)
-    })?;
-    Ok(session_summary(&session, input))
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn apply_attachment_transform(
-    input: String,
-    atlas: Option<String>,
-    skin: String,
-    slot: String,
-    attachment: String,
-    dx: f64,
-    dy: f64,
-    d_rot: f64,
-    scale_fx: f64,
-    scale_fy: f64,
-    pivot_x: Option<f64>,
-    pivot_y: Option<f64>,
-    state: &Mutex<GuiSession>,
-) -> Result<SpineSummary, String> {
-    if ![dx, dy, d_rot, scale_fx, scale_fy]
-        .into_iter()
-        .all(f64::is_finite)
-        || pivot_x.is_some_and(|v| !v.is_finite())
-        || pivot_y.is_some_and(|v| !v.is_finite())
-    {
-        return Err("Attachment transform phải chứa các giá trị hữu hạn.".to_owned());
-    }
-    let mut session = state
-        .lock()
-        .map_err(|_| "GUI session is unavailable".to_owned())?;
-    ensure_session(&mut session, &input, atlas.as_deref())?;
-    update_source_json(&mut session, &input, |json| {
-        transform_json_attachment(
-            json,
-            &skin,
-            &slot,
-            &attachment,
-            dx,
-            dy,
-            d_rot,
-            scale_fx,
-            scale_fy,
-            pivot_x.zip(pivot_y),
-        )
-    })?;
-    Ok(session_summary(&session, input))
-}
-
-pub fn apply_keyframe_edit(
-    input: String,
-    atlas: Option<String>,
-    animation: String,
-    path: Vec<String>,
-    frame_index: usize,
-    property: String,
-    value: String,
-    state: &Mutex<GuiSession>,
-) -> Result<SpineSummary, String> {
-    let mut session = state
-        .lock()
-        .map_err(|_| "GUI session is unavailable".to_owned())?;
-    ensure_session(&mut session, &input, atlas.as_deref())?;
-    update_versioned_json(&mut session, &input, |ver, doc| match ver {
-        SpineVersion::V38 => {
-            set_json_keyframe(doc, &animation, &path, frame_index, &property, &value)
-        }
-        SpineVersion::V41 => {
-            let parsed = parse_edit_value(&value)?;
-            crate::pipeline::v41::set_keyframe(
-                doc,
-                &animation,
-                &path,
-                frame_index,
-                &property,
-                parsed,
-            )
-        }
-        SpineVersion::V43 => {
-            let parsed = parse_edit_value(&value)?;
-            crate::pipeline::v43::set_keyframe(
-                doc,
-                &animation,
-                &path,
-                frame_index,
-                &property,
-                parsed,
-            )
-        }
-    })?;
-    Ok(session_summary(&session, input))
-}
-
-pub fn apply_keyframes_curve(
-    input: String,
-    atlas: Option<String>,
-    animation: String,
-    items: Vec<KeyframeCurveSpec>,
-    state: &Mutex<GuiSession>,
-) -> Result<SpineSummary, String> {
-    if items.is_empty() {
-        return Err("Chưa có keyframe nào để cập nhật curve.".to_owned());
-    }
-    let mut session = state
-        .lock()
-        .map_err(|_| "GUI session is unavailable".to_owned())?;
-    ensure_session(&mut session, &input, atlas.as_deref())?;
-    update_versioned_json(&mut session, &input, |ver, doc| match ver {
-        SpineVersion::V38 => set_json_keyframes_curve(doc, &animation, &items),
-        SpineVersion::V41 => crate::pipeline::v41::set_keyframes_curve(doc, &animation, &items),
-        SpineVersion::V43 => crate::pipeline::v43::set_keyframes_curve(doc, &animation, &items),
-    })?;
-    Ok(session_summary(&session, input))
-}
-
-pub fn preview_keyframes_curve(
-    input: String,
-    atlas: Option<String>,
-    animation: String,
-    time: f32,
-    items: Vec<KeyframeCurveSpec>,
-    state: &Mutex<GuiSession>,
-) -> Result<ScrubFrame, String> {
-    if !time.is_finite() {
-        return Err("Thời gian frame phải là số hữu hạn.".to_owned());
-    }
-    if items.is_empty() {
-        return Err("Chưa có keyframe nào để preview curve.".to_owned());
-    }
-    let mut session = state
-        .lock()
-        .map_err(|_| "GUI session is unavailable".to_owned())?;
-    ensure_session(&mut session, &input, atlas.as_deref())?;
-    let atlas_path = session
-        .atlas
-        .as_deref()
-        .ok_or_else(|| "Please select a .atlas file.".to_owned())?;
-    let mut temp_doc = session
-        .active_native_doc()
-        .cloned()
-        .ok_or_else(|| "File .skel đang ở chế độ chỉ xem; chỉnh sửa cần file .json.".to_owned())?;
-    let asset = match session.source_version {
-        SpineVersion::V38 => {
-            set_json_keyframes_curve(&mut temp_doc, &animation, &items)?;
-            load_asset_from_json_value(atlas_path, &temp_doc, &session.active_skins)?
-        }
-        SpineVersion::V41 => {
-            crate::pipeline::v41::set_keyframes_curve(&mut temp_doc, &animation, &items)?;
-            load_asset_v41_from_internal_json(
-                atlas_path,
-                &temp_doc,
-                &session.active_skins,
-                session.source_version_label.clone(),
-            )?
-        }
-        SpineVersion::V43 => {
-            crate::pipeline::v43::set_keyframes_curve(&mut temp_doc, &animation, &items)?;
-            let preview_38 = codec_v43::convert_43_to_38(&temp_doc);
-            load_asset_from_json_value(atlas_path, &preview_38, &session.active_skins)?
-        }
-    };
-    asset
-        .anim
-        .set_time(&asset.skel, &animation, time.max(0.0))
-        .map_err(|e| e.to_string())?;
-    let batches = crate::preview::sample_frame(&asset);
-    let bones = collect_bones(&asset, &session.bone_colors);
-    session.last_batches = batches.clone();
-    Ok(ScrubFrame { batches, bones })
-}
-
-pub fn upsert_bone_keyframe(
-    input: String,
-    atlas: Option<String>,
-    animation: String,
-    bone: String,
-    property: String,
-    time: f32,
-    angle: Option<f32>,
-    x: Option<f32>,
-    y: Option<f32>,
-    state: &Mutex<GuiSession>,
-) -> Result<SpineSummary, String> {
-    if !time.is_finite() || time < 0.0 {
-        return Err("Keyframe time must be >= 0 and finite.".to_owned());
-    }
-    let mut session = state
-        .lock()
-        .map_err(|_| "GUI session is unavailable".to_owned())?;
-    ensure_session(&mut session, &input, atlas.as_deref())?;
-    update_versioned_json(&mut session, &input, |ver, doc| match ver {
-        SpineVersion::V38 => {
-            upsert_json_bone_keyframe(doc, &animation, &bone, &property, time, angle, x, y)
-        }
-        SpineVersion::V41 => crate::pipeline::v41::upsert_bone_keyframe_with_curve(
-            doc, &animation, &bone, &property, time, angle, x, y, None,
-        ),
-        SpineVersion::V43 => crate::pipeline::v43::upsert_bone_keyframe_with_curve(
-            doc, &animation, &bone, &property, time, angle, x, y, None,
-        ),
-    })?;
-    Ok(session_summary(&session, input))
-}
-
-pub fn upsert_bone_keyframes(
-    input: String,
-    atlas: Option<String>,
-    animation: String,
-    items: Vec<BoneKeyframeUpsertSpec>,
-    state: &Mutex<GuiSession>,
-) -> Result<SpineSummary, String> {
-    if items.is_empty() {
-        return Err("Chưa có keyframe nào để lưu.".to_owned());
-    }
-    for item in &items {
-        if !item.time.is_finite() || item.time < 0.0 {
-            return Err("Keyframe time must be >= 0 and finite.".to_owned());
-        }
-    }
-    let mut session = state
-        .lock()
-        .map_err(|_| "GUI session is unavailable".to_owned())?;
-    ensure_session(&mut session, &input, atlas.as_deref())?;
-    update_versioned_json(&mut session, &input, |ver, doc| {
-        for item in &items {
-            match ver {
-                SpineVersion::V38 => upsert_json_bone_keyframe_with_curve(
-                    doc,
-                    &animation,
-                    &item.bone,
-                    &item.property,
-                    item.time,
-                    item.angle,
-                    item.x,
-                    item.y,
-                    item.default_curve.as_ref(),
-                )?,
-                SpineVersion::V41 => crate::pipeline::v41::upsert_bone_keyframe_with_curve(
-                    doc,
-                    &animation,
-                    &item.bone,
-                    &item.property,
-                    item.time,
-                    item.angle,
-                    item.x,
-                    item.y,
-                    item.default_curve.as_ref(),
-                )?,
-                SpineVersion::V43 => crate::pipeline::v43::upsert_bone_keyframe_with_curve(
-                    doc,
-                    &animation,
-                    &item.bone,
-                    &item.property,
-                    item.time,
-                    item.angle,
-                    item.x,
-                    item.y,
-                    item.default_curve.as_ref(),
-                )?,
-            }
-        }
-        Ok(())
-    })?;
-    Ok(session_summary(&session, input))
-}
-
-pub fn delete_keyframe(
-    input: String,
-    atlas: Option<String>,
-    animation: String,
-    path: Vec<String>,
-    frame_index: usize,
-    state: &Mutex<GuiSession>,
-) -> Result<SpineSummary, String> {
-    let mut session = state
-        .lock()
-        .map_err(|_| "GUI session is unavailable".to_owned())?;
-    ensure_session(&mut session, &input, atlas.as_deref())?;
-    update_versioned_json(&mut session, &input, |ver, doc| match ver {
-        SpineVersion::V38 => delete_json_keyframe(doc, &animation, &path, frame_index),
-        SpineVersion::V41 => crate::pipeline::v41::delete_keyframes(
-            doc,
-            &animation,
-            &[KeyframeDeleteSpec { path, frame_index }],
-        ),
-        SpineVersion::V43 => crate::pipeline::v43::delete_keyframes(
-            doc,
-            &animation,
-            &[KeyframeDeleteSpec { path, frame_index }],
-        ),
-    })?;
-    Ok(session_summary(&session, input))
-}
-
-pub fn move_keyframe(
-    input: String,
-    atlas: Option<String>,
-    animation: String,
-    path: Vec<String>,
-    frame_index: usize,
-    new_time: f32,
-    state: &Mutex<GuiSession>,
-) -> Result<MoveKeyframeResponse, String> {
-    if !new_time.is_finite() || new_time < 0.0 {
-        return Err("Keyframe time must be >= 0 and finite.".to_owned());
-    }
-    let mut session = state
-        .lock()
-        .map_err(|_| "GUI session is unavailable".to_owned())?;
-    ensure_session(&mut session, &input, atlas.as_deref())?;
-    let mut new_index = frame_index;
-    update_versioned_json(&mut session, &input, |ver, doc| match ver {
-        SpineVersion::V38 => {
-            new_index = move_json_keyframe(doc, &animation, &path, frame_index, new_time)?;
-            Ok(())
-        }
-        SpineVersion::V41 => {
-            let moved = crate::pipeline::v41::move_keyframes(
-                doc,
-                &animation,
-                &[KeyframeMoveSpec {
-                    path,
-                    frame_index,
-                    new_time,
-                }],
-            )?;
-            if let Some(m) = moved.first() {
-                new_index = m.frame_index;
-            }
-            Ok(())
-        }
-        SpineVersion::V43 => {
-            let moved = crate::pipeline::v43::move_keyframes(
-                doc,
-                &animation,
-                &[KeyframeMoveSpec {
-                    path,
-                    frame_index,
-                    new_time,
-                }],
-            )?;
-            if let Some(m) = moved.first() {
-                new_index = m.frame_index;
-            }
-            Ok(())
-        }
-    })?;
-    Ok(MoveKeyframeResponse {
-        summary: session_summary(&session, input),
-        frame_index: new_index,
-    })
-}
-
-pub fn start_preview(
-    input: String,
-    atlas: Option<String>,
-    animation: String,
-    looping: bool,
-    start_time: Option<f32>,
-    state: &Mutex<GuiSession>,
-) -> Result<PreviewFrame, String> {
-    start_preview_opts(input, atlas, animation, looping, start_time, true, state)
-}
-
-pub fn start_preview_opts(
-    input: String,
-    atlas: Option<String>,
-    animation: String,
-    looping: bool,
-    start_time: Option<f32>,
-    include_textures: bool,
-    state: &Mutex<GuiSession>,
-) -> Result<PreviewFrame, String> {
-    let t = start_time.unwrap_or(0.0);
-    if !t.is_finite() {
-        return Err("Thời gian bắt đầu phát không hợp lệ.".to_owned());
-    }
-    let mut session = state
-        .lock()
-        .map_err(|_| "GUI session is unavailable".to_owned())?;
-    ensure_session(&mut session, &input, atlas.as_deref())?;
-    let (batches, bones, page_paths) = {
-        let asset = session
-            .asset
-            .as_ref()
-            .ok_or_else(|| "No Spine data loaded.".to_owned())?;
-        asset.skel.set_to_setup_pose();
-        if !session.active_skins.is_empty() {
-            let skin_refs: Vec<&str> = session.active_skins.iter().map(|s| s.as_str()).collect();
-            let _ = asset.skel.set_skins(&skin_refs);
-        }
-        asset
-            .anim
-            .set_animation_at(&asset.skel, &animation, looping, t.max(0.0))
-            .map_err(|error| error.to_string())?;
-        let page_paths = if include_textures {
-            asset.data.atlas_page_paths()
-        } else {
-            Vec::new()
-        };
-        (
-            crate::preview::sample_frame(asset),
-            collect_bones(asset, &session.bone_colors),
-            page_paths,
-        )
-    };
-    let textures = if include_textures {
-        load_preview_textures_cached(&mut session, &page_paths)?
-    } else {
-        Vec::new()
-    };
-    session.last_batches = batches.clone();
-    Ok(PreviewFrame {
-        batches,
-        textures,
-        bones,
-    })
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn auto_mesh_attachment(
-    input: String,
-    atlas: Option<String>,
-    skin: String,
-    slot: String,
-    attachment: String,
-    detail: Option<i32>,
-    concavity: Option<i32>,
-    refinement: Option<i32>,
-    alpha_thresh: Option<i32>,
-    padding: Option<i32>,
-    include_optional_fields: Option<bool>,
-    state: &Mutex<GuiSession>,
-) -> Result<SpineSummary, String> {
-    let mut session = state
-        .lock()
-        .map_err(|_| "GUI session is unavailable".to_owned())?;
-    ensure_session(&mut session, &input, atlas.as_deref())?;
-    let params = crate::auto_mesh::AutoMeshParams {
-        detail: detail.unwrap_or(100),
-        concavity: concavity.unwrap_or(20),
-        refinement: refinement.unwrap_or(50),
-        alpha_thresh: alpha_thresh.unwrap_or(8),
-        padding: padding.unwrap_or(1),
-        include_optional_fields: include_optional_fields.unwrap_or(false),
-    };
-    let (region, page_path, old_att) = {
-        let json = session.active_native_doc().ok_or_else(|| {
-            "File .skel đang ở chế độ chỉ xem; chỉnh sửa cần file .json.".to_owned()
-        })?;
-        let att_val = get_json_attachment(json, &skin, &slot, &attachment)?;
-        let att_obj = att_val
-            .as_object()
-            .ok_or_else(|| "Attachment không hợp lệ.".to_owned())?;
-        let region_key = crate::pipeline::validate_auto_mesh_target(att_obj, &attachment)?;
-        let asset = session.asset.as_ref().expect("session was loaded");
-        let region = asset.data.find_region(&region_key).ok_or_else(|| {
-            format!(
-                "Không tìm thấy region `{region_key}` trong atlas cho attachment `{attachment}`."
-            )
-        })?;
-        let page_paths = asset.data.atlas_page_paths();
-        let page_path = page_paths
-            .get(region.page_index)
-            .cloned()
-            .ok_or_else(|| format!("Không tìm thấy trang PNG atlas #{}.", region.page_index))?;
-        (region, page_path, att_val.clone())
-    };
-
-    let (w, h, alpha) = crate::auto_mesh::extract_region_alpha_from_page(&page_path, &region)?;
-    let mesh_val = crate::auto_mesh::generate_mesh_from_alpha(w, h, &alpha, Some(&old_att), params);
-    update_versioned_json(&mut session, &input, |ver, doc| {
-        set_json_attachment_auto_mesh_for_version(
-            ver,
-            doc,
-            &skin,
-            &slot,
-            &attachment,
-            mesh_val,
-            &old_att,
-        )
-    })?;
-    Ok(session_summary(&session, input))
-}
-
-pub fn remove_attachment_mesh(
-    input: String,
-    atlas: Option<String>,
-    skin: String,
-    slot: String,
-    attachment: String,
-    state: &Mutex<GuiSession>,
-) -> Result<SpineSummary, String> {
-    let mut session = state
-        .lock()
-        .map_err(|_| "GUI session is unavailable".to_owned())?;
-    ensure_session(&mut session, &input, atlas.as_deref())?;
-    let (img_w, img_h) = {
-        let json = session.active_native_doc().ok_or_else(|| {
-            "File .skel đang ở chế độ chỉ xem; chỉnh sửa cần file .json.".to_owned()
-        })?;
-        let att_val = get_json_attachment(json, &skin, &slot, &attachment)?;
-        let att_obj = att_val
-            .as_object()
-            .ok_or_else(|| "Attachment không phải object hợp lệ.".to_owned())?;
-        let dependents =
-            crate::pipeline::find_dependent_linked_meshes(json, &skin, &slot, &attachment);
-        if !dependents.is_empty() {
-            let names: Vec<String> = dependents
-                .into_iter()
-                .map(|(sk, sl, ak)| format!("{sk}/{sl}/{ak}"))
-                .collect();
-            return Err(format!(
-                "Không thể Xóa Mesh `{attachment}` vì đang được linkedmesh tham chiếu: {}.",
-                names.join(", ")
-            ));
-        }
-        let region_key = crate::pipeline::effective_region_name(&attachment, att_obj);
-        let asset = session.asset.as_ref().expect("session was loaded");
-        asset
-            .data
-            .find_region(&region_key)
-            .map(|r| {
-                (
-                    r.original_width.max(r.width).max(1) as u32,
-                    r.original_height.max(r.height).max(1) as u32,
-                )
-            })
-            .unwrap_or((100, 100))
-    };
-    update_versioned_json(&mut session, &input, |ver, doc| {
-        remove_json_attachment_mesh_for_version(ver, doc, &skin, &slot, &attachment, img_w, img_h)
-    })?;
-    Ok(session_summary(&session, input))
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn edit_mesh_topology(
-    input: String,
-    atlas: Option<String>,
-    skin: String,
-    slot: String,
-    attachment: String,
-    operation: String,
-    params: MeshTopologyParams,
-    state: &Mutex<GuiSession>,
-) -> Result<SpineSummary, String> {
-    let op = operation.trim().to_ascii_lowercase();
-    let mut session = state
-        .lock()
-        .map_err(|_| "GUI session is unavailable".to_owned())?;
-    ensure_session(&mut session, &input, atlas.as_deref())?;
-
-    let (img_w, img_h) = {
-        let json = session.active_native_doc().ok_or_else(|| {
-            "This file is read-only; editing mesh topology requires editable JSON data.".to_owned()
-        })?;
-        let att_val = get_json_attachment(json, &skin, &slot, &attachment)?;
-        let att_obj = att_val
-            .as_object()
-            .ok_or_else(|| "Attachment is not a valid JSON object.".to_owned())?;
-        let region_key = crate::pipeline::effective_region_name(&attachment, att_obj);
-        let asset = session.asset.as_ref().expect("session was loaded");
-        asset
-            .data
-            .find_region(&region_key)
-            .map(|r| {
-                (
-                    r.original_width.max(r.width).max(1) as u32,
-                    r.original_height.max(r.height).max(1) as u32,
-                )
-            })
-            .unwrap_or((100, 100))
-    };
-
-    update_versioned_json(&mut session, &input, |ver, doc| match op.as_str() {
-        "create_vertex" => {
-            let x = params.x.ok_or_else(|| "Missing vertex x coordinate.".to_owned())?;
-            let y = params.y.ok_or_else(|| "Missing vertex y coordinate.".to_owned())?;
-            if !x.is_finite() || !y.is_finite() {
-                return Err("Vertex coordinates must be finite.".to_owned());
-            }
-            let att = get_json_attachment_mut(doc, &skin, &slot, &attachment)?;
-            crate::auto_mesh::mesh_create_vertex(
-                att,
-                x,
-                y,
-                params.hull_edge_index,
-                params.connect_from,
-            )?;
-            prune_deform_timelines_for_version(ver, doc, &skin, &slot, &attachment);
-            Ok(())
-        }
-        "create_edge" => {
-            let v0 = params.v0.ok_or_else(|| "Missing edge start vertex v0.".to_owned())?;
-            let v1 = params.v1.ok_or_else(|| "Missing edge end vertex v1.".to_owned())?;
-            let att = get_json_attachment_mut(doc, &skin, &slot, &attachment)?;
-            crate::auto_mesh::mesh_create_edge(att, v0, v1)
-        }
-        "delete_edge" => {
-            let v0 = params.v0.ok_or_else(|| "Missing edge start vertex v0.".to_owned())?;
-            let v1 = params.v1.ok_or_else(|| "Missing edge end vertex v1.".to_owned())?;
-            let att = get_json_attachment_mut(doc, &skin, &slot, &attachment)?;
-            crate::auto_mesh::mesh_delete_edge(att, v0, v1)
-        }
-        "delete_vertices" => {
-            if params.indices.is_empty() {
-                return Err("No vertex indices provided for deletion.".to_owned());
-            }
-            let att = get_json_attachment_mut(doc, &skin, &slot, &attachment)?;
-            crate::auto_mesh::mesh_delete_vertices(att, &params.indices)?;
-            prune_deform_timelines_for_version(ver, doc, &skin, &slot, &attachment);
-            Ok(())
-        }
-        "modify_vertices" => {
-            if params.moves.is_empty() {
-                return Err("No vertex moves provided.".to_owned());
-            }
-            let mut moves = Vec::with_capacity(params.moves.len());
-            for m in &params.moves {
-                if !m.x.is_finite() || !m.y.is_finite() {
-                    return Err("Vertex coordinates must be finite.".to_owned());
-                }
-                moves.push((m.index, m.x, m.y));
-            }
-            let att = get_json_attachment_mut(doc, &skin, &slot, &attachment)?;
-            crate::auto_mesh::mesh_modify_vertices(att, &moves, params.deformed)
-        }
-        "generate_grid" => {
-            let att = get_json_attachment_mut(doc, &skin, &slot, &attachment)?;
-            crate::auto_mesh::mesh_generate_grid(att, params.density.unwrap_or(50))?;
-            prune_deform_timelines_for_version(ver, doc, &skin, &slot, &attachment);
-            Ok(())
-        }
-        "reset_quad" => {
-            let old_att = get_json_attachment(doc, &skin, &slot, &attachment)?.clone();
-            let quad = crate::auto_mesh::reset_mesh_to_quad(&old_att, img_w, img_h);
-            let att = get_json_attachment_mut(doc, &skin, &slot, &attachment)?;
-            *att = quad;
-            prune_deform_timelines_for_version(ver, doc, &skin, &slot, &attachment);
-            Ok(())
-        }
-        "create_linked_mesh" => {
-            let new_name = params
-                .new_name
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| "Please enter a name for the new Linked Mesh.".to_owned())?
-                .to_owned();
-            let target_skin = params
-                .target_skin
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or(&skin)
-                .to_owned();
-            let inherit_deform = params.inherit_deform.unwrap_or(true);
-            // Validate parent is a mesh (or resolve its parent if it is already linked)
-            let parent_att = get_json_attachment(doc, &skin, &slot, &attachment)?;
-            let parent_obj = parent_att
-                .as_object()
-                .ok_or_else(|| "Parent attachment is not a valid object.".to_owned())?;
-            let parent_type = parent_obj.get("type").and_then(serde_json::Value::as_str);
-            let (root_parent_name, root_parent_skin) = if parent_type == Some("linkedmesh") {
-                let p_name = parent_obj
-                    .get("parent")
-                    .and_then(serde_json::Value::as_str)
-                    .unwrap_or(&attachment)
-                    .to_owned();
-                let p_skin = parent_obj
-                    .get("skin")
-                    .and_then(serde_json::Value::as_str)
-                    .unwrap_or(&skin)
-                    .to_owned();
-                (p_name, p_skin)
-            } else if parent_type == Some("mesh")
-                || (parent_obj.contains_key("vertices") && parent_obj.contains_key("triangles"))
-            {
-                (attachment.clone(), skin.clone())
-            } else {
-                return Err("Linked meshes can only be created from a mesh attachment.".to_owned());
-            };
-            let effective_path = params
-                .path
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-                .or_else(|| {
-                    let parent_region = crate::pipeline::effective_region_name(&attachment, parent_obj);
-                    if parent_region != new_name {
-                        Some(parent_region)
-                    } else {
-                        None
-                    }
-                });
-            let linked_val = crate::auto_mesh::build_linked_mesh_json(
-                &root_parent_name,
-                &root_parent_skin,
-                &target_skin,
-                inherit_deform,
-                effective_path.as_deref(),
-            );
-            let target_att_map = find_skin_attachments_mut(doc, &target_skin)?
-                .as_object_mut()
-                .ok_or_else(|| format!("Skin `{target_skin}` attachment map is invalid."))?;
-            let slot_entry = target_att_map
-                .entry(slot.clone())
-                .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
-            let slot_obj = slot_entry
-                .as_object_mut()
-                .ok_or_else(|| format!("Slot `{slot}` in skin `{target_skin}` is invalid."))?;
-            if slot_obj.contains_key(&new_name) {
-                return Err(format!(
-                    "Attachment `{new_name}` already exists in slot `{slot}` (skin `{target_skin}`)."
-                ));
-            }
-            slot_obj.insert(new_name, linked_val);
-            Ok(())
-        }
-        other => Err(format!("Unknown mesh topology operation `{other}`.")),
-    })?;
-    Ok(session_summary(&session, input))
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn upsert_deform_keyframe(
-    input: String,
-    atlas: Option<String>,
-    animation: String,
-    skin: String,
-    slot: String,
-    attachment: String,
-    time: f32,
-    vertices: Vec<[f64; 2]>,
-    state: &Mutex<GuiSession>,
-) -> Result<SpineSummary, String> {
-    if !time.is_finite() || time < 0.0 {
-        return Err("Deform keyframe time must be >= 0 and finite.".to_owned());
-    }
-    if vertices.is_empty() {
-        return Err("Deform vertices cannot be empty.".to_owned());
-    }
-    for v in &vertices {
-        if !v[0].is_finite() || !v[1].is_finite() {
-            return Err("Deform vertex coordinates must be finite.".to_owned());
-        }
-    }
-    let mut session = state
-        .lock()
-        .map_err(|_| "GUI session is unavailable".to_owned())?;
-    ensure_session(&mut session, &input, atlas.as_deref())?;
-    update_versioned_json(&mut session, &input, |ver, doc| {
-        upsert_json_deform_keyframe(ver, doc, &animation, &skin, &slot, &attachment, time, &vertices)
-    })?;
-    Ok(session_summary(&session, input))
-}
-
-#[allow(clippy::too_many_arguments)]
-fn upsert_json_deform_keyframe(
-    ver: SpineVersion,
-    json: &mut serde_json::Value,
-    animation: &str,
-    skin: &str,
-    slot: &str,
-    attachment: &str,
-    time: f32,
-    deformed_verts: &[[f64; 2]],
-) -> Result<(), String> {
-    // Resolve setup vertices (follow parent if linkedmesh)
-    let setup_verts: Vec<f64> = {
-        let att = get_json_attachment(json, skin, slot, attachment)?;
-        let obj = att
-            .as_object()
-            .ok_or_else(|| "Attachment is not a valid object.".to_owned())?;
-        let target_att = if obj.get("type").and_then(serde_json::Value::as_str) == Some("linkedmesh")
-        {
-            let p_name = obj
-                .get("parent")
-                .and_then(serde_json::Value::as_str)
-                .ok_or_else(|| "Linked mesh missing parent.".to_owned())?;
-            let p_skin = obj
-                .get("skin")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or(skin);
-            get_json_attachment(json, p_skin, slot, p_name)?
-        } else {
-            att
-        };
-        let t_obj = target_att
-            .as_object()
-            .ok_or_else(|| "Target mesh is not a valid object.".to_owned())?;
-        if crate::auto_mesh::is_weighted_mesh_obj(t_obj) {
-            return Err("Deform keyframing on weighted meshes is not yet supported.".to_owned());
-        }
-        t_obj
-            .get("vertices")
-            .and_then(serde_json::Value::as_array)
-            .ok_or_else(|| "Mesh has no vertices.".to_owned())?
-            .iter()
-            .map(|v| v.as_f64().unwrap_or(0.0))
-            .collect()
-    };
-
-    if setup_verts.len() != deformed_verts.len() * 2 {
-        return Err(format!(
-            "Deform vertex count mismatch: expected {} vertices, got {}.",
-            setup_verts.len() / 2,
-            deformed_verts.len()
-        ));
-    }
-
-    let mut deltas = Vec::with_capacity(setup_verts.len());
-    for (i, v) in deformed_verts.iter().enumerate() {
-        let dx = ((v[0] - setup_verts[i * 2]) * 100.0).round() / 100.0;
-        let dy = ((v[1] - setup_verts[i * 2 + 1]) * 100.0).round() / 100.0;
-        deltas.push(if dx.abs() < 1e-4 { 0.0 } else { dx });
-        deltas.push(if dy.abs() < 1e-4 { 0.0 } else { dy });
-    }
-
-    let first_nz = deltas.iter().position(|d| d.abs() >= 1e-4);
-    let last_nz = deltas.iter().rposition(|d| d.abs() >= 1e-4);
-
-    let target_time = round_key_time(time);
-    let mut kf = serde_json::Map::new();
-    kf.insert("time".to_owned(), serde_json::Value::from(target_time));
-    if let (Some(start), Some(end)) = (first_nz, last_nz) {
-        if start > 0 {
-            kf.insert("offset".to_owned(), serde_json::Value::from(start));
-        }
-        kf.insert(
-            "vertices".to_owned(),
-            serde_json::Value::Array(
-                deltas[start..=end]
-                    .iter()
-                    .map(|&d| serde_json::Value::from(d))
-                    .collect(),
-            ),
-        );
-    }
-
-    let anims = json
-        .as_object_mut()
-        .ok_or_else(|| "Skeleton JSON root is not an object.".to_owned())?
-        .entry("animations".to_owned())
-        .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()))
-        .as_object_mut()
-        .ok_or_else(|| "`animations` is not an object.".to_owned())?;
-    let anim = anims
-        .entry(animation.to_owned())
-        .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()))
-        .as_object_mut()
-        .ok_or_else(|| format!("Animation `{animation}` is not an object."))?;
-
-    let frames = match ver {
-        SpineVersion::V38 => {
-            let deform_root = anim
-                .entry("deform".to_owned())
-                .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()))
-                .as_object_mut()
-                .ok_or_else(|| "`deform` is not an object.".to_owned())?;
-            let skin_map = deform_root
-                .entry(skin.to_owned())
-                .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()))
-                .as_object_mut()
-                .ok_or_else(|| "Deform skin map is not an object.".to_owned())?;
-            let slot_map = skin_map
-                .entry(slot.to_owned())
-                .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()))
-                .as_object_mut()
-                .ok_or_else(|| "Deform slot map is not an object.".to_owned())?;
-            slot_map
-                .entry(attachment.to_owned())
-                .or_insert_with(|| serde_json::Value::Array(Vec::new()))
-                .as_array_mut()
-                .ok_or_else(|| "Deform timeline is not an array.".to_owned())?
-        }
-        SpineVersion::V41 | SpineVersion::V43 => {
-            let att_root = anim
-                .entry("attachments".to_owned())
-                .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()))
-                .as_object_mut()
-                .ok_or_else(|| "`attachments` is not an object.".to_owned())?;
-            let skin_map = att_root
-                .entry(skin.to_owned())
-                .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()))
-                .as_object_mut()
-                .ok_or_else(|| "Attachments skin map is not an object.".to_owned())?;
-            let slot_map = skin_map
-                .entry(slot.to_owned())
-                .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()))
-                .as_object_mut()
-                .ok_or_else(|| "Attachments slot map is not an object.".to_owned())?;
-            let att_map = slot_map
-                .entry(attachment.to_owned())
-                .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()))
-                .as_object_mut()
-                .ok_or_else(|| "Attachment deform map is not an object.".to_owned())?;
-            att_map
-                .entry("deform".to_owned())
-                .or_insert_with(|| serde_json::Value::Array(Vec::new()))
-                .as_array_mut()
-                .ok_or_else(|| "Deform timeline is not an array.".to_owned())?
-        }
-    };
-
-    // Preserve existing curve if replacing a keyframe at the same time
-    if let Some(existing) = frames
-        .iter()
-        .find(|f| (frame_time_of(f) - target_time).abs() <= 0.0005)
-    {
-        for key in ["curve", "c2", "c3", "c4"] {
-            if let Some(v) = existing.get(key) {
-                kf.insert(key.to_owned(), v.clone());
-            }
-        }
-    }
-    frames.retain(|f| (frame_time_of(f) - target_time).abs() > 0.0005);
-    let pos = frames
-        .iter()
-        .position(|f| frame_time_of(f) > target_time)
-        .unwrap_or(frames.len());
-    frames.insert(pos, serde_json::Value::Object(kf));
-    Ok(())
-}
-
-pub fn workspace_frame(
-    input: String,
-    atlas: Option<String>,
-    state: &Mutex<GuiSession>,
-) -> Result<PreviewFrame, String> {
-    workspace_frame_opts(input, atlas, true, state)
-}
-
-pub fn workspace_frame_opts(
-    input: String,
-    atlas: Option<String>,
-    include_textures: bool,
-    state: &Mutex<GuiSession>,
-) -> Result<PreviewFrame, String> {
-    let mut session = state
-        .lock()
-        .map_err(|_| "GUI session is unavailable".to_owned())?;
-    ensure_session(&mut session, &input, atlas.as_deref())?;
-    let (batches, bones, page_paths) = {
-        let asset = session
-            .asset
-            .as_ref()
-            .ok_or_else(|| "No Spine data loaded.".to_owned())?;
-        asset.skel.set_to_setup_pose();
-        if !session.active_skins.is_empty() {
-            let skin_refs: Vec<&str> = session.active_skins.iter().map(|s| s.as_str()).collect();
-            let _ = asset.skel.set_skins(&skin_refs);
-        }
-        asset.skel.update_world_transform();
-        let page_paths = if include_textures {
-            asset.data.atlas_page_paths()
-        } else {
-            Vec::new()
-        };
-        (
-            crate::preview::sample_frame(asset),
-            collect_bones(asset, &session.bone_colors),
-            page_paths,
-        )
-    };
-    let textures = if include_textures {
-        load_preview_textures_cached(&mut session, &page_paths)?
-    } else {
-        Vec::new()
-    };
-    session.last_batches = batches.clone();
-    Ok(PreviewFrame {
-        batches,
-        textures,
-        bones,
-    })
-}
-
-#[derive(Serialize)]
-pub struct ScrubFrame {
-    batches: Vec<RenderBatch>,
-    bones: Vec<BoneInfo>,
-}
-
-pub fn next_preview_frame(delta: f32, state: &Mutex<GuiSession>) -> Result<ScrubFrame, String> {
-    if !delta.is_finite() {
-        return Err("Frame duration must be finite.".to_owned());
-    }
-    let mut session = state
-        .lock()
-        .map_err(|_| "GUI session is unavailable".to_owned())?;
-    let (batches, bones) = {
-        let asset = session
-            .asset
-            .as_ref()
-            .ok_or_else(|| "Please load a skeleton and select an animation first.".to_owned())?;
-        editor::step(asset, delta.clamp(0.0, 0.1));
-        (
-            crate::preview::sample_frame(asset),
-            collect_bones(asset, &session.bone_colors),
-        )
-    };
-    session.last_batches = batches.clone();
-    Ok(ScrubFrame { batches, bones })
-}
-
-pub fn seek_animation(
-    animation: String,
-    time: f32,
-    state: &Mutex<GuiSession>,
-) -> Result<ScrubFrame, String> {
-    if !time.is_finite() {
-        return Err("Thời gian frame phải là số hữu hạn.".to_owned());
-    }
-    let mut session = state
-        .lock()
-        .map_err(|_| "GUI session is unavailable".to_owned())?;
-    let (batches, bones) = {
-        let asset = session
-            .asset
-            .as_ref()
-            .ok_or_else(|| "Please load a skeleton and select an animation first.".to_owned())?;
-        if !session.active_skins.is_empty() {
-            let skin_refs: Vec<&str> = session.active_skins.iter().map(|s| s.as_str()).collect();
-            let _ = asset.skel.set_skins(&skin_refs);
-        }
-        asset
-            .anim
-            .set_time(&asset.skel, &animation, time.max(0.0))
-            .map_err(|e| e.to_string())?;
-        (
-            crate::preview::sample_frame(asset),
-            collect_bones(asset, &session.bone_colors),
-        )
-    };
-    session.last_batches = batches.clone();
-    Ok(ScrubFrame { batches, bones })
-}
-
-pub fn set_active_skins(
-    input: String,
-    atlas: Option<String>,
-    skin_names: Vec<String>,
-    reapply_animation: Option<bool>,
-    state: &Mutex<GuiSession>,
-) -> Result<PreviewFrame, String> {
-    let mut session = state
-        .lock()
-        .map_err(|_| "GUI session is unavailable".to_owned())?;
-    ensure_session(&mut session, &input, atlas.as_deref())?;
-    session.active_skins = skin_names.clone();
-    let asset = session
-        .asset
-        .as_ref()
-        .ok_or_else(|| "Please load a skeleton and select a skin first.".to_owned())?;
-    let frame = {
-        let skin_refs: Vec<&str> = skin_names.iter().map(|s| s.as_str()).collect();
-        asset
-            .skel
-            .set_skins(&skin_refs)
-            .map_err(|e| e.to_string())?;
-        if reapply_animation.unwrap_or(false) {
-            asset.anim.apply(&asset.skel);
-            asset.skel.update_world_transform();
-        }
-        preview_frame(asset, false, &session.bone_colors)?
-    };
-    session.last_batches = frame.batches.clone();
-    Ok(frame)
-}
-
-pub fn undo_spine(
-    input: String,
-    atlas: Option<String>,
-    state: &Mutex<GuiSession>,
-) -> Result<SpineSummary, String> {
-    let mut session = state
-        .lock()
-        .map_err(|_| "GUI session is unavailable".to_owned())?;
-    ensure_session(&mut session, &input, atlas.as_deref())?;
-    let prev_doc = session
-        .undo_stack
-        .pop()
-        .ok_or_else(|| "Nothing to undo.".to_owned())?;
-    let current = match session.source_version {
-        SpineVersion::V43 => session.source_v43_json.take(),
-        SpineVersion::V41 => session.source_v41_json.take(),
-        SpineVersion::V38 => session.source_json.take(),
-    };
-    if let Some(cur) = current {
-        session.redo_stack.push(cur);
-    }
-    apply_raw_json(&mut session, &input, prev_doc)?;
-    Ok(session_summary(&session, input))
-}
-
-pub fn redo_spine(
-    input: String,
-    atlas: Option<String>,
-    state: &Mutex<GuiSession>,
-) -> Result<SpineSummary, String> {
-    let mut session = state
-        .lock()
-        .map_err(|_| "GUI session is unavailable".to_owned())?;
-    ensure_session(&mut session, &input, atlas.as_deref())?;
-    let next_doc = session
-        .redo_stack
-        .pop()
-        .ok_or_else(|| "Nothing to redo.".to_owned())?;
-    let current = match session.source_version {
-        SpineVersion::V43 => session.source_v43_json.take(),
-        SpineVersion::V41 => session.source_v41_json.take(),
-        SpineVersion::V38 => session.source_json.take(),
-    };
-    if let Some(cur) = current {
-        session.undo_stack.push(cur);
-    }
-    apply_raw_json(&mut session, &input, next_doc)?;
-    Ok(session_summary(&session, input))
-}
-
 pub fn delete_keyframes(
     input: String,
     atlas: Option<String>,
@@ -3507,7 +866,9 @@ fn edit_json_graph_keyframes(
                 (SpineVersion::V41 | SpineVersion::V43, "rotate", "angle") => "value",
                 _ => field,
             };
-            entry.1.push((resolved_field.to_owned(), (val * 10000.0).round() / 10000.0));
+            entry
+                .1
+                .push((resolved_field.to_owned(), (val * 10000.0).round() / 10000.0));
         }
     }
 
@@ -3753,7 +1114,7 @@ fn collect_bones(
     let mut bones = asset.skel.bones();
     apply_bone_colors(&mut bones, bone_colors);
     let ik_flags = asset.data.ik_bone_flags(bones.len());
-    for (bone, is_ik) in bones.iter_mut().zip(ik_flags.into_iter()) {
+    for (bone, is_ik) in bones.iter_mut().zip(ik_flags) {
         bone.ik = is_ik;
     }
     bones
@@ -3769,7 +1130,7 @@ fn collect_setup_bones(
         let mut bones = skel.bones();
         apply_bone_colors(&mut bones, bone_colors);
         let ik_flags = asset.data.ik_bone_flags(bones.len());
-        for (bone, is_ik) in bones.iter_mut().zip(ik_flags.into_iter()) {
+        for (bone, is_ik) in bones.iter_mut().zip(ik_flags) {
             bone.ik = is_ik;
         }
         return bones;
@@ -3942,9 +1303,14 @@ fn summary_with_native(
     export_version: String,
     can_undo: bool,
     can_redo: bool,
+    in_setup_pose: bool,
 ) -> SpineSummary {
     let bones = collect_bones(asset, bone_colors);
-    let setup_bones = collect_setup_bones(asset, bone_colors);
+    let setup_bones = if in_setup_pose {
+        bones.clone()
+    } else {
+        collect_setup_bones(asset, bone_colors)
+    };
     let bone_transforms = native_json
         .map(|doc| crate::pipeline::read_bone_transforms_for_version(source_version, doc))
         .unwrap_or_default();
@@ -3969,6 +1335,9 @@ fn summary_with_native(
         .and_then(read_setup_slots_from_json)
         .unwrap_or_else(|| asset.skel.slots());
 
+    // Build skin->slots lookup in a single O(S) pass instead of O(S^2) linear scans.
+    let mut skin_slots_map = structural_doc.map(read_all_skin_slots_map);
+
     SpineSummary {
         source,
         skeleton_name,
@@ -3989,9 +1358,11 @@ fn summary_with_native(
             .skins()
             .into_iter()
             .map(|skin| {
-                let slots = structural_doc
-                    .map(|json| read_skin_slots(json, &skin.name))
-                    .unwrap_or_else(|| read_runtime_skin_slots(&skin_attachments, &skin.name));
+                let slots = if let Some(map) = skin_slots_map.as_mut() {
+                    map.remove(&skin.name).unwrap_or_default()
+                } else {
+                    read_runtime_skin_slots(&skin_attachments, &skin.name)
+                };
                 let attachment_count = slots.iter().map(|slot| slot.attachments.len()).sum();
                 let attachments_available = structural_doc.is_some() || attachment_count > 0;
                 SkinInfo {
@@ -4040,6 +1411,7 @@ fn session_summary(session: &GuiSession, input: String) -> SpineSummary {
         export_version,
         can_undo,
         can_redo,
+        session.in_setup_pose,
     )
 }
 
@@ -4095,32 +1467,52 @@ fn read_setup_slots_from_json(json: &serde_json::Value) -> Option<Vec<crate::mod
     Some(out)
 }
 
-fn read_skin_slots(json: &serde_json::Value, skin_name: &str) -> Vec<SkinSlotInfo> {
+fn read_all_skin_slots_map(
+    json: &serde_json::Value,
+) -> std::collections::HashMap<String, Vec<SkinSlotInfo>> {
+    let mut out = std::collections::HashMap::new();
     let Some(skins) = json.get("skins") else {
-        return Vec::new();
+        return out;
     };
-    let skin = if let Some(skins) = skins.as_array() {
-        skins
-            .iter()
-            .find(|skin| skin.get("name").and_then(serde_json::Value::as_str) == Some(skin_name))
-    } else {
-        skins.as_object().and_then(|skins| skins.get(skin_name))
-    };
-    let Some(skin) = skin else {
-        return Vec::new();
-    };
-    let attachments = skin.get("attachments").unwrap_or(skin);
-    attachments
-        .as_object()
-        .into_iter()
-        .flat_map(|slots| slots.iter())
-        .filter_map(|(name, attachments)| {
-            Some(SkinSlotInfo {
-                name: name.clone(),
-                attachments: attachments.as_object()?.keys().cloned().collect(),
+    let collect_slots = |attachments: &serde_json::Value| -> Vec<SkinSlotInfo> {
+        attachments
+            .as_object()
+            .into_iter()
+            .flat_map(|slots| slots.iter())
+            .filter_map(|(name, attachments)| {
+                Some(SkinSlotInfo {
+                    name: name.clone(),
+                    attachments: attachments.as_object()?.keys().cloned().collect(),
+                })
             })
-        })
-        .collect()
+            .collect()
+    };
+    if let Some(arr) = skins.as_array() {
+        out.reserve(arr.len());
+        for skin in arr {
+            let name = skin
+                .get("name")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("default")
+                .to_owned();
+            let atts = skin.get("attachments").unwrap_or(skin);
+            out.insert(name, collect_slots(atts));
+        }
+    } else if let Some(obj) = skins.as_object() {
+        out.reserve(obj.len());
+        for (name, skin) in obj {
+            let atts = skin.get("attachments").unwrap_or(skin);
+            out.insert(name.clone(), collect_slots(atts));
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+fn read_skin_slots(json: &serde_json::Value, skin_name: &str) -> Vec<SkinSlotInfo> {
+    read_all_skin_slots_map(json)
+        .remove(skin_name)
+        .unwrap_or_default()
 }
 
 fn build_constraint_info(
@@ -4414,7 +1806,9 @@ fn collect_skin_meshes(
                     .and_then(serde_json::Value::as_array)
                     .map(|vertices| {
                         vertices
-                            .chunks_exact(2)
+                            .as_chunks::<2>()
+                            .0
+                            .iter()
                             .filter_map(|pair| Some([pair[0].as_f64()?, pair[1].as_f64()?]))
                             .collect()
                     })
@@ -4426,7 +1820,9 @@ fn collect_skin_meshes(
                 .get("uvs")
                 .and_then(serde_json::Value::as_array)
                 .map(|arr| {
-                    arr.chunks_exact(2)
+                    arr.as_chunks::<2>()
+                        .0
+                        .iter()
                         .filter_map(|pair| Some([pair[0].as_f64()?, pair[1].as_f64()?]))
                         .collect()
                 })
@@ -4451,9 +1847,12 @@ fn collect_skin_meshes(
                 .map(|v| (v as usize).min(v_count))
                 .unwrap_or(v_count);
             let mut edges = Vec::new();
-            if let Some(edges_arr) = attachment.get("edges").and_then(serde_json::Value::as_array) {
+            if let Some(edges_arr) = attachment
+                .get("edges")
+                .and_then(serde_json::Value::as_array)
+            {
                 let mut seen = std::collections::HashSet::new();
-                for pair in edges_arr.chunks_exact(2) {
+                for pair in edges_arr.as_chunks::<2>().0 {
                     let a = (pair[0].as_u64().unwrap_or(0) / 2) as usize;
                     let b = (pair[1].as_u64().unwrap_or(0) / 2) as usize;
                     if a < v_count
@@ -4538,6 +1937,32 @@ fn read_timelines(json: &serde_json::Value) -> Vec<TimelineInfo> {
     timelines
 }
 
+pub(super) fn read_slot_attachment_timeline(
+    json: &serde_json::Value,
+    animation: &str,
+    slot: &str,
+) -> Option<TimelineInfo> {
+    let frames = json
+        .get("animations")?
+        .get(animation)?
+        .get("slots")?
+        .get(slot)?
+        .get("attachment")?
+        .as_array()?;
+    if frames.is_empty() || !frames.iter().all(serde_json::Value::is_object) {
+        return None;
+    }
+    let path = vec!["slots".to_owned(), slot.to_owned(), "attachment".to_owned()];
+    Some(TimelineInfo {
+        id: format!("slot-att-{animation}-{slot}"),
+        animation: animation.to_owned(),
+        label: path.join(" / "),
+        path,
+        keyframe_count: frames.len(),
+        frames: frames.to_vec(),
+    })
+}
+
 fn collect_timelines(
     value: &serde_json::Value,
     animation: &str,
@@ -4573,14 +1998,14 @@ fn ensure_session(
     atlas: Option<&str>,
 ) -> Result<(), String> {
     let input_path = PathBuf::from(input);
-    if !input_path.is_file() {
+    if !fs::is_file(&input_path) {
         return Err(format!("Không tìm thấy file Spine: {input}"));
     }
     let atlas_path = atlas
         .filter(|path| !path.trim().is_empty())
         .ok_or_else(|| "Please select a .atlas file.".to_owned())?;
     let atlas_path = PathBuf::from(atlas_path);
-    if !atlas_path.is_file()
+    if !fs::is_file(&atlas_path)
         || !atlas_path
             .extension()
             .and_then(|ext| ext.to_str())
@@ -4627,62 +2052,80 @@ fn ensure_session(
         .extension()
         .and_then(|ext| ext.to_str())
         .is_some_and(|ext| ext.eq_ignore_ascii_case("json"));
-    let (asset, source_json, source_v41_json, source_v41_nonessential, source_v43_json, bone_colors) =
-        match detected_version {
-            SpineVersion::V41 => {
-                let asset = load_asset(&input_path, atlas_key.as_deref())?;
-                let raw_v41 = asset.data.to_internal_json_v41().map_err(|error| {
+    let (
+        asset,
+        source_json,
+        source_v41_json,
+        source_v41_nonessential,
+        source_v43_json,
+        bone_colors,
+    ) = match detected_version {
+        SpineVersion::V41 => {
+            let asset = load_asset(&input_path, atlas_key.as_deref())?;
+            let raw_v41 = asset.data.to_internal_json_v41().map_err(|error| {
+                format!(
+                    "Không thể phục hồi cấu trúc Spine 4.1 {}: {error:#}",
+                    if is_json { ".json" } else { ".skel" }
+                )
+            })?;
+            let noness = asset.data.is_nonessential_v41();
+            let colors = crate::pipeline::extract_json_bone_colors(&raw_v41);
+            (asset, None, Some(raw_v41), noness, None, colors)
+        }
+        SpineVersion::V43 => {
+            let raw_v43: serde_json::Value = if is_json {
+                let content = fs::read_to_string(&input_path).map_err(|error| error.to_string())?;
+                serde_json::from_str(&content).map_err(|error| {
                     format!(
-                        "Không thể phục hồi cấu trúc Spine 4.1 {}: {error:#}",
-                        if is_json { ".json" } else { ".skel" }
+                        "JSON nguồn 4.3 không hợp lệ {}: {error}",
+                        input_path.display()
                     )
+                })?
+            } else {
+                let bytes = fs::read(&input_path).map_err(|error| error.to_string())?;
+                codec_v43::read_skel_43_to_json(&bytes).map_err(|error| {
+                    format!(
+                        "File .skel 4.3 không hợp lệ {}: {error}",
+                        input_path.display()
+                    )
+                })?
+            };
+            let v38_preview = codec_v43::convert_43_to_38(&raw_v43);
+            let atlas_str = atlas_key
+                .as_deref()
+                .ok_or_else(|| "Please select a .atlas file.".to_owned())?;
+            let asset = load_asset_from_json_value(atlas_str, &v38_preview, &[])?;
+            let colors = crate::pipeline::extract_json_bone_colors(&raw_v43);
+            (asset, Some(v38_preview), None, false, Some(raw_v43), colors)
+        }
+        SpineVersion::V38 => {
+            if is_json {
+                // Single read + single JSON parse + in-memory C++ runtime load (no double disk read!).
+                let content = fs::read_to_string(&input_path).map_err(|error| error.to_string())?;
+                let trimmed = content.strip_prefix('\u{feff}').unwrap_or(&content);
+                let parsed: serde_json::Value = serde_json::from_str(trimmed).map_err(|error| {
+                    format!("JSON nguồn không hợp lệ {}: {error}", input_path.display())
                 })?;
-                let noness = asset.data.is_nonessential_v41();
-                let colors = crate::pipeline::extract_json_bone_colors(&raw_v41);
-                (asset, None, Some(raw_v41), noness, None, colors)
-            }
-            SpineVersion::V43 => {
-                let raw_v43: serde_json::Value = if is_json {
-                    let content =
-                        fs::read_to_string(&input_path).map_err(|error| error.to_string())?;
-                    serde_json::from_str(&content).map_err(|error| {
-                        format!(
-                            "JSON nguồn 4.3 không hợp lệ {}: {error}",
-                            input_path.display()
-                        )
-                    })?
-                } else {
-                    let bytes = fs::read(&input_path).map_err(|error| error.to_string())?;
-                    codec_v43::read_skel_43_to_json(&bytes).map_err(|error| {
-                        format!(
-                            "File .skel 4.3 không hợp lệ {}: {error}",
-                            input_path.display()
-                        )
-                    })?
-                };
-                let v38_preview = codec_v43::convert_43_to_38(&raw_v43);
                 let atlas_str = atlas_key
                     .as_deref()
                     .ok_or_else(|| "Please select a .atlas file.".to_owned())?;
-                let asset = load_asset_from_json_value(atlas_str, &v38_preview, &[])?;
-                let colors = crate::pipeline::extract_json_bone_colors(&raw_v43);
-                (asset, Some(v38_preview), None, false, Some(raw_v43), colors)
-            }
-            SpineVersion::V38 => {
+                let asset = SpineAsset::load_json_str_v38(
+                    atlas_str,
+                    trimmed,
+                    SpineVersion::V38,
+                    raw_version.clone(),
+                )
+                .map_err(|error| format!("Không thể tải {}: {error:#}", input_path.display()))?;
+                let colors = crate::pipeline::extract_json_bone_colors(&parsed);
+                (asset, Some(parsed), None, false, None, colors)
+            } else {
                 let asset = load_asset(&input_path, atlas_key.as_deref())?;
-                let src = if is_json {
-                    let content =
-                        fs::read_to_string(&input_path).map_err(|error| error.to_string())?;
-                    Some(serde_json::from_str(&content).map_err(|error| {
-                        format!("JSON nguồn không hợp lệ {}: {error}", input_path.display())
-                    })?)
-                } else {
-                    export_runtime_asset_v38_json(&asset).ok()
-                };
+                let src = export_runtime_asset_v38_json(&asset).ok();
                 let colors = extract_bone_colors(src.as_ref(), &input_path);
                 (asset, src, None, false, None, colors)
             }
-        };
+        }
+    };
     let resolved_raw_version = raw_version.or_else(|| asset.raw_spine_version.clone());
     session.bone_colors = bone_colors;
     session.input = Some(input_path);
@@ -4701,21 +2144,12 @@ fn ensure_session(
     session.source_v41_nonessential = source_v41_nonessential;
     session.source_edited = false;
     session.active_skins.clear();
+    session.applied_skins = Some(Vec::new());
     session.undo_stack.clear();
     session.redo_stack.clear();
     session.last_batches.clear();
+    session.in_setup_pose = true;
     Ok(())
-}
-
-fn push_undo(session: &mut GuiSession) {
-    if let Some(current) = session.active_native_doc().cloned() {
-        session.undo_stack.push(current);
-        let limit = max_undo_entries_for_limit(active_memory_limit_mb());
-        while session.undo_stack.len() > limit {
-            session.undo_stack.remove(0);
-        }
-        session.redo_stack.clear();
-    }
 }
 
 fn apply_raw_json(
@@ -4753,11 +2187,54 @@ fn apply_raw_json(
     session.bone_colors = bone_colors;
     session.input = Some(PathBuf::from(input));
     session.asset = Some(asset);
+    session.applied_skins = Some(session.active_skins.clone());
     session.source_json = runtime_38;
     session.source_v41_json = next_v41;
     session.source_v43_json = next_v43;
     session.source_edited = true;
+    session.in_setup_pose = true;
     Ok(())
+}
+
+fn read_texture_file_as_browser_bytes(path: &str) -> Result<Vec<u8>, String> {
+    let raw = fs::read(path).map_err(|error| format!("Không thể mở texture {path}: {error}"))?;
+    let is_native = (raw.len() >= 8
+        && raw[0..8] == [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A])
+        || (raw.len() >= 3 && raw[0..3] == [0xFF, 0xD8, 0xFF])
+        || (raw.len() >= 12 && &raw[0..4] == b"RIFF" && &raw[8..12] == b"WEBP");
+    if is_native {
+        return Ok(raw);
+    }
+    let image = image::load_from_memory(&raw)
+        .map_err(|error| format!("Không thể giải mã texture {path}: {error}"))?;
+    let mut encoded = Cursor::new(Vec::new());
+    image
+        .write_to(&mut encoded, image::ImageFormat::Png)
+        .map_err(|error| error.to_string())?;
+    Ok(encoded.into_inner())
+}
+
+/// Read raw PNG/JPEG/WebP bytes for a loaded atlas page (used by Desktop binary IPC to
+/// bypass Base64 encoding and JSON string overhead during import).
+pub fn read_preview_texture_bytes(
+    page_index: usize,
+    state: &Mutex<GuiSession>,
+) -> Result<Vec<u8>, String> {
+    let path = {
+        let session = state
+            .lock()
+            .map_err(|_| "GUI session is unavailable".to_owned())?;
+        let asset = session
+            .asset
+            .as_ref()
+            .ok_or_else(|| "No Spine data loaded.".to_owned())?;
+        let paths = asset.data.atlas_page_paths();
+        paths
+            .get(page_index)
+            .cloned()
+            .ok_or_else(|| format!("Texture page index {page_index} out of bounds."))?
+    };
+    read_texture_file_as_browser_bytes(&path)
 }
 
 fn encode_texture_file_to_data_url(path: &str) -> Result<PreviewTexture, String> {
@@ -4806,6 +2283,29 @@ fn load_preview_textures_cached(
     {
         return Ok(session.cached_textures.clone());
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    let textures = if page_paths.len() > 1 {
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = page_paths
+                .iter()
+                .map(|path| scope.spawn(move || encode_texture_file_to_data_url(path)))
+                .collect();
+            let mut out = Vec::with_capacity(handles.len());
+            for handle in handles {
+                let res = handle
+                    .join()
+                    .map_err(|_| "Texture decode worker thread panicked.".to_owned())??;
+                out.push(res);
+            }
+            Ok::<Vec<PreviewTexture>, String>(out)
+        })?
+    } else {
+        page_paths
+            .iter()
+            .map(|path| encode_texture_file_to_data_url(path))
+            .collect::<Result<Vec<_>, String>>()?
+    };
+    #[cfg(target_arch = "wasm32")]
     let textures = page_paths
         .iter()
         .map(|path| encode_texture_file_to_data_url(path))
@@ -4815,63 +2315,14 @@ fn load_preview_textures_cached(
     Ok(textures)
 }
 
-fn preview_frame(
-    asset: &SpineAsset,
-    include_textures: bool,
-    bone_colors: &std::collections::HashMap<String, String>,
-) -> Result<PreviewFrame, String> {
-    let textures = if include_textures {
-        asset
-            .data
-            .atlas_page_paths()
-            .into_iter()
-            .map(|path| encode_texture_file_to_data_url(&path))
-            .collect::<Result<Vec<_>, String>>()?
-    } else {
-        Vec::new()
-    };
-    Ok(PreviewFrame {
-        batches: crate::preview::sample_frame(asset),
-        textures,
-        bones: collect_bones(asset, bone_colors),
-    })
-}
-
 fn load_asset_from_json_value(
     atlas: &str,
     json: &serde_json::Value,
     active_skins: &[String],
 ) -> Result<SpineAsset, String> {
-    let edit_file = std::env::temp_dir().join(format!(
-        "spine-toolkit-edit-{}-{}.json",
-        std::process::id(),
-        EDIT_FILE_ID.fetch_add(1, Ordering::Relaxed)
-    ));
-    let bytes = serde_json::to_vec(json).map_err(|error| error.to_string())?;
-    fs::write(&edit_file, bytes).map_err(|error| {
-        format!(
-            "Không thể tạo JSON tạm để kiểm tra chỉnh sửa {}: {error}",
-            edit_file.display()
-        )
-    })?;
-    let asset_result = load_asset(&edit_file, Some(atlas));
-    let cleanup_result = fs::remove_file(&edit_file);
-    let asset = match (asset_result, cleanup_result) {
-        (Ok(asset), Ok(())) => asset,
-        (Err(error), Ok(())) => return Err(error),
-        (Ok(_), Err(error)) => {
-            return Err(format!(
-                "Không thể dọn file JSON tạm {}: {error}",
-                edit_file.display()
-            ))
-        }
-        (Err(load_error), Err(cleanup_error)) => {
-            return Err(format!(
-                "{load_error}; đồng thời không thể dọn file tạm {}: {cleanup_error}",
-                edit_file.display()
-            ))
-        }
-    };
+    // Load directly from in-memory JSON string via C++ SkeletonJson::readSkeletonData (zero temp disk files).
+    let asset = SpineAsset::load_json_value_v38(atlas, json)
+        .map_err(|error| format!("Không thể nạp dữ liệu JSON Spine vào runtime: {error:#}"))?;
     if !active_skins.is_empty() {
         let skin_refs: Vec<&str> = active_skins.iter().map(|s| s.as_str()).collect();
         let _ = asset.skel.set_skins(&skin_refs);
@@ -4933,16 +2384,59 @@ fn update_versioned_json(
         }
     };
 
-    push_undo(session);
+    push_undo_live(session);
 
     session.bone_colors = colors;
     session.input = Some(PathBuf::from(input));
     session.asset = Some(asset);
+    session.applied_skins = Some(session.active_skins.clone());
     session.source_json = runtime_38;
     session.source_v41_json = next_v41;
     session.source_v43_json = next_v43;
     session.source_edited = true;
+    session.in_setup_pose = true;
     Ok(())
+}
+
+/// Apply a version-independent [`crate::document::SpineDocument`] edit to the active session.
+pub fn apply_document_edit(
+    input: String,
+    atlas: Option<String>,
+    state: &Mutex<GuiSession>,
+    edit: impl FnOnce(&mut crate::document::SpineDocument) -> Result<(), String>,
+) -> Result<SpineSummary, String> {
+    let mut session = state
+        .lock()
+        .map_err(|_| "GUI session is unavailable".to_owned())?;
+    ensure_session(&mut session, &input, atlas.as_deref())?;
+    let raw_ver = session.source_version_label.clone();
+    update_versioned_json(&mut session, &input, |ver, doc_val| {
+        let owned = std::mem::replace(doc_val, serde_json::Value::Null);
+        let mut doc = crate::document::SpineDocument::new(ver, raw_ver.clone(), owned);
+        let res = edit(&mut doc);
+        *doc_val = doc.into_value();
+        res
+    })?;
+    Ok(session_summary(&session, input))
+}
+
+/// Execute a registered [`crate::plugins::AssetProcessor`] against the active session document.
+pub fn run_session_processor(
+    input: String,
+    atlas: Option<String>,
+    processor_id: &str,
+    options: &serde_json::Value,
+    registry: &crate::plugins::PluginRegistry,
+    state: &Mutex<GuiSession>,
+) -> Result<SpineSummary, String> {
+    apply_document_edit(input, atlas, state, |doc| {
+        let mut plugin_doc = crate::plugins::PluginDocument::from_spine_document(doc.clone());
+        registry
+            .process(processor_id, &mut plugin_doc, options)
+            .map_err(|e| e.to_string())?;
+        *doc = plugin_doc.into();
+        Ok(())
+    })
 }
 
 fn update_source_json(
@@ -5418,7 +2912,9 @@ fn transform_json_attachment(
             return Err("Weighted mesh hiện không hỗ trợ Transform trực tiếp.".to_owned());
         }
         let pairs: Vec<(f64, f64)> = verts
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .filter_map(|p| Some((p[0].as_f64()?, p[1].as_f64()?)))
             .collect();
         if pairs.len() * 2 != verts.len() || pairs.is_empty() {
@@ -5812,6 +3308,7 @@ fn frame_time_of(frame: &serde_json::Value) -> f64 {
         .unwrap_or(0.0)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn upsert_json_bone_keyframe(
     json: &mut serde_json::Value,
     animation: &str,
@@ -6732,10 +4229,7 @@ fn set_json_slot_attachment_keyframe(
     let mut key_obj = serde_json::Map::new();
     key_obj.insert("time".to_owned(), serde_json::Value::from(rounded_t));
     if let Some(att) = attachment.filter(|s| !s.is_empty()) {
-        key_obj.insert(
-            "name".to_owned(),
-            serde_json::Value::String(att.to_owned()),
-        );
+        key_obj.insert("name".to_owned(), serde_json::Value::String(att.to_owned()));
     } else {
         key_obj.insert("name".to_owned(), serde_json::Value::Null);
     }
@@ -6776,342 +4270,35 @@ fn load_asset(input: &Path, atlas: Option<&str>) -> Result<SpineAsset, String> {
 fn resolve_atlas(input: &Path, atlas: Option<&str>) -> Option<PathBuf> {
     atlas.map(PathBuf::from).or_else(|| {
         let inferred = input.with_extension("atlas");
-        inferred.exists().then_some(inferred)
+        fs::exists(&inferred).then_some(inferred)
     })
 }
 
 fn looks_like_spine_json(path: &Path) -> bool {
-    let Ok(bytes) = fs::read(path) else {
+    // Read only a 16 KiB header prefix instead of loading & full-parsing multi-MB JSON files.
+    let Ok(buf) = fs::read_prefix(path, 16 * 1024) else {
         return false;
     };
-    let Ok(val) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+    let slice = buf.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&buf);
+    let text = match std::str::from_utf8(slice) {
+        Ok(t) => t,
+        Err(e) => {
+            let valid_len = e.valid_up_to();
+            match std::str::from_utf8(&slice[..valid_len]) {
+                Ok(t) => t,
+                Err(_) => return false,
+            }
+        }
+    };
+    let trimmed = text.trim_start();
+    if !trimmed.starts_with('{') {
         return false;
-    };
-    let Some(obj) = val.as_object() else {
-        return false;
-    };
-    obj.contains_key("bones")
-        || obj.contains_key("skeleton")
-        || obj.contains_key("slots")
-        || obj.contains_key("skins")
-        || obj.contains_key("animations")
-}
-
-fn collect_import_candidates(
-    dir: &Path,
-    depth: usize,
-    skeletons: &mut Vec<(usize, bool, PathBuf)>,
-    atlases: &mut Vec<(usize, PathBuf)>,
-    png_count: &mut usize,
-) -> Result<(), String> {
-    if depth > 4 {
-        return Ok(());
     }
-    let entries =
-        fs::read_dir(dir).map_err(|e| format!("Không thể đọc thư mục {}: {e}", dir.display()))?;
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if path.is_dir() {
-            if !name.starts_with('.') && name != "target" && name != "node_modules" {
-                collect_import_candidates(&path, depth + 1, skeletons, atlases, png_count)?;
-            }
-            continue;
-        }
-        if name.starts_with(".spine-toolkit-tmp-") {
-            continue;
-        }
-        let Some(ext) = path
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(str::to_ascii_lowercase)
-        else {
-            continue;
-        };
-        match ext.as_str() {
-            "skel" => skeletons.push((depth, false, path)),
-            "json" => {
-                if looks_like_spine_json(&path) {
-                    skeletons.push((depth, true, path));
-                }
-            }
-            "atlas" => atlases.push((depth, path)),
-            "png" => *png_count += 1,
-            _ => {}
-        }
-    }
-    Ok(())
-}
-
-fn spine_version_family(ver: SpineVersion) -> &'static str {
-    match ver {
-        SpineVersion::V38 => "3.8",
-        SpineVersion::V41 => "4.1",
-        SpineVersion::V43 => "4.3",
-    }
-}
-
-fn check_version_pair_match(
-    skel_name: &str,
-    skel_ver: SpineVersion,
-    skel_raw: Option<&str>,
-    atlas_name: &str,
-    atlas_ver: AtlasVersion,
-) -> Result<(), String> {
-    let skel_family = spine_version_family(skel_ver);
-    let atlas_family = atlas_ver.label();
-    if (skel_ver == SpineVersion::V38) == (atlas_ver == AtlasVersion::V38) {
-        Ok(())
-    } else {
-        let skel_desc = match skel_raw {
-            Some(raw) if !raw.is_empty() && raw != skel_family => {
-                format!("{raw} ({skel_family} series)")
-            }
-            _ => skel_family.to_owned(),
-        };
-        Err(format!(
-            "Spine version mismatch: {skel_name} (Spine {skel_desc}) and {atlas_name} (Spine {atlas_family}). Please use matching .skel/.json and .atlas versions."
-        ))
-    }
-}
-
-fn relative_display_name(folder: &Path, path: &Path) -> String {
-    let rel = path
-        .strip_prefix(folder)
-        .ok()
-        .map(|p| p.to_string_lossy().into_owned())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| {
-            path.file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| path.to_string_lossy().into_owned())
-        });
-    rel.replace('\\', "/")
-}
-
-fn inspect_folder_path(folder: &Path) -> FolderInspectResult {
-    let folder_str = folder.to_string_lossy().into_owned();
-    let empty_err = |msg: String| FolderInspectResult {
-        folder: folder_str.clone(),
-        can_import: false,
-        version_match: false,
-        error: Some(msg),
-        png_count: 0,
-        selected_skeleton: None,
-        selected_atlas: None,
-        skeletons: Vec::new(),
-        atlases: Vec::new(),
-    };
-    if folder.as_os_str().is_empty() || !folder.exists() || !folder.is_dir() {
-        return empty_err(format!(
-            "Folder does not exist or is invalid: {}",
-            folder.display()
-        ));
-    }
-
-    let mut skeletons_raw: Vec<(usize, bool, PathBuf)> = Vec::new();
-    let mut atlases_raw: Vec<(usize, PathBuf)> = Vec::new();
-    let mut png_count = 0usize;
-    if let Err(err) = collect_import_candidates(
-        folder,
-        0,
-        &mut skeletons_raw,
-        &mut atlases_raw,
-        &mut png_count,
-    ) {
-        return empty_err(err);
-    }
-
-    let mut best: Option<((bool, usize, bool, bool, String), PathBuf, PathBuf)> = None;
-    for (s_depth, is_json, s_path) in &skeletons_raw {
-        let s_stem = s_path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
-        for (a_depth, a_path) in &atlases_raw {
-            let a_stem = a_path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
-            let stem_match = s_stem.eq_ignore_ascii_case(a_stem);
-            let same_dir = s_path.parent() == a_path.parent();
-            let is_41_json = *is_json
-                && codec_v43::detect_skeleton_version(s_path)
-                    .is_ok_and(|(version, _)| version == SpineVersion::V41);
-            let score = (
-                !(stem_match && same_dir),
-                s_depth + a_depth,
-                is_41_json,
-                !*is_json,
-                s_path.to_string_lossy().into_owned(),
-            );
-            let take = match &best {
-                Some((best_score, _, _)) => score < *best_score,
-                None => true,
-            };
-            if take {
-                best = Some((score, s_path.clone(), a_path.clone()));
-            }
-        }
-    }
-
-    let chosen_skel_path = best
-        .as_ref()
-        .map(|(_, s, _)| s.clone())
-        .or_else(|| skeletons_raw.first().map(|(_, _, p)| p.clone()));
-    let chosen_atlas_path = best
-        .as_ref()
-        .map(|(_, _, a)| a.clone())
-        .or_else(|| atlases_raw.first().map(|(_, p)| p.clone()));
-
-    let mut detected_skel_pair: Option<(String, SpineVersion, Option<String>, bool)> = None;
-    let mut skel_infos = Vec::with_capacity(skeletons_raw.len());
-    for (_, is_json, s_path) in &skeletons_raw {
-        let name = relative_display_name(folder, s_path);
-        let is_selected = chosen_skel_path.as_ref() == Some(s_path);
-        let (version, version_family, detected_opt) =
-            match codec_v43::detect_skeleton_version(s_path) {
-                Ok((ver, raw)) => {
-                    let family = spine_version_family(ver).to_owned();
-                    let ver_text = raw
-                        .clone()
-                        .unwrap_or_else(|| format!("{family} (default)"));
-                    (ver_text, family, Some((ver, raw)))
-                }
-                Err(_) => ("unreadable".to_owned(), "unknown".to_owned(), None),
-            };
-        if is_selected {
-            if let Some((ver, raw)) = detected_opt {
-                detected_skel_pair = Some((name.clone(), ver, raw, *is_json));
-            }
-        }
-        skel_infos.push(ImportFileVersionInfo {
-            name,
-            path: s_path.to_string_lossy().into_owned(),
-            kind: if *is_json { "json" } else { "skel" }.to_owned(),
-            version,
-            version_family,
-            is_selected,
-        });
-    }
-
-    let mut detected_atlas_pair: Option<(String, AtlasVersion)> = None;
-    let mut atlas_infos = Vec::with_capacity(atlases_raw.len());
-    for (_, a_path) in &atlases_raw {
-        let name = relative_display_name(folder, a_path);
-        let is_selected = chosen_atlas_path.as_ref() == Some(a_path);
-        let (version, version_family, detected_opt) = match fs::read_to_string(a_path) {
-            Ok(txt) => {
-                let ver = crate::atlas_io::detect_atlas_version(&txt);
-                let label = if ver != AtlasVersion::V38
-                    && detected_skel_pair
-                        .as_ref()
-                        .is_some_and(|(_, version, _, _)| *version == SpineVersion::V41)
-                {
-                    "4.x".to_owned()
-                } else {
-                    ver.label().to_owned()
-                };
-                (label.clone(), label, Some(ver))
-            }
-            Err(_) => ("unreadable".to_owned(), "unknown".to_owned(), None),
-        };
-        if is_selected {
-            if let Some(ver) = detected_opt {
-                detected_atlas_pair = Some((name.clone(), ver));
-            }
-        }
-        atlas_infos.push(ImportFileVersionInfo {
-            name,
-            path: a_path.to_string_lossy().into_owned(),
-            kind: "atlas".to_owned(),
-            version,
-            version_family,
-            is_selected,
-        });
-    }
-
-    skel_infos.sort_by(|a, b| b.is_selected.cmp(&a.is_selected).then(a.name.cmp(&b.name)));
-    atlas_infos.sort_by(|a, b| b.is_selected.cmp(&a.is_selected).then(a.name.cmp(&b.name)));
-
-    let selected_skeleton = skel_infos.iter().find(|item| item.is_selected).cloned();
-    let selected_atlas = atlas_infos.iter().find(|item| item.is_selected).cloned();
-
-    let mut missing = Vec::new();
-    if skeletons_raw.is_empty() {
-        missing.push(".skel/.json");
-    }
-    if atlases_raw.is_empty() {
-        missing.push(".atlas");
-    }
-    if png_count == 0 {
-        missing.push(".png");
-    }
-
-    let (can_import, version_match, error) = if !missing.is_empty() {
-        (
-            false,
-            false,
-            Some(format!(
-                "Folder must contain .skel/.json, .atlas, and .png files. Missing: {}.",
-                missing.join(", ")
-            )),
-        )
-    } else if let (
-        Some((skel_name, skel_ver, skel_raw, _skel_is_json)),
-        Some((atlas_name, atlas_ver)),
-    ) = (detected_skel_pair, detected_atlas_pair)
-    {
-        match check_version_pair_match(
-            &skel_name,
-            skel_ver,
-            skel_raw.as_deref(),
-            &atlas_name,
-            atlas_ver,
-        ) {
-            Ok(()) => (true, true, None),
-            Err(msg) => (false, false, Some(msg)),
-        }
-    } else {
-        (
-            false,
-            false,
-            Some(
-                "Could not detect the Spine version of .skel/.json or .atlas in this folder."
-                    .to_owned(),
-            ),
-        )
-    };
-
-    FolderInspectResult {
-        folder: folder_str,
-        can_import,
-        version_match,
-        error,
-        png_count,
-        selected_skeleton,
-        selected_atlas,
-        skeletons: skel_infos,
-        atlases: atlas_infos,
-    }
-}
-
-pub fn inspect_import_folder(folder: String) -> FolderInspectResult {
-    inspect_folder_path(Path::new(folder.trim()))
-}
-
-fn scan_import_folder(folder: &Path) -> Result<(PathBuf, PathBuf, usize), String> {
-    let inspect = inspect_folder_path(folder);
-    if !inspect.can_import {
-        return Err(inspect.error.unwrap_or_else(|| {
-            "Không tìm thấy cặp skeleton và atlas hợp lệ trong thư mục.".to_owned()
-        }));
-    }
-    let chosen_skel = inspect
-        .selected_skeleton
-        .ok_or_else(|| "Không tìm thấy file .skel/.json hợp lệ trong thư mục.".to_owned())?;
-    let chosen_atlas = inspect
-        .selected_atlas
-        .ok_or_else(|| "Không tìm thấy file .atlas hợp lệ trong thư mục.".to_owned())?;
-    Ok((
-        PathBuf::from(chosen_skel.path),
-        PathBuf::from(chosen_atlas.path),
-        inspect.png_count,
-    ))
+    trimmed.contains("\"skeleton\"")
+        || trimmed.contains("\"bones\"")
+        || trimmed.contains("\"slots\"")
+        || trimmed.contains("\"skins\"")
+        || trimmed.contains("\"animations\"")
 }
 
 fn create_json_animation(json: &mut serde_json::Value, name: &str) -> Result<(), String> {
@@ -7163,10 +4350,8 @@ fn strip_slot_map_nonessential(
 ) {
     let keys_to_remove: Vec<String> = slot_map
         .iter()
-        .filter_map(|(name, val)| {
-            (val.get("export").and_then(serde_json::Value::as_bool) == Some(false))
-                .then(|| name.clone())
-        })
+        .filter(|(_, val)| val.get("export").and_then(serde_json::Value::as_bool) == Some(false))
+        .map(|(name, _)| name.clone())
         .collect();
     *excluded_count += keys_to_remove.len();
     for k in keys_to_remove {
@@ -7565,6 +4750,7 @@ fn format_export_json_bytes(
 }
 
 pub(crate) fn open_folder_in_explorer(dir: &Path) {
+    let _ = dir;
     #[cfg(target_os = "windows")]
     {
         let _ = std::process::Command::new("explorer").arg(dir).spawn();
@@ -7591,1203 +4777,6 @@ fn parse_args<T: serde::de::DeserializeOwned>(args: serde_json::Value) -> Result
 fn to_json<T: Serialize>(res: Result<T, String>) -> Result<serde_json::Value, String> {
     let val = res?;
     serde_json::to_value(val).map_err(|e| e.to_string())
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct OpenSettingsFileArgs {
-    kind: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct SetMemoryLimitArgs {
-    enabled: bool,
-    #[serde(default, alias = "limit_mb")]
-    limit_mb: u32,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct AppendAppLogArgs {
-    level: String,
-    message: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ImportFolderArgs {
-    folder: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct InputAtlasArgs {
-    input: String,
-    #[serde(default)]
-    atlas: Option<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct CreateAnimationArgs {
-    input: String,
-    #[serde(default)]
-    atlas: Option<String>,
-    name: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct SavePresetArgs {
-    path: String,
-    content: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct LoadPresetArgs {
-    path: String,
-}
-
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum ExportGifDispatchArgs {
-    Wrapped {
-        options: crate::gif_export::GifExportOptions,
-    },
-    Flat(crate::gif_export::GifExportOptions),
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct GifPreviewFrameArgs {
-    #[serde(alias = "frame_index")]
-    frame_index: u32,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct GifJobIdArgs {
-    #[serde(alias = "job_id")]
-    job_id: u64,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ExportSpineArgs {
-    input: String,
-    #[serde(default)]
-    atlas: Option<String>,
-    #[serde(alias = "output_dir")]
-    output_dir: String,
-    format: String,
-    #[serde(alias = "copy_textures")]
-    copy_textures: bool,
-    #[serde(default)]
-    extension: Option<String>,
-    #[serde(default, alias = "json_format")]
-    json_format: Option<String>,
-    #[serde(default, alias = "pretty_print")]
-    pretty_print: Option<bool>,
-    #[serde(default)]
-    nonessential: Option<bool>,
-    #[serde(default, alias = "animation_cleanup")]
-    animation_cleanup: Option<bool>,
-    #[serde(default)]
-    warnings: Option<bool>,
-    #[serde(default, alias = "open_after_export")]
-    open_after_export: Option<bool>,
-    #[serde(default, alias = "spine_version")]
-    spine_version: Option<String>,
-    #[serde(default, alias = "pack_mode")]
-    pack_mode: Option<String>,
-    #[serde(default, alias = "pack_settings")]
-    pack_settings: Option<crate::texture_packer::TexturePackSettings>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct PackTextureAtlasArgs {
-    #[serde(alias = "input_dir")]
-    input_dir: String,
-    #[serde(alias = "output_dir")]
-    output_dir: String,
-    #[serde(default, alias = "atlas_name")]
-    atlas_name: String,
-    #[serde(default)]
-    settings: Option<crate::texture_packer::TexturePackSettings>,
-    #[serde(default, alias = "spine_version")]
-    spine_version: Option<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct UnpackTextureAtlasArgs {
-    #[serde(alias = "atlas_path")]
-    atlas_path: String,
-    #[serde(alias = "output_dir")]
-    output_dir: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ApplyBoneEditArgs {
-    input: String,
-    #[serde(default)]
-    atlas: Option<String>,
-    bone: String,
-    property: String,
-    value: f32,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ApplyBoneTransformArgs {
-    input: String,
-    #[serde(default)]
-    atlas: Option<String>,
-    bone: String,
-    x: f32,
-    y: f32,
-    rotation: f32,
-    #[serde(alias = "scale_x")]
-    scale_x: f32,
-    #[serde(alias = "scale_y")]
-    scale_y: f32,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ApplyBoneTransformsArgs {
-    input: String,
-    #[serde(default)]
-    atlas: Option<String>,
-    transforms: Vec<BonePoseTransformSpec>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ApplyBonePropertiesArgs {
-    input: String,
-    #[serde(default)]
-    atlas: Option<String>,
-    bone: String,
-    #[serde(default, alias = "transform_mode")]
-    transform_mode: Option<String>,
-    #[serde(default)]
-    color: Option<String>,
-    #[serde(default, alias = "clear_color")]
-    clear_color: Option<bool>,
-    #[serde(default)]
-    parent: Option<String>,
-    #[serde(default, alias = "clear_parent")]
-    clear_parent: Option<bool>,
-    #[serde(default, alias = "new_name")]
-    new_name: Option<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct PreviewPoseBoneTransformArgs {
-    input: String,
-    #[serde(default)]
-    atlas: Option<String>,
-    #[serde(default)]
-    animation: Option<String>,
-    #[serde(default)]
-    time: Option<f32>,
-    bone: String,
-    x: f32,
-    y: f32,
-    rotation: f32,
-    #[serde(alias = "scale_x")]
-    scale_x: f32,
-    #[serde(alias = "scale_y")]
-    scale_y: f32,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct PreviewPoseBoneTransformsArgs {
-    input: String,
-    #[serde(default)]
-    atlas: Option<String>,
-    #[serde(default)]
-    animation: Option<String>,
-    #[serde(default)]
-    time: Option<f32>,
-    transforms: Vec<BonePoseTransformSpec>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct EditBoneStructureArgs {
-    input: String,
-    #[serde(default)]
-    atlas: Option<String>,
-    operation: String,
-    name: String,
-    #[serde(default)]
-    parent: Option<String>,
-    x: f32,
-    y: f32,
-    rotation: f32,
-    length: f32,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct EditConstraintStructureArgs {
-    input: String,
-    #[serde(default)]
-    atlas: Option<String>,
-    operation: String,
-    kind: String,
-    name: String,
-    bone: String,
-    target: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ApplySlotEditArgs {
-    input: String,
-    #[serde(default)]
-    atlas: Option<String>,
-    slot: String,
-    color: [f32; 4],
-    #[serde(default)]
-    attachment: Option<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct SetSlotBoneArgs {
-    input: String,
-    #[serde(default)]
-    atlas: Option<String>,
-    slot: String,
-    bone: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ApplyConstraintEditArgs {
-    input: String,
-    #[serde(default)]
-    atlas: Option<String>,
-    kind: String,
-    name: String,
-    property: String,
-    value: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ApplyMeshVertexEditArgs {
-    input: String,
-    #[serde(default)]
-    atlas: Option<String>,
-    skin: String,
-    slot: String,
-    attachment: String,
-    #[serde(alias = "component_index")]
-    component_index: usize,
-    value: f64,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ApplyMeshVertexTransformArgs {
-    input: String,
-    #[serde(default)]
-    atlas: Option<String>,
-    skin: String,
-    slot: String,
-    attachment: String,
-    #[serde(alias = "vertex_index")]
-    vertex_index: usize,
-    x: f64,
-    y: f64,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ApplyAttachmentTransformArgs {
-    input: String,
-    #[serde(default)]
-    atlas: Option<String>,
-    skin: String,
-    slot: String,
-    attachment: String,
-    dx: f64,
-    dy: f64,
-    #[serde(alias = "d_rot")]
-    d_rot: f64,
-    #[serde(alias = "scale_fx")]
-    scale_fx: f64,
-    #[serde(alias = "scale_fy")]
-    scale_fy: f64,
-    #[serde(default, alias = "pivot_x")]
-    pivot_x: Option<f64>,
-    #[serde(default, alias = "pivot_y")]
-    pivot_y: Option<f64>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct AutoMeshAttachmentArgs {
-    input: String,
-    #[serde(default)]
-    atlas: Option<String>,
-    skin: String,
-    slot: String,
-    attachment: String,
-    #[serde(default)]
-    detail: Option<i32>,
-    #[serde(default)]
-    concavity: Option<i32>,
-    #[serde(default)]
-    refinement: Option<i32>,
-    #[serde(default, alias = "alpha_thresh")]
-    alpha_thresh: Option<i32>,
-    #[serde(default)]
-    padding: Option<i32>,
-    #[serde(default, alias = "include_optional_fields")]
-    include_optional_fields: Option<bool>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct AttachmentKeyArgs {
-    input: String,
-    #[serde(default)]
-    atlas: Option<String>,
-    skin: String,
-    slot: String,
-    attachment: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct UpdateAttachmentPropertiesArgs {
-    input: String,
-    #[serde(default)]
-    atlas: Option<String>,
-    skin: String,
-    slot: String,
-    attachment: String,
-    #[serde(default)]
-    path: Option<String>,
-    #[serde(default, alias = "clear_path")]
-    clear_path: Option<bool>,
-    #[serde(default)]
-    color: Option<String>,
-    #[serde(default, alias = "clear_color")]
-    clear_color: Option<bool>,
-    #[serde(default)]
-    export: Option<bool>,
-    #[serde(default, alias = "new_name")]
-    new_name: Option<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ApplyKeyframeEditArgs {
-    input: String,
-    #[serde(default)]
-    atlas: Option<String>,
-    animation: String,
-    path: Vec<String>,
-    #[serde(alias = "frame_index")]
-    frame_index: usize,
-    property: String,
-    value: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct UpsertBoneKeyframeArgs {
-    input: String,
-    #[serde(default)]
-    atlas: Option<String>,
-    animation: String,
-    bone: String,
-    property: String,
-    time: f32,
-    #[serde(default)]
-    angle: Option<f32>,
-    #[serde(default)]
-    x: Option<f32>,
-    #[serde(default)]
-    y: Option<f32>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct UpsertBoneKeyframesArgs {
-    input: String,
-    #[serde(default)]
-    atlas: Option<String>,
-    animation: String,
-    items: Vec<BoneKeyframeUpsertSpec>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ApplyKeyframesCurveArgs {
-    input: String,
-    #[serde(default)]
-    atlas: Option<String>,
-    animation: String,
-    items: Vec<KeyframeCurveSpec>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct PreviewKeyframesCurveArgs {
-    input: String,
-    #[serde(default)]
-    atlas: Option<String>,
-    animation: String,
-    time: f32,
-    items: Vec<KeyframeCurveSpec>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct DeleteKeyframeArgs {
-    input: String,
-    #[serde(default)]
-    atlas: Option<String>,
-    animation: String,
-    path: Vec<String>,
-    #[serde(alias = "frame_index")]
-    frame_index: usize,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct DeleteKeyframesArgs {
-    input: String,
-    #[serde(default)]
-    atlas: Option<String>,
-    animation: String,
-    items: Vec<KeyframeDeleteSpec>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct MoveKeyframeArgs {
-    input: String,
-    #[serde(default)]
-    atlas: Option<String>,
-    animation: String,
-    path: Vec<String>,
-    #[serde(alias = "frame_index")]
-    frame_index: usize,
-    #[serde(alias = "new_time")]
-    new_time: f32,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct MoveKeyframesArgs {
-    input: String,
-    #[serde(default)]
-    atlas: Option<String>,
-    animation: String,
-    moves: Vec<KeyframeMoveSpec>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct EditGraphKeyframesArgs {
-    input: String,
-    #[serde(default)]
-    atlas: Option<String>,
-    animation: String,
-    edits: Vec<GraphKeyframeEditSpec>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct EditMeshTopologyArgs {
-    input: String,
-    #[serde(default)]
-    atlas: Option<String>,
-    skin: String,
-    slot: String,
-    attachment: String,
-    operation: String,
-    #[serde(default)]
-    params: MeshTopologyParams,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct UpsertDeformKeyframeArgs {
-    input: String,
-    #[serde(default)]
-    atlas: Option<String>,
-    animation: String,
-    skin: String,
-    slot: String,
-    attachment: String,
-    time: f32,
-    vertices: Vec<[f64; 2]>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct StartPreviewArgs {
-    input: String,
-    #[serde(default)]
-    atlas: Option<String>,
-    animation: String,
-    looping: bool,
-    #[serde(default, alias = "start_time")]
-    start_time: Option<f32>,
-    #[serde(default, alias = "include_textures")]
-    include_textures: Option<bool>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct WorkspaceFrameArgs {
-    input: String,
-    #[serde(default)]
-    atlas: Option<String>,
-    #[serde(default, alias = "include_textures")]
-    include_textures: Option<bool>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct NextPreviewFrameArgs {
-    delta: f32,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct SeekAnimationArgs {
-    animation: String,
-    time: f32,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct SetActiveSkinsArgs {
-    input: String,
-    #[serde(default)]
-    atlas: Option<String>,
-    #[serde(alias = "skin_names")]
-    skin_names: Vec<String>,
-    #[serde(default, alias = "reapply_animation")]
-    reapply_animation: Option<bool>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ReorderDrawOrderArgs {
-    input: String,
-    #[serde(default)]
-    atlas: Option<String>,
-    #[serde(alias = "ordered_slots")]
-    ordered_slots: Vec<String>,
-    #[serde(default)]
-    animation: Option<String>,
-    #[serde(default)]
-    time: Option<f32>,
-    #[serde(default, alias = "keyframe_mode")]
-    keyframe_mode: Option<bool>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct UpsertSlotAttachmentKeyframeArgs {
-    input: String,
-    #[serde(default)]
-    atlas: Option<String>,
-    animation: String,
-    slot: String,
-    time: f32,
-    #[serde(default)]
-    attachment: Option<String>,
-}
-
-/// Dispatch any GUI/Web backend command by name using JSON arguments.
-pub fn dispatch_command(
-    state: &Mutex<GuiSession>,
-    cmd: &str,
-    args: serde_json::Value,
-) -> Result<serde_json::Value, String> {
-    match cmd {
-        "default_export_dir" => Ok(serde_json::Value::String(default_export_dir())),
-        "get_settings_paths" => to_json(Ok(get_settings_paths())),
-        "load_hotkeys" => to_json(load_hotkeys()),
-        "open_settings_file" => {
-            let a: OpenSettingsFileArgs = parse_args(args)?;
-            to_json(open_settings_file(a.kind))
-        }
-        "create_project_backup" => to_json(create_project_backup(state)),
-        "set_memory_limit" => {
-            let a: SetMemoryLimitArgs = parse_args(args)?;
-            to_json(set_memory_limit(a.enabled, a.limit_mb, state))
-        }
-        "append_app_log_entry" => {
-            let a: AppendAppLogArgs = parse_args(args)?;
-            append_app_log(&a.level, &a.message);
-            Ok(serde_json::Value::Bool(true))
-        }
-        "inspect_import_folder" => {
-            let a: ImportFolderArgs = parse_args(args)?;
-            to_json(Ok(inspect_import_folder(a.folder)))
-        }
-        "import_folder_assets" => {
-            let a: ImportFolderArgs = parse_args(args)?;
-            to_json(import_folder_assets(a.folder, state))
-        }
-        "inspect_spine" => {
-            let a: InputAtlasArgs = parse_args(args)?;
-            to_json(inspect_spine(a.input, a.atlas, state))
-        }
-        "reload_spine" => {
-            let a: InputAtlasArgs = parse_args(args)?;
-            to_json(reload_spine(a.input, a.atlas, state))
-        }
-        "create_animation" => {
-            let a: CreateAnimationArgs = parse_args(args)?;
-            to_json(create_animation(a.input, a.atlas, a.name, state))
-        }
-        "save_export_preset" => {
-            let a: SavePresetArgs = parse_args(args)?;
-            to_json(save_export_preset(a.path, a.content))
-        }
-        "load_export_preset" => {
-            let a: LoadPresetArgs = parse_args(args)?;
-            to_json(load_export_preset(a.path))
-        }
-        "export_gif" => {
-            let a: ExportGifDispatchArgs = parse_args(args)?;
-            let opts = match a {
-                ExportGifDispatchArgs::Wrapped { options } => options,
-                ExportGifDispatchArgs::Flat(options) => options,
-            };
-            to_json(export_gif(opts, state))
-        }
-        "gif_preview_init" => {
-            let a: ExportGifDispatchArgs = parse_args(args)?;
-            let opts = match a {
-                ExportGifDispatchArgs::Wrapped { options } => options,
-                ExportGifDispatchArgs::Flat(options) => options,
-            };
-            to_json(gif_preview_init(opts, state))
-        }
-        "gif_preview_frame" => {
-            let a: GifPreviewFrameArgs = parse_args(args)?;
-            to_json(gif_preview_frame(a.frame_index))
-        }
-        "start_gif_export" => {
-            let a: ExportGifDispatchArgs = parse_args(args)?;
-            let opts = match a {
-                ExportGifDispatchArgs::Wrapped { options } => options,
-                ExportGifDispatchArgs::Flat(options) => options,
-            };
-            to_json(start_gif_export(opts, state))
-        }
-        "get_gif_export_progress" => {
-            let a: GifJobIdArgs = parse_args(args)?;
-            to_json(get_gif_export_progress(a.job_id))
-        }
-        "cancel_gif_export" => {
-            let a: GifJobIdArgs = parse_args(args)?;
-            to_json(cancel_gif_export(a.job_id))
-        }
-        "export_spine" => {
-            let a: ExportSpineArgs = parse_args(args)?;
-            to_json(export_spine_with_pack(
-                a.input,
-                a.atlas,
-                a.output_dir,
-                a.format,
-                a.copy_textures,
-                a.extension,
-                a.json_format,
-                a.pretty_print,
-                a.nonessential,
-                a.animation_cleanup,
-                a.warnings,
-                a.open_after_export,
-                a.spine_version,
-                a.pack_mode,
-                a.pack_settings,
-                state,
-            ))
-        }
-        "pack_texture_atlas" => {
-            let a: PackTextureAtlasArgs = parse_args(args)?;
-            to_json(pack_texture_atlas(
-                a.input_dir,
-                a.output_dir,
-                a.atlas_name,
-                a.settings,
-                a.spine_version,
-            ))
-        }
-        "unpack_texture_atlas" => {
-            let a: UnpackTextureAtlasArgs = parse_args(args)?;
-            to_json(unpack_texture_atlas(a.atlas_path, a.output_dir))
-        }
-        "apply_bone_edit" => {
-            let a: ApplyBoneEditArgs = parse_args(args)?;
-            to_json(apply_bone_edit(
-                a.input, a.atlas, a.bone, a.property, a.value, state,
-            ))
-        }
-        "apply_bone_transform" => {
-            let a: ApplyBoneTransformArgs = parse_args(args)?;
-            to_json(apply_bone_transform(
-                a.input, a.atlas, a.bone, a.x, a.y, a.rotation, a.scale_x, a.scale_y, state,
-            ))
-        }
-        "apply_bone_transforms" => {
-            let a: ApplyBoneTransformsArgs = parse_args(args)?;
-            to_json(apply_bone_transforms(a.input, a.atlas, a.transforms, state))
-        }
-        "apply_bone_properties" => {
-            let a: ApplyBonePropertiesArgs = parse_args(args)?;
-            to_json(apply_bone_properties(
-                a.input,
-                a.atlas,
-                a.bone,
-                a.transform_mode,
-                a.color,
-                a.clear_color,
-                a.parent,
-                a.clear_parent,
-                a.new_name,
-                state,
-            ))
-        }
-        "preview_bone_transform" => {
-            let a: ApplyBoneTransformArgs = parse_args(args)?;
-            to_json(preview_bone_transform(
-                a.input, a.atlas, a.bone, a.x, a.y, a.rotation, a.scale_x, a.scale_y, state,
-            ))
-        }
-        "preview_pose_bone_transform" => {
-            let a: PreviewPoseBoneTransformArgs = parse_args(args)?;
-            to_json(preview_pose_bone_transform(
-                a.input,
-                a.atlas,
-                a.animation,
-                a.time,
-                a.bone,
-                a.x,
-                a.y,
-                a.rotation,
-                a.scale_x,
-                a.scale_y,
-                state,
-            ))
-        }
-        "preview_pose_bone_transforms" => {
-            let a: PreviewPoseBoneTransformsArgs = parse_args(args)?;
-            to_json(preview_pose_bone_transforms(
-                a.input,
-                a.atlas,
-                a.animation,
-                a.time,
-                a.transforms,
-                state,
-            ))
-        }
-        "edit_bone_structure" => {
-            let a: EditBoneStructureArgs = parse_args(args)?;
-            to_json(edit_bone_structure(
-                a.input,
-                a.atlas,
-                a.operation,
-                a.name,
-                a.parent,
-                a.x,
-                a.y,
-                a.rotation,
-                a.length,
-                state,
-            ))
-        }
-        "edit_constraint_structure" => {
-            let a: EditConstraintStructureArgs = parse_args(args)?;
-            to_json(edit_constraint_structure(
-                a.input,
-                a.atlas,
-                a.operation,
-                a.kind,
-                a.name,
-                a.bone,
-                a.target,
-                state,
-            ))
-        }
-        "apply_slot_edit" => {
-            let a: ApplySlotEditArgs = parse_args(args)?;
-            to_json(apply_slot_edit(
-                a.input,
-                a.atlas,
-                a.slot,
-                a.color,
-                a.attachment,
-                state,
-            ))
-        }
-        "set_slot_bone" => {
-            let a: SetSlotBoneArgs = parse_args(args)?;
-            to_json(set_slot_bone(a.input, a.atlas, a.slot, a.bone, state))
-        }
-        "apply_constraint_edit" => {
-            let a: ApplyConstraintEditArgs = parse_args(args)?;
-            to_json(apply_constraint_edit(
-                a.input, a.atlas, a.kind, a.name, a.property, a.value, state,
-            ))
-        }
-        "apply_mesh_vertex_edit" => {
-            let a: ApplyMeshVertexEditArgs = parse_args(args)?;
-            to_json(apply_mesh_vertex_edit(
-                a.input,
-                a.atlas,
-                a.skin,
-                a.slot,
-                a.attachment,
-                a.component_index,
-                a.value,
-                state,
-            ))
-        }
-        "apply_mesh_vertex_transform" => {
-            let a: ApplyMeshVertexTransformArgs = parse_args(args)?;
-            to_json(apply_mesh_vertex_transform(
-                a.input,
-                a.atlas,
-                a.skin,
-                a.slot,
-                a.attachment,
-                a.vertex_index,
-                a.x,
-                a.y,
-                state,
-            ))
-        }
-        "apply_attachment_transform" => {
-            let a: ApplyAttachmentTransformArgs = parse_args(args)?;
-            to_json(apply_attachment_transform(
-                a.input,
-                a.atlas,
-                a.skin,
-                a.slot,
-                a.attachment,
-                a.dx,
-                a.dy,
-                a.d_rot,
-                a.scale_fx,
-                a.scale_fy,
-                a.pivot_x,
-                a.pivot_y,
-                state,
-            ))
-        }
-        "auto_mesh_attachment" => {
-            let a: AutoMeshAttachmentArgs = parse_args(args)?;
-            to_json(auto_mesh_attachment(
-                a.input,
-                a.atlas,
-                a.skin,
-                a.slot,
-                a.attachment,
-                a.detail,
-                a.concavity,
-                a.refinement,
-                a.alpha_thresh,
-                a.padding,
-                a.include_optional_fields,
-                state,
-            ))
-        }
-        "remove_attachment_mesh" => {
-            let a: AttachmentKeyArgs = parse_args(args)?;
-            to_json(remove_attachment_mesh(
-                a.input,
-                a.atlas,
-                a.skin,
-                a.slot,
-                a.attachment,
-                state,
-            ))
-        }
-        "update_attachment_properties" => {
-            let a: UpdateAttachmentPropertiesArgs = parse_args(args)?;
-            to_json(update_attachment_properties(
-                a.input,
-                a.atlas,
-                a.skin,
-                a.slot,
-                a.attachment,
-                a.path,
-                a.clear_path,
-                a.color,
-                a.clear_color,
-                a.export,
-                a.new_name,
-                state,
-            ))
-        }
-        "reset_attachment_mesh" => {
-            let a: AttachmentKeyArgs = parse_args(args)?;
-            to_json(reset_attachment_mesh(
-                a.input,
-                a.atlas,
-                a.skin,
-                a.slot,
-                a.attachment,
-                state,
-            ))
-        }
-        "delete_attachment" => {
-            let a: AttachmentKeyArgs = parse_args(args)?;
-            to_json(delete_attachment(
-                a.input,
-                a.atlas,
-                a.skin,
-                a.slot,
-                a.attachment,
-                state,
-            ))
-        }
-        "duplicate_attachment" => {
-            let a: AttachmentKeyArgs = parse_args(args)?;
-            to_json(duplicate_attachment(
-                a.input,
-                a.atlas,
-                a.skin,
-                a.slot,
-                a.attachment,
-                state,
-            ))
-        }
-        "apply_keyframe_edit" => {
-            let a: ApplyKeyframeEditArgs = parse_args(args)?;
-            to_json(apply_keyframe_edit(
-                a.input,
-                a.atlas,
-                a.animation,
-                a.path,
-                a.frame_index,
-                a.property,
-                a.value,
-                state,
-            ))
-        }
-        "apply_keyframes_curve" => {
-            let a: ApplyKeyframesCurveArgs = parse_args(args)?;
-            to_json(apply_keyframes_curve(
-                a.input,
-                a.atlas,
-                a.animation,
-                a.items,
-                state,
-            ))
-        }
-        "preview_keyframes_curve" => {
-            let a: PreviewKeyframesCurveArgs = parse_args(args)?;
-            to_json(preview_keyframes_curve(
-                a.input,
-                a.atlas,
-                a.animation,
-                a.time,
-                a.items,
-                state,
-            ))
-        }
-        "upsert_bone_keyframe" => {
-            let a: UpsertBoneKeyframeArgs = parse_args(args)?;
-            to_json(upsert_bone_keyframe(
-                a.input,
-                a.atlas,
-                a.animation,
-                a.bone,
-                a.property,
-                a.time,
-                a.angle,
-                a.x,
-                a.y,
-                state,
-            ))
-        }
-        "upsert_bone_keyframes" => {
-            let a: UpsertBoneKeyframesArgs = parse_args(args)?;
-            to_json(upsert_bone_keyframes(
-                a.input,
-                a.atlas,
-                a.animation,
-                a.items,
-                state,
-            ))
-        }
-        "delete_keyframe" => {
-            let a: DeleteKeyframeArgs = parse_args(args)?;
-            to_json(delete_keyframe(
-                a.input,
-                a.atlas,
-                a.animation,
-                a.path,
-                a.frame_index,
-                state,
-            ))
-        }
-        "delete_keyframes" => {
-            let a: DeleteKeyframesArgs = parse_args(args)?;
-            to_json(delete_keyframes(
-                a.input,
-                a.atlas,
-                a.animation,
-                a.items,
-                state,
-            ))
-        }
-        "move_keyframe" => {
-            let a: MoveKeyframeArgs = parse_args(args)?;
-            to_json(move_keyframe(
-                a.input,
-                a.atlas,
-                a.animation,
-                a.path,
-                a.frame_index,
-                a.new_time,
-                state,
-            ))
-        }
-        "move_keyframes" => {
-            let a: MoveKeyframesArgs = parse_args(args)?;
-            to_json(move_keyframes(
-                a.input,
-                a.atlas,
-                a.animation,
-                a.moves,
-                state,
-            ))
-        }
-        "edit_graph_keyframes" => {
-            let a: EditGraphKeyframesArgs = parse_args(args)?;
-            to_json(edit_graph_keyframes(
-                a.input,
-                a.atlas,
-                a.animation,
-                a.edits,
-                state,
-            ))
-        }
-        "edit_mesh_topology" => {
-            let a: EditMeshTopologyArgs = parse_args(args)?;
-            to_json(edit_mesh_topology(
-                a.input,
-                a.atlas,
-                a.skin,
-                a.slot,
-                a.attachment,
-                a.operation,
-                a.params,
-                state,
-            ))
-        }
-        "upsert_deform_keyframe" => {
-            let a: UpsertDeformKeyframeArgs = parse_args(args)?;
-            to_json(upsert_deform_keyframe(
-                a.input,
-                a.atlas,
-                a.animation,
-                a.skin,
-                a.slot,
-                a.attachment,
-                a.time,
-                a.vertices,
-                state,
-            ))
-        }
-        "start_preview" => {
-            let a: StartPreviewArgs = parse_args(args)?;
-            to_json(start_preview_opts(
-                a.input,
-                a.atlas,
-                a.animation,
-                a.looping,
-                a.start_time,
-                a.include_textures.unwrap_or(true),
-                state,
-            ))
-        }
-        "workspace_frame" => {
-            let a: WorkspaceFrameArgs = parse_args(args)?;
-            to_json(workspace_frame_opts(
-                a.input,
-                a.atlas,
-                a.include_textures.unwrap_or(true),
-                state,
-            ))
-        }
-        "next_preview_frame" => {
-            let a: NextPreviewFrameArgs = parse_args(args)?;
-            to_json(next_preview_frame(a.delta, state))
-        }
-        "seek_animation" => {
-            let a: SeekAnimationArgs = parse_args(args)?;
-            to_json(seek_animation(a.animation, a.time, state))
-        }
-        "set_active_skins" => {
-            let a: SetActiveSkinsArgs = parse_args(args)?;
-            to_json(set_active_skins(
-                a.input,
-                a.atlas,
-                a.skin_names,
-                a.reapply_animation,
-                state,
-            ))
-        }
-        "reorder_draw_order" => {
-            let a: ReorderDrawOrderArgs = parse_args(args)?;
-            to_json(reorder_draw_order(
-                a.input,
-                a.atlas,
-                a.ordered_slots,
-                a.animation,
-                a.time,
-                a.keyframe_mode,
-                state,
-            ))
-        }
-        "upsert_slot_attachment_keyframe" => {
-            let a: UpsertSlotAttachmentKeyframeArgs = parse_args(args)?;
-            to_json(upsert_slot_attachment_keyframe(
-                a.input,
-                a.atlas,
-                a.animation,
-                a.slot,
-                a.time,
-                a.attachment,
-                state,
-            ))
-        }
-        "undo_spine" => {
-            let a: InputAtlasArgs = parse_args(args)?;
-            to_json(undo_spine(a.input, a.atlas, state))
-        }
-        "redo_spine" => {
-            let a: InputAtlasArgs = parse_args(args)?;
-            to_json(redo_spine(a.input, a.atlas, state))
-        }
-        other => Err(format!("Unknown backend command: `{other}`.")),
-    }
 }
 
 #[cfg(test)]
@@ -10306,7 +6295,20 @@ mod tests {
         }
 
         // 2) Test real Spine 4.3.26 `spearton.skel` & `spearton.json` & `spearton.atlas`
-        let spearton_dir = PathBuf::from(r"c:\Users\Minhbip\Downloads\Spearton\SkelTest");
+        let spearton_fixture =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("4.3.26 export data test");
+        let spearton_dir = temp_root.join("spearton_input");
+        if spearton_fixture.is_dir() && spearton_fixture.join("spearton.skel").is_file() {
+            fs::create_dir_all(&spearton_dir).unwrap();
+            for name in [
+                "spearton.skel",
+                "spearton.json",
+                "spearton.atlas",
+                "spearton.png",
+            ] {
+                fs::copy(spearton_fixture.join(name), spearton_dir.join(name)).unwrap();
+            }
+        }
         if spearton_dir.is_dir() && spearton_dir.join("spearton.skel").is_file() {
             let skel_in = spearton_dir.join("spearton.skel");
             let json_ref = spearton_dir.join("spearton.json");
@@ -10802,14 +6804,57 @@ mod tests {
         let (_, cached_seek) = session_render_inputs(&state, None).unwrap();
         assert_eq!(cached_seek.len(), seeked.batches.len());
 
+        // Bone timelines remain active when their slot has no active attachment.
+        apply_slot_edit(
+            input_str.clone(),
+            Some(atlas_str.clone()),
+            "arm".to_owned(),
+            [1.0, 1.0, 1.0, 1.0],
+            None,
+            &state,
+        )
+        .unwrap();
+        let unattached_seek = seek_animation("move".to_owned(), 0.5, &state).unwrap();
+        assert!(
+            unattached_seek
+                .batches
+                .iter()
+                .all(|batch| batch.slot_name != "arm"),
+            "the arm slot should have no active attachment in this regression case"
+        );
+        let arm_pose = unattached_seek
+            .bones
+            .iter()
+            .find(|bone| bone.name == "arm")
+            .expect("animated arm bone should be returned without a slot attachment");
+        assert!(
+            arm_pose.rotation.abs() > 20.0,
+            "bone rotation keyframes must apply independently of active attachments: {}",
+            arm_pose.rotation
+        );
+
         let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn spearton_43_edit_export_reload_parity() {
-        let dir = PathBuf::from(r"c:\Users\Minhbip\Downloads\Spearton\SkelTest");
-        if !dir.is_dir() {
+        let fixture_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("4.3.26 export data test");
+        if !fixture_dir.is_dir() {
             return;
+        }
+        let dir = std::env::temp_dir().join(format!(
+            "spine_spearton_43_edit_export_reload_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        for name in [
+            "spearton.skel",
+            "spearton.json",
+            "spearton.atlas",
+            "spearton.png",
+        ] {
+            fs::copy(fixture_dir.join(name), dir.join(name)).unwrap();
         }
         let json_p = dir.join("spearton.json");
         let skel_p = dir.join("spearton.skel");
@@ -10946,6 +6991,7 @@ mod tests {
             }
         }
         let _ = fs::remove_dir_all(&out_dir);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -11775,9 +7821,12 @@ mod tests {
         assert_eq!(reloaded.skin_count, summary.skin_count);
         assert_eq!(reloaded.animation_count, summary.animation_count);
 
-        let reloaded_frame =
-            workspace_frame(exported.files[0].clone(), Some(atlas_export.clone()), &reload_state)
-                .unwrap();
+        let reloaded_frame = workspace_frame(
+            exported.files[0].clone(),
+            Some(atlas_export.clone()),
+            &reload_state,
+        )
+        .unwrap();
         assert_eq!(reloaded_frame.batches.len(), frame.batches.len());
 
         let json_error = export_spine(
@@ -11998,11 +8047,14 @@ mod tests {
             .unwrap()
             .clone();
         let reload_state = Mutex::new(GuiSession::default());
-        let reloaded = inspect_spine(exp_skel.clone(), Some(exp_atlas.clone()), &reload_state)
-            .unwrap();
+        let reloaded =
+            inspect_spine(exp_skel.clone(), Some(exp_atlas.clone()), &reload_state).unwrap();
         assert_eq!(reloaded.spine_version, "4.1.24");
         assert_eq!(
-            reloaded.bone_transforms.get(&child_bone).map(String::as_str),
+            reloaded
+                .bone_transforms
+                .get(&child_bone)
+                .map(String::as_str),
             Some("noScale")
         );
         let reloaded_rot = reloaded
@@ -12049,7 +8101,8 @@ mod tests {
         let mismatch_dir = temp.path().join("mismatch_41_38");
         fs::create_dir_all(&mismatch_dir).unwrap();
         fs::copy(&input, mismatch_dir.join("hell-fist.skel")).unwrap();
-        let v4_atlas_doc = crate::atlas_io::AtlasDoc::parse(&fs::read_to_string(&atlas).unwrap()).unwrap();
+        let v4_atlas_doc =
+            crate::atlas_io::AtlasDoc::parse(&fs::read_to_string(&atlas).unwrap()).unwrap();
         fs::write(
             mismatch_dir.join("hell-fist.atlas"),
             v4_atlas_doc.render(AtlasVersion::V38),
@@ -12073,8 +8126,16 @@ mod tests {
         );
         let mm_state = Mutex::new(GuiSession::default());
         assert!(inspect_spine(
-            mismatch_dir.join("hell-fist.skel").to_string_lossy().into_owned(),
-            Some(mismatch_dir.join("hell-fist.atlas").to_string_lossy().into_owned()),
+            mismatch_dir
+                .join("hell-fist.skel")
+                .to_string_lossy()
+                .into_owned(),
+            Some(
+                mismatch_dir
+                    .join("hell-fist.atlas")
+                    .to_string_lossy()
+                    .into_owned()
+            ),
             &mm_state
         )
         .is_err());
@@ -12083,7 +8144,11 @@ mod tests {
         let crawler_dir = fixture_root.join("Crawler");
         if crawler_dir.is_dir() {
             let cr = inspect_import_folder(crawler_dir.to_string_lossy().into_owned());
-            assert!(cr.can_import, "Crawler 4.1.17 JSON+Atlas must be importable: {:?}", cr.error);
+            assert!(
+                cr.can_import,
+                "Crawler 4.1.17 JSON+Atlas must be importable: {:?}",
+                cr.error
+            );
             assert!(cr.version_match);
             assert_eq!(
                 cr.selected_skeleton.as_ref().map(|s| s.version.as_str()),
@@ -12099,13 +8164,12 @@ mod tests {
             assert_eq!(imp.summary.spine_version, "4.1.17");
             assert!(imp.summary.bone_count >= 30);
             assert!(!imp.summary.animations.is_empty());
-            let wf = workspace_frame(
-                imp.input.clone(),
-                Some(imp.atlas.clone()),
-                &cr_state,
-            )
-            .expect("sample Crawler frame");
-            assert!(!wf.batches.is_empty(), "Crawler should render visible meshes/regions");
+            let wf = workspace_frame(imp.input.clone(), Some(imp.atlas.clone()), &cr_state)
+                .expect("sample Crawler frame");
+            assert!(
+                !wf.batches.is_empty(),
+                "Crawler should render visible meshes/regions"
+            );
         }
     }
 
@@ -12224,11 +8288,21 @@ mod tests {
                 &st41,
             )
             .expect("export 4.1 -> 3.8.75 binary");
-            let skel_38 = exp38.files.iter().find(|f| f.ends_with(".skel")).unwrap().clone();
-            let atlas_38 = exp38.files.iter().find(|f| f.ends_with(".atlas")).unwrap().clone();
+            let skel_38 = exp38
+                .files
+                .iter()
+                .find(|f| f.ends_with(".skel"))
+                .unwrap()
+                .clone();
+            let atlas_38 = exp38
+                .files
+                .iter()
+                .find(|f| f.ends_with(".atlas"))
+                .unwrap()
+                .clone();
             let rel38_state = Mutex::new(GuiSession::default());
-            let rel38 = inspect_spine(skel_38, Some(atlas_38), &rel38_state)
-                .expect("reload 4.1->3.8.75");
+            let rel38 =
+                inspect_spine(skel_38, Some(atlas_38), &rel38_state).expect("reload 4.1->3.8.75");
             assert!(rel38.spine_version.starts_with("3.8"));
             assert_eq!(rel38.bone_count, sum41.bone_count);
 
@@ -12251,11 +8325,21 @@ mod tests {
                 &st41,
             )
             .expect("export 4.1 -> 4.3.26 binary");
-            let skel_43 = exp43.files.iter().find(|f| f.ends_with(".skel")).unwrap().clone();
-            let atlas_43 = exp43.files.iter().find(|f| f.ends_with(".atlas")).unwrap().clone();
+            let skel_43 = exp43
+                .files
+                .iter()
+                .find(|f| f.ends_with(".skel"))
+                .unwrap()
+                .clone();
+            let atlas_43 = exp43
+                .files
+                .iter()
+                .find(|f| f.ends_with(".atlas"))
+                .unwrap()
+                .clone();
             let rel43_state = Mutex::new(GuiSession::default());
-            let rel43 = inspect_spine(skel_43, Some(atlas_43), &rel43_state)
-                .expect("reload 4.1->4.3.26");
+            let rel43 =
+                inspect_spine(skel_43, Some(atlas_43), &rel43_state).expect("reload 4.1->4.3.26");
             assert_eq!(rel43.spine_version, "4.3.26");
             assert_eq!(rel43.bone_count, sum41.bone_count);
 
@@ -12304,11 +8388,21 @@ mod tests {
                 &st38,
             )
             .expect("export 3.8 -> 4.1.24 binary");
-            let skel_41 = exp41.files.iter().find(|f| f.ends_with(".skel")).unwrap().clone();
-            let atlas_41 = exp41.files.iter().find(|f| f.ends_with(".atlas")).unwrap().clone();
+            let skel_41 = exp41
+                .files
+                .iter()
+                .find(|f| f.ends_with(".skel"))
+                .unwrap()
+                .clone();
+            let atlas_41 = exp41
+                .files
+                .iter()
+                .find(|f| f.ends_with(".atlas"))
+                .unwrap()
+                .clone();
             let rel41_state = Mutex::new(GuiSession::default());
-            let rel41 = inspect_spine(skel_41, Some(atlas_41), &rel41_state)
-                .expect("reload 3.8->4.1.24");
+            let rel41 =
+                inspect_spine(skel_41, Some(atlas_41), &rel41_state).expect("reload 3.8->4.1.24");
             assert_eq!(rel41.spine_version, "4.1.24");
             assert_eq!(rel41.bone_count, imp38.summary.bone_count);
         }
@@ -12337,11 +8431,21 @@ mod tests {
                 &st43,
             )
             .expect("export 4.3 -> 4.1.24 binary");
-            let skel_41 = exp41.files.iter().find(|f| f.ends_with(".skel")).unwrap().clone();
-            let atlas_41 = exp41.files.iter().find(|f| f.ends_with(".atlas")).unwrap().clone();
+            let skel_41 = exp41
+                .files
+                .iter()
+                .find(|f| f.ends_with(".skel"))
+                .unwrap()
+                .clone();
+            let atlas_41 = exp41
+                .files
+                .iter()
+                .find(|f| f.ends_with(".atlas"))
+                .unwrap()
+                .clone();
             let rel41_state = Mutex::new(GuiSession::default());
-            let rel41 = inspect_spine(skel_41, Some(atlas_41), &rel41_state)
-                .expect("reload 4.3->4.1.24");
+            let rel41 =
+                inspect_spine(skel_41, Some(atlas_41), &rel41_state).expect("reload 4.3->4.1.24");
             assert_eq!(rel41.spine_version, "4.1.24");
             assert_eq!(rel41.bone_count, imp43.summary.bone_count);
         }
@@ -12411,12 +8515,15 @@ mod tests {
 
         // 2. Step playback slightly forward
         let f1 = next_preview_frame(0.12, &state).expect("next_preview_frame before gif preview");
-        let moved_before = f0
-            .bones
-            .iter()
-            .zip(f1.bones.iter())
-            .any(|(a, b)| (a.world_x - b.world_x).abs() > 1e-3 || (a.world_y - b.world_y).abs() > 1e-3 || (a.rotation - b.rotation).abs() > 1e-3);
-        assert!(moved_before, "Animation should advance before opening GIF preview");
+        let moved_before = f0.bones.iter().zip(f1.bones.iter()).any(|(a, b)| {
+            (a.world_x - b.world_x).abs() > 1e-3
+                || (a.world_y - b.world_y).abs() > 1e-3
+                || (a.rotation - b.rotation).abs() > 1e-3
+        });
+        assert!(
+            moved_before,
+            "Animation should advance before opening GIF preview"
+        );
 
         // 3. Open Export GIF -> Preview (samples frames + fetches preview frame) -> Cancel
         let prev = gif_preview_init(
@@ -12469,12 +8576,13 @@ mod tests {
 
         // 4. After closing Export GIF (Cancel), main workspace playback MUST keep advancing!
         let f2 = next_preview_frame(0.15, &state).expect("next_preview_frame after gif preview");
-        let f3 = next_preview_frame(0.15, &state).expect("next_preview_frame second step after gif preview");
-        let still_moving = f2
-            .bones
-            .iter()
-            .zip(f3.bones.iter())
-            .any(|(a, b)| (a.world_x - b.world_x).abs() > 1e-3 || (a.world_y - b.world_y).abs() > 1e-3 || (a.rotation - b.rotation).abs() > 1e-3);
+        let f3 = next_preview_frame(0.15, &state)
+            .expect("next_preview_frame second step after gif preview");
+        let still_moving = f2.bones.iter().zip(f3.bones.iter()).any(|(a, b)| {
+            (a.world_x - b.world_x).abs() > 1e-3
+                || (a.world_y - b.world_y).abs() > 1e-3
+                || (a.rotation - b.rotation).abs() > 1e-3
+        });
         assert!(
             still_moving,
             "Workspace animation froze after GIF preview -> cancel!"
@@ -12541,7 +8649,7 @@ mod tests {
         let dir41 = root.join("4.1.x export data test");
         fn visit(dir: &Path, out: &mut Vec<PathBuf>) {
             if let Ok(rd) = fs::read_dir(dir) {
-                for ent in rd.flatten() {
+                for ent in rd {
                     let p = ent.path();
                     if p.is_dir() {
                         visit(&p, out);
@@ -12556,15 +8664,13 @@ mod tests {
         for (idx, skel) in files41.iter().enumerate() {
             let folder = skel.parent().unwrap();
             let atlas = fs::read_dir(folder).ok().and_then(|rd| {
-                rd.flatten()
-                    .map(|e| e.path())
-                    .find(|p| {
-                        p.extension().is_some_and(|e| e == "atlas")
-                            && !p
-                                .file_name()
-                                .and_then(|n| n.to_str())
-                                .is_some_and(|n| n.starts_with(".spine-toolkit-tmp-"))
-                    })
+                rd.into_iter().map(|e| e.path()).find(|p| {
+                    p.extension().is_some_and(|e| e == "atlas")
+                        && !p
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .is_some_and(|n| n.starts_with(".spine-toolkit-tmp-"))
+                })
             });
             let Some(atlas) = atlas else { continue };
             let st = Mutex::new(GuiSession::default());
@@ -12649,7 +8755,10 @@ mod tests {
                 .map(|&(si, off)| (names[si].clone(), off))
                 .collect();
             let rebuilt = apply_draw_order_offsets(&names, &named);
-            assert_eq!(rebuilt, *target, "failed roundtrip for {target:?} via {named:?}");
+            assert_eq!(
+                rebuilt, *target,
+                "failed roundtrip for {target:?} via {named:?}"
+            );
         }
     }
 
@@ -12661,16 +8770,28 @@ mod tests {
             return;
         }
         let state = Mutex::new(GuiSession::default());
-        let imported =
-            import_folder_assets(dir41.to_string_lossy().into_owned(), &state).expect("import Crawler");
+        let imported = import_folder_assets(dir41.to_string_lossy().into_owned(), &state)
+            .expect("import Crawler");
         let input = imported.input.clone();
         let atlas = Some(imported.atlas.clone());
-        let orig_slots: Vec<String> = imported.summary.slots.iter().map(|s| s.name.clone()).collect();
-        assert!(orig_slots.len() >= 2, "Crawler should have at least 2 slots");
-        assert_eq!(imported.summary.skeleton_name.to_ascii_lowercase(), "crawler");
+        let orig_slots: Vec<String> = imported
+            .summary
+            .slots
+            .iter()
+            .map(|s| s.name.clone())
+            .collect();
+        assert!(
+            orig_slots.len() >= 2,
+            "Crawler should have at least 2 slots"
+        );
+        assert_eq!(
+            imported.summary.skeleton_name.to_ascii_lowercase(),
+            "crawler"
+        );
 
         // 1) Setup Draw Order: move the backmost rendered slot to the frontmost position (highest index = drawn on top)
-        let frame_before = workspace_frame_opts(input.clone(), atlas.clone(), false, &state).expect("frame before");
+        let frame_before = workspace_frame_opts(input.clone(), atlas.clone(), false, &state)
+            .expect("frame before");
         let rendered_slots_before: Vec<String> = frame_before
             .batches
             .iter()
@@ -12698,7 +8819,8 @@ mod tests {
         let updated_slots: Vec<String> = updated.slots.iter().map(|s| s.name.clone()).collect();
         assert_eq!(updated_slots, reordered);
 
-        let frame_after = workspace_frame_opts(input.clone(), atlas.clone(), false, &state).expect("frame after");
+        let frame_after =
+            workspace_frame_opts(input.clone(), atlas.clone(), false, &state).expect("frame after");
         let pos_back_after = frame_after
             .batches
             .iter()
@@ -12715,7 +8837,8 @@ mod tests {
         );
 
         // Undo restores original setup slot order
-        let undone = undo_spine(input.clone(), atlas.clone(), &state).expect("undo setup draw order");
+        let undone =
+            undo_spine(input.clone(), atlas.clone(), &state).expect("undo setup draw order");
         let undone_slots: Vec<String> = undone.slots.iter().map(|s| s.name.clone()).collect();
         assert_eq!(undone_slots, orig_slots);
 
@@ -12736,10 +8859,13 @@ mod tests {
             .iter()
             .find(|tl| tl.animation == anim_name && tl.path == vec!["drawOrder".to_owned()])
             .expect("drawOrder timeline created");
-        assert!(draw_tl
-            .frames
-            .iter()
-            .any(|f| (f.get("time").and_then(|t| t.as_f64()).unwrap_or(-1.0) - 0.2).abs() < 0.001));
+        assert!(draw_tl.frames.iter().any(|f| (f
+            .get("time")
+            .and_then(|t| t.as_f64())
+            .unwrap_or(-1.0)
+            - 0.2)
+            .abs()
+            < 0.001));
 
         // Seek at 0.2s -> back_slot must draw ON TOP of front_slot
         let anim_frame = seek_animation(anim_name.clone(), 0.2, &state).expect("seek 0.2s");
@@ -12757,7 +8883,11 @@ mod tests {
 
         // Move ALL keyframes at t ~= 0.2s (including drawOrder!) to 0.5s
         let mut moves = Vec::new();
-        for tl in keyed.timelines.iter().filter(|tl| tl.animation == anim_name) {
+        for tl in keyed
+            .timelines
+            .iter()
+            .filter(|tl| tl.animation == anim_name)
+        {
             for (fi, fr) in tl.frames.iter().enumerate() {
                 let ft = fr.get("time").and_then(|v| v.as_f64()).unwrap_or(0.0);
                 if (ft - 0.2).abs() <= 0.01 {
@@ -12770,18 +8900,27 @@ mod tests {
             }
         }
         assert!(!moves.is_empty());
-        let moved = move_keyframes(input.clone(), atlas.clone(), anim_name.clone(), moves, &state)
-            .expect("summary move_keyframes");
+        let moved = move_keyframes(
+            input.clone(),
+            atlas.clone(),
+            anim_name.clone(),
+            moves,
+            &state,
+        )
+        .expect("summary move_keyframes");
         let moved_draw_tl = moved
             .summary
             .timelines
             .iter()
             .find(|tl| tl.animation == anim_name && tl.path == vec!["drawOrder".to_owned()])
             .expect("moved drawOrder timeline");
-        assert!(moved_draw_tl
-            .frames
-            .iter()
-            .any(|f| (f.get("time").and_then(|t| t.as_f64()).unwrap_or(-1.0) - 0.5).abs() < 0.001));
+        assert!(moved_draw_tl.frames.iter().any(|f| (f
+            .get("time")
+            .and_then(|t| t.as_f64())
+            .unwrap_or(-1.0)
+            - 0.5)
+            .abs()
+            < 0.001));
     }
 
     #[test]
@@ -12816,7 +8955,11 @@ mod tests {
         let frames = doc["animations"]["run"]["bones"]["root"]["rotate"]
             .as_array()
             .unwrap();
-        assert_eq!(frames.len(), 2, "collision at 0.4s must overwrite instead of duplicating");
+        assert_eq!(
+            frames.len(),
+            2,
+            "collision at 0.4s must overwrite instead of duplicating"
+        );
         assert_eq!(frames[1]["value"].as_f64(), Some(25.0));
         assert_eq!(moved[0].frame_index, 1);
     }
@@ -12829,24 +8972,27 @@ mod tests {
             return;
         }
         let state = Mutex::new(GuiSession::default());
-        let imported =
-            import_folder_assets(dir41.to_string_lossy().into_owned(), &state).expect("import Crawler");
-        let tmp_base = std::env::temp_dir().join(format!("spine_repack_test_{}", std::process::id()));
+        let imported = import_folder_assets(dir41.to_string_lossy().into_owned(), &state)
+            .expect("import Crawler");
+        let tmp_base =
+            std::env::temp_dir().join(format!("spine_repack_test_{}", std::process::id()));
         let _ = fs::remove_dir_all(&tmp_base);
         let export_dir = tmp_base.join("export_repack");
         let unpack_dir = tmp_base.join("unpacked");
         let standalone_dir = tmp_base.join("standalone_pack");
 
-        let mut pack_cfg = crate::texture_packer::TexturePackSettings::default();
-        pack_cfg.repack = true;
-        pack_cfg.pot = true;
-        pack_cfg.strip_whitespace_x = true;
-        pack_cfg.strip_whitespace_y = true;
-        pack_cfg.rotation = true;
-        pack_cfg.alias = true;
-        pack_cfg.bleed = true;
-        pack_cfg.padding_x = 2;
-        pack_cfg.padding_y = 2;
+        let pack_cfg = crate::texture_packer::TexturePackSettings {
+            repack: true,
+            pot: true,
+            strip_whitespace_x: true,
+            strip_whitespace_y: true,
+            rotation: true,
+            alias: true,
+            bleed: true,
+            padding_x: 2,
+            padding_y: 2,
+            ..Default::default()
+        };
 
         let resp = export_spine_with_pack(
             imported.input.clone(),
@@ -12892,11 +9038,9 @@ mod tests {
         assert!(reloaded.summary.slot_count == imported.summary.slot_count);
 
         // Unpack the repacked atlas -> individual PNGs -> pack again standalone
-        let unpacked = unpack_texture_atlas(
-            repacked_atlas,
-            unpack_dir.to_string_lossy().into_owned(),
-        )
-        .expect("unpack_texture_atlas");
+        let unpacked =
+            unpack_texture_atlas(repacked_atlas, unpack_dir.to_string_lossy().into_owned())
+                .expect("unpack_texture_atlas");
         assert!(!unpacked.is_empty(), "unpack should extract region PNGs");
 
         let report = pack_texture_atlas(
@@ -12925,24 +9069,31 @@ mod tests {
             return;
         }
         let state = Mutex::new(GuiSession::default());
-        let imported =
-            import_folder_assets(dir41.to_string_lossy().into_owned(), &state).expect("import Crawler");
+        let imported = import_folder_assets(dir41.to_string_lossy().into_owned(), &state)
+            .expect("import Crawler");
         let input = imported.input.clone();
         let atlas = Some(imported.atlas.clone());
         let rot_tl = imported
             .summary
             .timelines
             .iter()
-            .find(|tl| tl.path.len() == 3 && tl.path[0] == "bones" && tl.path[2] == "rotate" && tl.keyframe_count >= 2)
-            .expect("expected bone rotate timeline in Crawler")
-            .clone();
+            .find(|tl| {
+                tl.path.len() == 3
+                    && tl.path[0] == "bones"
+                    && tl.path[2] == "rotate"
+                    && tl.keyframe_count >= 2
+            })
+            .expect("expected bone rotate timeline in Crawler");
         let orig_val = rot_tl.frames[1]
             .get("value")
             .or_else(|| rot_tl.frames[1].get("angle"))
             .and_then(|v| v.as_f64())
             .unwrap_or(0.0);
         let new_val = orig_val + 17.5;
-        let orig_time = rot_tl.frames[1].get("time").and_then(|v| v.as_f64()).unwrap_or(0.1);
+        let orig_time = rot_tl.frames[1]
+            .get("time")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.1);
         let new_time = (orig_time + 0.05) as f32;
 
         let edited = edit_graph_keyframes(
@@ -12967,8 +9118,14 @@ mod tests {
             .find(|tl| tl.animation == rot_tl.animation && tl.path == rot_tl.path)
             .expect("updated rotate timeline");
         let updated_frame = &updated_tl.frames[edited.moved[0].frame_index];
-        let got_val = updated_frame.get("value").and_then(|v| v.as_f64()).unwrap_or(0.0);
-        assert!((got_val - new_val).abs() < 0.01, "expected value {new_val}, got {got_val}");
+        let got_val = updated_frame
+            .get("value")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0);
+        assert!(
+            (got_val - new_val).abs() < 0.01,
+            "expected value {new_val}, got {got_val}"
+        );
 
         // Undo restores original keyframe value & time
         let undone = undo_spine(input.clone(), atlas.clone(), &state).expect("undo graph edit");
@@ -12992,8 +9149,8 @@ mod tests {
             return;
         }
         let state = Mutex::new(GuiSession::default());
-        let imported =
-            import_folder_assets(dir41.to_string_lossy().into_owned(), &state).expect("import Crawler");
+        let imported = import_folder_assets(dir41.to_string_lossy().into_owned(), &state)
+            .expect("import Crawler");
         let input = imported.input.clone();
         let atlas = Some(imported.atlas.clone());
 
@@ -13074,7 +9231,10 @@ mod tests {
             .unwrap();
         assert_eq!(m_v.vertex_count, 5);
         assert_eq!(m_v.hull, 4);
-        assert!(m_v.edges.contains(&[0, 4]), "expected manual orange edge [0, 4]");
+        assert!(
+            m_v.edges.contains(&[0, 4]),
+            "expected manual orange edge [0, 4]"
+        );
 
         // 3) Modify vertex (deformed=false updates UV; deformed=true keeps UV fixed)
         let uv_before = m_v.uvs[4];
@@ -13129,7 +9289,10 @@ mod tests {
             .iter()
             .find(|m| m.skin == target_mesh.0 && m.slot == target_mesh.1 && m.name == target_mesh.2)
             .unwrap();
-        assert_eq!(m_def.uvs[4], uv_after_cut, "deformed=true must keep UVs fixed");
+        assert_eq!(
+            m_def.uvs[4], uv_after_cut,
+            "deformed=true must keep UVs fixed"
+        );
 
         // 4) Create Linked Mesh sharing parent
         let linked_name = format!("{}_linked_test", target_mesh.2);
@@ -13190,7 +9353,10 @@ mod tests {
             })
             .expect("expected V41 deform timeline after upsert_deform_keyframe");
         assert!(!deform_tl.frames.is_empty());
-        assert_eq!(deform_tl.frames[0].get("offset").and_then(|v| v.as_u64()), Some(8));
+        assert_eq!(
+            deform_tl.frames[0].get("offset").and_then(|v| v.as_u64()),
+            Some(8)
+        );
     }
 
     #[test]
@@ -13201,8 +9367,8 @@ mod tests {
             return;
         }
         let state = Mutex::new(GuiSession::default());
-        let imported =
-            import_folder_assets(dir41.to_string_lossy().into_owned(), &state).expect("import Crawler");
+        let imported = import_folder_assets(dir41.to_string_lossy().into_owned(), &state)
+            .expect("import Crawler");
         let input = imported.input.clone();
         let atlas = Some(imported.atlas.clone());
 
@@ -13234,10 +9400,13 @@ mod tests {
                 .and_then(|s| s.attachment_name.as_deref()),
             None
         );
-        let frame_cleared =
-            workspace_frame_opts(input.clone(), atlas.clone(), false, &state).expect("workspace_frame cleared");
+        let frame_cleared = workspace_frame_opts(input.clone(), atlas.clone(), false, &state)
+            .expect("workspace_frame cleared");
         assert!(
-            !frame_cleared.batches.iter().any(|b| b.slot_name == target_slot.name),
+            !frame_cleared
+                .batches
+                .iter()
+                .any(|b| b.slot_name == target_slot.name),
             "cleared slot `{}` must not render in Setup workspace_frame",
             target_slot.name
         );
@@ -13260,8 +9429,8 @@ mod tests {
                 .and_then(|s| s.attachment_name.as_deref()),
             Some(att_name.as_str())
         );
-        let frame_active =
-            workspace_frame_opts(input.clone(), atlas.clone(), false, &state).expect("workspace_frame active");
+        let frame_active = workspace_frame_opts(input.clone(), atlas.clone(), false, &state)
+            .expect("workspace_frame active");
         assert!(
             frame_active
                 .batches
@@ -13286,5 +9455,130 @@ mod tests {
             "activated attachment `{att_name}` on slot `{}` must stay rendered after set_active_skins",
             target_slot.name
         );
+
+        apply_slot_edit(
+            input.clone(),
+            atlas.clone(),
+            target_slot.name.clone(),
+            [1.0, 1.0, 1.0, 1.0],
+            None,
+            &state,
+        )
+        .expect("clear attachment before testing combined activation");
+        let immediate = apply_slot_edit_preview(
+            input,
+            atlas,
+            target_slot.name.clone(),
+            [1.0, 1.0, 1.0, 1.0],
+            Some(att_name.clone()),
+            vec!["default".to_owned()],
+            &state,
+        )
+        .expect("combined attachment activation and frame sampling");
+        assert!(immediate
+            .bones
+            .iter()
+            .any(|bone| bone.name == target_slot.bone_name));
+        assert!(immediate.batches.iter().any(|batch| {
+            batch.slot_name == target_slot.name && batch.attachment_name == att_name
+        }));
+    }
+
+    #[test]
+    fn fast_slot_attachment_delta_and_binary_scrub_frame_match_full_paths() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let dir41 = root.join("4.1.x export data test").join("Crawler");
+        if !dir41.is_dir() {
+            return;
+        }
+        let state = Mutex::new(GuiSession::default());
+        let imported = import_folder_assets(dir41.to_string_lossy().into_owned(), &state)
+            .expect("import Crawler");
+        let input = imported.input.clone();
+        let atlas = Some(imported.atlas.clone());
+        let target_slot = imported
+            .summary
+            .slots
+            .iter()
+            .find(|s| s.attachment_name.is_some())
+            .expect("Crawler attached slot")
+            .clone();
+        let att_name = target_slot.attachment_name.clone().unwrap();
+
+        // 1) Fast delta clear + re-activate in Setup mode
+        let cleared = toggle_slot_attachment_fast(
+            input.clone(),
+            atlas.clone(),
+            target_slot.name.clone(),
+            [1.0, 1.0, 1.0, 1.0],
+            None,
+            vec!["default".to_owned()],
+            None,
+            None,
+            &state,
+        )
+        .expect("fast clear setup attachment");
+        assert_eq!(cleared.attachment, None);
+        assert!(cleared.can_undo);
+        assert!(!cleared
+            .batches
+            .iter()
+            .any(|b| b.slot_name == target_slot.name));
+
+        let restored = toggle_slot_attachment_fast(
+            input.clone(),
+            atlas.clone(),
+            target_slot.name.clone(),
+            [1.0, 1.0, 1.0, 1.0],
+            Some(att_name.clone()),
+            vec!["default".to_owned()],
+            None,
+            None,
+            &state,
+        )
+        .expect("fast activate setup attachment");
+        assert_eq!(restored.attachment.as_deref(), Some(att_name.as_str()));
+        assert!(restored
+            .batches
+            .iter()
+            .any(|b| b.slot_name == target_slot.name && b.attachment_name == att_name));
+
+        // 2) Fast delta keyframe in Animate mode returns ONLY the single slot timeline
+        let anim_name = imported.summary.animations[0].name.clone();
+        let keyed = toggle_slot_attachment_fast(
+            input.clone(),
+            atlas.clone(),
+            target_slot.name.clone(),
+            [1.0, 1.0, 1.0, 1.0],
+            None,
+            vec!["default".to_owned()],
+            Some(anim_name.clone()),
+            Some(0.25),
+            &state,
+        )
+        .expect("fast animate attachment toggle");
+        let tl = keyed
+            .timeline
+            .expect("single slot attachment timeline returned");
+        assert_eq!(tl.animation, anim_name);
+        assert_eq!(
+            tl.path,
+            vec!["slots", target_slot.name.as_str(), "attachment"]
+        );
+        assert!(!keyed
+            .batches
+            .iter()
+            .any(|b| b.slot_name == target_slot.name));
+
+        // 3) Binary scrub frame (`SPF1`) matches JSON `seek_animation` bone & batch counts
+        let json_frame = seek_animation(anim_name.clone(), 0.1, &state).expect("seek_animation");
+        let bin_frame =
+            seek_animation_binary(anim_name.clone(), 0.1, &state).expect("seek_animation_binary");
+        assert!(bin_frame.len() >= 16);
+        assert_eq!(&bin_frame[0..4], b"SPF1");
+        let bin_bones = u32::from_le_bytes(bin_frame[4..8].try_into().unwrap()) as usize;
+        let bin_batches = u32::from_le_bytes(bin_frame[8..12].try_into().unwrap()) as usize;
+        assert_eq!(bin_bones, json_frame.bones.len());
+        assert_eq!(bin_batches, json_frame.batches.len());
     }
 }
