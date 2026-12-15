@@ -43,6 +43,7 @@ const DEFAULT_APP_SETTINGS = {
   memoryLimitEnabled: false,
   memoryLimitMb: 1024,
   memoryLimitUnit: "MB",
+  showConsole: false,
   deleteConfirmation: true,
   smoothScrolling: true,
   toolbarPosition: "center",
@@ -475,14 +476,24 @@ async function importFolderAssets(folder) {
   try {
     baseViewportBounds = null;
     viewportCamera = null;
-    const res = await invoke("import_folder_assets", { folder: trimmed });
+    const res = await invoke("import_folder_assets", {
+      folder: trimmed,
+      input: inspect.selected_skeleton?.path || null,
+      atlas: inspect.selected_atlas?.path || null,
+      pngCount: typeof inspect.png_count === "number" ? inspect.png_count : null,
+    });
     currentInputPath = res.input;
     currentAtlasPath = res.atlas;
     loadedAssetKey = `${res.input}\u0000${res.atlas}`;
     exportVersionManual = false;
     exportVersion = res.summary?.export_version || "3.8.75";
+    lastBatches = [];
+    // Overlap workspace_frame + binary texture fetch/decode with synchronous Summary/Tree DOM render
+    const pageCount = Array.isArray(res.summary?.textures) ? res.summary.textures.length : 0;
+    const setupPosePromise = renderSetupPose(res.input, false, pageCount);
     renderSummary(res.summary);
-    await renderSetupPose(res.input);
+    await setupPosePromise;
+    drawFrame(lastBatches);
     pushRecentFolder("spineToolkitRecentImportFolders", trimmed);
     $("#importDataModal")?.classList.add("hidden");
     setDockTabFn("tree");
@@ -502,6 +513,7 @@ async function importFolderAssets(folder) {
 }
 
 function stopPreview() {
+  if (!previewing && !previewStarting) return;
   previewGeneration += 1;
   previewing = false;
   previewStarting = false;
@@ -563,6 +575,7 @@ function clearSummary() {
   lastBatches = [];
   lastPoseBones = null;
   if ($("#gifOutputPath")) $("#gifOutputPath").value = "";
+  if ($("#htmlOutputFile")) $("#htmlOutputFile").value = "";
   if ($("#gifCropX")) $("#gifCropX").value = "";
   if ($("#gifCropY")) $("#gifCropY").value = "";
   if ($("#gifCropWidth")) $("#gifCropWidth").value = "";
@@ -649,33 +662,110 @@ function countSkinsInTreeNode(node) {
   return count;
 }
 
+let skinApplyInFlight = false;
+let skinApplyPending = null;
+let workspaceTreeRefreshTimer = 0;
+let workspaceTreeNeedsRefresh = false;
+
+function patchSkinBrowserSelectionUi() {
+  const list = $("#skinTabList");
+  if (!list) return;
+  list.querySelectorAll(".skin-tab-item").forEach(item => {
+    const name = item.dataset.skinName;
+    if (!name) return;
+    const isOn = activeSkinNames.has(name);
+    item.classList.toggle("active-applied", isOn);
+    const cb = item.querySelector(".skin-checkbox");
+    if (cb && cb.checked !== isOn) cb.checked = isOn;
+  });
+}
+
+function patchTreeSkinDotsUi() {
+  const tree = $("#workspaceTree");
+  if (!tree) return;
+  tree.querySelectorAll('.spine-tree-row[data-node-id^="skin:"]').forEach(row => {
+    const skName = row.dataset.nodeId.slice(5);
+    const isOn = skName === "default" || activeSkinNames.has(skName);
+    const dot = row.querySelector(".tree-vis-dot");
+    if (!dot) return;
+    dot.classList.toggle("is-skin-active", isOn);
+    dot.classList.toggle("is-hidden", !isOn);
+    dot.title = isOn ? "Skin active (click to toggle)" : "Skin inactive (click to enable)";
+  });
+}
+
+function scheduleWorkspaceTreeRefresh() {
+  workspaceTreeNeedsRefresh = true;
+  if (workspaceTreeRefreshTimer) return;
+  workspaceTreeRefreshTimer = window.setTimeout(() => {
+    workspaceTreeRefreshTimer = 0;
+    if (!currentSummary) return;
+    const tree = $("#workspaceTree");
+    if (!tree || tree.offsetParent === null) return;
+    workspaceTreeNeedsRefresh = false;
+    renderWorkspaceTree(currentSummary);
+  }, 16);
+}
+
 async function applyActiveSkins(skipSeek = false) {
   if (!currentSummary) return;
-  const skinNames = Array.from(activeSkinNames);
-  const keepPlaying = previewing;
+  if (skinApplyInFlight) {
+    skinApplyPending = { skipSeek };
+    return;
+  }
+  skinApplyInFlight = true;
   try {
-    const frame = await invoke("set_active_skins", {
-      input: requireInput(),
-      atlas: selectedAtlas(),
-      skinNames,
-      reapplyAnimation: keepPlaying,
-    });
-    if (frame && frame.batches) {
-      if (frame.bones) syncSummaryBones(frame.bones);
-      lastBatches = frame.batches;
-      renderWorkspaceTree(currentSummary);
-      if (!skipSeek) {
-        if (keepPlaying) {
-          drawFrame(lastBatches);
-        } else if (poseMode === "animate" && elements.workspaceAnimation?.value) {
-          await seekTimeline(timelineCurrentTime);
-        } else {
-          drawFrame(lastBatches);
+    let curSkipSeek = skipSeek;
+    while (true) {
+      skinApplyPending = null;
+      if (!currentSummary) break;
+      const skinNames = Array.from(activeSkinNames);
+      const keepPlaying = previewing;
+      const animName = (!curSkipSeek && !keepPlaying && poseMode === "animate" && elements.workspaceAnimation?.value)
+        ? elements.workspaceAnimation.value
+        : null;
+      const animTime = animName ? timelineCurrentTime : null;
+      const payload = {
+        input: requireInput(),
+        atlas: selectedAtlas(),
+        skinNames,
+        reapplyAnimation: keepPlaying,
+        animation: animName,
+        time: animTime,
+      };
+      let batches = null;
+      let bones = null;
+      if (isDesktopEnv()) {
+        const raw = await invoke("set_active_skins_bin", payload);
+        const decoded = decodeBinaryScrubFrame(raw);
+        if (decoded) {
+          batches = decoded.batches;
+          bones = decoded.bones;
+        }
+      } else {
+        const frame = await invoke("set_active_skins", payload);
+        if (frame && frame.batches) {
+          batches = frame.batches;
+          bones = frame.bones || null;
         }
       }
+      if (batches) {
+        if (bones) syncSummaryBones(bones);
+        lastBatches = batches;
+        if (!curSkipSeek) {
+          drawFrame(lastBatches);
+        }
+        patchSkinBrowserSelectionUi();
+        patchTreeSkinDotsUi();
+        scheduleWorkspaceTreeRefresh();
+      }
+      if (!skinApplyPending) break;
+      curSkipSeek = skinApplyPending.skipSeek;
     }
   } catch (error) {
     setMessage(`Failed to apply skins: ${error}`, true);
+  } finally {
+    skinApplyInFlight = false;
   }
 }
 
@@ -725,6 +815,7 @@ function renderSkinTreeNode(node, container, depth = 0) {
   for (const { skin, displayName } of node.skins) {
     const item = document.createElement("div");
     item.className = "skin-tab-item";
+    item.dataset.skinName = skin.name;
     item.style.paddingLeft = `${depth * 12 + 8}px`;
     item.classList.toggle("active-applied", activeSkinNames.has(skin.name));
 
@@ -1528,6 +1619,17 @@ function timelineFrameLeftCss(frame) {
   return `${timelineFrameToPx(frame)}px`;
 }
 
+function resolveTimelineFrameTime(timeline, frame, index, duration) {
+  if (typeof frame?.time === "number") return frame.time;
+  return index === 0 || (timeline?.keyframe_count ?? 0) <= 1
+    ? 0
+    : duration * index / (timeline.keyframe_count - 1);
+}
+
+function resolveTimelineFrameNumber(time, fps) {
+  return Math.max(0, Math.round(time * fps));
+}
+
 function timelineClientXToFrame(el, clientX) {
   const rect = el.getBoundingClientRect();
   return Math.max(0, Math.round((clientX - rect.left - TIMELINE_PAD_LEFT) / timelinePxPerFrame));
@@ -1670,13 +1772,13 @@ function renderVisibleRulerAndGuides(metrics = timelineMetrics(), force = false)
   }
   const keyedFrames = new Set();
   for (const tl of metrics.allTimelines ?? []) {
-    for (const frame of tl.frames ?? []) {
-      const t = typeof frame?.time === "number" ? frame.time : 0;
-      const fNum = Math.max(0, Math.round(t * metrics.fps));
+    (tl.frames ?? []).forEach((frame, index) => {
+      const t = resolveTimelineFrameTime(tl, frame, index, metrics.duration);
+      const fNum = resolveTimelineFrameNumber(t, metrics.fps);
       if (fNum >= renderStart && fNum <= renderEnd) {
         keyedFrames.add(fNum);
       }
-    }
+    });
   }
   for (const fNum of keyedFrames) {
     const diamond = document.createElement("span");
@@ -1720,7 +1822,7 @@ function ensurePlayheadVisibleInTimeline(metrics = timelineMetrics()) {
   }
 }
 
-function refreshAnimationTimelines(shouldSeek = false) {
+function refreshAnimationTimelines(shouldSeek = false, { skipTree = false } = {}) {
   const animation = elements.workspaceAnimation.value || elements.previewAnimation.value;
   const previous = $("#timelineSelect").value;
   const allTimelines = currentSummary?.timelines.filter(item => item.animation === animation) ?? [];
@@ -1737,12 +1839,14 @@ function refreshAnimationTimelines(shouldSeek = false) {
   timelineCurrentTime = 0;
   timelineDisplayHorizonFrames = 90;
   lastTimelineRulerWindow = null;
+  lastDispatchedSeekAnim = null;
+  lastDispatchedSeekTime = -1;
   const layerEl = $(".layer-timeline");
   if (layerEl) layerEl.scrollLeft = 0;
   dirtyBoneProps.clear();
   treeState.pendingDrawOrder = null;
   renderWorkspaceTimeline(animation);
-  if (currentSummary) renderWorkspaceTree(currentSummary);
+  if (!skipTree && currentSummary) renderWorkspaceTree(currentSummary);
   if (shouldSeek && animation) {
     seekTimeline(0);
   }
@@ -1903,10 +2007,8 @@ function renderAnimationSummaryRow(animation, metrics) {
   const buckets = new Map();
   for (const timeline of allTimelines) {
     (timeline.frames ?? []).forEach((frame, index) => {
-      const time = typeof frame?.time === "number"
-        ? frame.time
-        : (index === 0 || timeline.keyframe_count <= 1 ? 0 : duration * index / (timeline.keyframe_count - 1));
-      const frameNum = Math.max(0, Math.round(time * fps));
+      const time = resolveTimelineFrameTime(timeline, frame, index, duration);
+      const frameNum = resolveTimelineFrameNumber(time, fps);
       if (!buckets.has(frameNum)) {
         buckets.set(frameNum, {
           frameNum,
@@ -2131,10 +2233,8 @@ function renderWorkspaceTimeline(animation) {
     const summaryBuckets = new Map();
     for (const timeline of group.timelines) {
       timeline.frames.forEach((frame, index) => {
-        const time = typeof frame.time === "number"
-          ? frame.time
-          : (index === 0 || timeline.keyframe_count <= 1 ? 0 : duration * index / (timeline.keyframe_count - 1));
-        const bucketKey = String(Math.round(time * fps));
+        const time = resolveTimelineFrameTime(timeline, frame, index, duration);
+        const bucketKey = String(resolveTimelineFrameNumber(time, fps));
         if (!summaryBuckets.has(bucketKey)) {
           summaryBuckets.set(bucketKey, {
             timeline,
@@ -2174,9 +2274,7 @@ function renderWorkspaceTimeline(animation) {
       label.addEventListener("click", () => selectTimeline(timeline, 0));
       const track = createTimelineTrack(
         timeline.frames.map((frame, index) => {
-          const time = typeof frame.time === "number"
-            ? frame.time
-            : (index === 0 || timeline.keyframe_count <= 1 ? 0 : duration * index / (timeline.keyframe_count - 1));
+          const time = resolveTimelineFrameTime(timeline, frame, index, duration);
           return { timeline, frame, index, time };
         }),
         metrics,
@@ -2353,8 +2451,8 @@ function createTimelineTrack(entries, metrics, groupTrack = false, trackMeta = n
         if (!doesKeyframeIntervalChange(prop, a.entry.frame, b.entry.frame)) continue;
         appendTimelineConnector(
           track,
-          timelineFrameToPx(a.t * fps),
-          timelineFrameToPx(b.t * fps),
+          timelineFrameToPx(resolveTimelineFrameNumber(a.t, fps)),
+          timelineFrameToPx(resolveTimelineFrameNumber(b.t, fps)),
           timelineSegmentCurveKind(a.entry.frame),
           false,
         );
@@ -2388,8 +2486,8 @@ function createTimelineTrack(entries, metrics, groupTrack = false, trackMeta = n
         if (hasChange) {
           appendTimelineConnector(
             track,
-            timelineFrameToPx(a.t * fps),
-            timelineFrameToPx(b.t * fps),
+            timelineFrameToPx(resolveTimelineFrameNumber(a.t, fps)),
+            timelineFrameToPx(resolveTimelineFrameNumber(b.t, fps)),
             groupCurve || "linear",
             true,
           );
@@ -2416,8 +2514,8 @@ function createTimelineTrack(entries, metrics, groupTrack = false, trackMeta = n
       curveMarkerClass = hasStepped ? " curve-stepped" : " curve-bezier";
     }
     key.className = `timeline-key${groupTrack ? " timeline-group-key" : ` property-${timelinePropertyClass(timeline.path.at(-1) ?? "")}`}${curveMarkerClass}`;
-    const frameNum = Math.round(time * fps);
-    key.style.left = timelineFrameLeftCss(time * fps);
+    const frameNum = resolveTimelineFrameNumber(time, fps);
+    key.style.left = timelineFrameLeftCss(frameNum);
 
     if (groupTrack) {
       key._groupEntries = groupEntries;
@@ -2499,8 +2597,8 @@ function animationDuration(animation, timelines = []) {
   return hasAnyKey ? Math.max(lastKeyTime, 0.001) : Math.max(animDuration, 0.001);
 }
 
-function updateTimelineReadout(animation = elements.workspaceAnimation?.value) {
-  const metrics = timelineMetrics(animation);
+function updateTimelineReadout(animation = elements.workspaceAnimation?.value, cachedMetrics = null) {
+  const metrics = cachedMetrics || timelineMetrics(animation);
   const { fps, totalFrames } = metrics;
   timelineCurrentTime = Math.max(0, timelineCurrentTime);
   const currentFrame = Math.max(0, Math.round(timelineCurrentTime * fps));
@@ -2517,10 +2615,10 @@ function updateTimelineReadout(animation = elements.workspaceAnimation?.value) {
       renderVisibleRulerAndGuides(metrics);
     }
   }
-  if (!previewing) {
+  if (!previewing && !timelineScrubbing) {
     updateKeyButtonsState();
+    refreshGraphViewFn(true);
   }
-  refreshGraphViewFn(true);
 }
 
 let syncDockNavState = () => {};
@@ -2561,6 +2659,9 @@ async function setPoseMode(mode, refreshPose = true) {
   }
   updatePoseModeUi();
   syncEditMeshUi();
+  if (currentSummary) {
+    renderWorkspaceTree(currentSummary);
+  }
   if (mode === "animate" && elements.workspaceAnimation?.value) {
     renderWorkspaceTimeline(elements.workspaceAnimation.value);
   }
@@ -2884,22 +2985,222 @@ let pendingScrubTime = null;
 let isSeeking = false;
 let seekGeneration = 0;
 let seekPromise = null;
+let timelineScrubFrameRequest = 0;
+let timelineScrubClientX = null;
+let timelineScrubNeedsUiRefresh = false;
+let scrubSessionCache = null;
+let lastDispatchedSeekAnim = null;
+let lastDispatchedSeekTime = -1;
+let summaryBoneIndexByName = new Map();
+let attachmentToggleSeq = 0;
+let workspace2dHasContent = true;
+const binaryTextDecoder = typeof TextDecoder !== "undefined" ? new TextDecoder() : null;
+
+function invalidateSeekCache() {
+  lastDispatchedSeekAnim = null;
+  lastDispatchedSeekTime = -1;
+}
+
+function refreshTimelinePosePanels() {
+  updateTransformControls();
+  updateKeyButtonsState();
+  refreshGraphViewFn(true);
+  if (currentSummary) renderWorkspaceTree(currentSummary);
+  timelineScrubNeedsUiRefresh = false;
+}
+
+function finishTimelineScrub() {
+  if (timelineScrubFrameRequest) {
+    cancelAnimationFrame(timelineScrubFrameRequest);
+    timelineScrubFrameRequest = 0;
+    if (timelineScrubbing && timelineScrubTrack && Number.isFinite(timelineScrubClientX)) {
+      scrubToTrackClientX(timelineScrubTrack, timelineScrubClientX);
+    }
+  }
+  timelineScrubbing = false;
+  timelineScrubTrack = null;
+  scrubSessionCache = null;
+  if (!timelineScrubNeedsUiRefresh) return;
+  const refresh = () => {
+    if (!timelineScrubbing && timelineScrubNeedsUiRefresh) refreshTimelinePosePanels();
+  };
+  if (seekPromise) void seekPromise.then(refresh, refresh);
+  else refresh();
+}
 
 function syncSummaryBones(bones) {
   if (!bones || !currentSummary?.bones) return;
-  const boneMap = new Map(bones.map(b => [b.name, b]));
-  for (let i = 0; i < currentSummary.bones.length; i++) {
-    const existing = currentSummary.bones[i];
-    const updated = boneMap.get(existing.name);
-    if (updated) {
-      currentSummary.bones[i] = {
-        ...updated,
-        color: updated.color ?? existing.color ?? null,
-        ik: updated.ik ?? existing.ik ?? false,
-      };
+  const targetBones = currentSummary.bones;
+  if (bones.length === targetBones.length) {
+    let aligned = true;
+    for (let i = 0; i < bones.length; i += 1) {
+      if (targetBones[i].name !== bones[i].name) {
+        aligned = false;
+        break;
+      }
+    }
+    if (aligned) {
+      for (let i = 0; i < bones.length; i += 1) {
+        const dst = targetBones[i];
+        const src = bones[i];
+        dst.x = src.x;
+        dst.y = src.y;
+        dst.rotation = src.rotation;
+        dst.scale_x = src.scale_x;
+        dst.scale_y = src.scale_y;
+        dst.shear_x = src.shear_x;
+        dst.shear_y = src.shear_y;
+        dst.length = src.length;
+        dst.world_x = src.world_x;
+        dst.world_y = src.world_y;
+        dst.a = src.a;
+        dst.b = src.b;
+        dst.c = src.c;
+        dst.d = src.d;
+        if (src.color !== undefined && src.color !== null) dst.color = src.color;
+        if (src.ik !== undefined) dst.ik = src.ik;
+      }
+      lastPoseBones = targetBones;
+      return;
     }
   }
-  lastPoseBones = currentSummary.bones.slice();
+  for (let i = 0; i < bones.length; i += 1) {
+    const src = bones[i];
+    const idx = summaryBoneIndexByName.get(src.name);
+    if (idx === undefined) continue;
+    const dst = targetBones[idx];
+    if (!dst) continue;
+    dst.x = src.x;
+    dst.y = src.y;
+    dst.rotation = src.rotation;
+    dst.scale_x = src.scale_x;
+    dst.scale_y = src.scale_y;
+    dst.shear_x = src.shear_x;
+    dst.shear_y = src.shear_y;
+    dst.length = src.length;
+    dst.world_x = src.world_x;
+    dst.world_y = src.world_y;
+    dst.a = src.a;
+    dst.b = src.b;
+    dst.c = src.c;
+    dst.d = src.d;
+    if (src.color !== undefined && src.color !== null) dst.color = src.color;
+    if (src.ik !== undefined) dst.ik = src.ik;
+  }
+  lastPoseBones = targetBones;
+}
+
+/**
+ * Decode a compact `SPF1` binary animation frame from Desktop Tauri IPC.
+ * Updates `currentSummary.bones` in-place (zero allocations) and returns
+ * batch objects carrying zero-copy `_binVertBytes`/`_binIndices` typed views
+ * plus a lazy `.vertices` getter for hit-testing / Canvas 2D fallback.
+ */
+function decodeBinaryScrubFrame(rawBuffer) {
+  const u8 = rawBuffer instanceof ArrayBuffer
+    ? new Uint8Array(rawBuffer)
+    : ArrayBuffer.isView(rawBuffer)
+      ? new Uint8Array(rawBuffer.buffer, rawBuffer.byteOffset, rawBuffer.byteLength)
+      : null;
+  if (!u8 || u8.byteLength < 16) return null;
+  if (u8[0] !== 0x53 || u8[1] !== 0x50 || u8[2] !== 0x46 || u8[3] !== 0x31) return null; // "SPF1"
+  const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+  const boneCount = dv.getUint32(4, true);
+  const batchCount = dv.getUint32(8, true);
+  let offset = 16;
+
+  const bonesByteLen = boneCount * 52;
+  if (offset + bonesByteLen > u8.byteLength) return null;
+  const targetBones = currentSummary?.bones;
+  if (targetBones && targetBones.length === boneCount) {
+    const f32 = new Float32Array(u8.buffer, u8.byteOffset + offset, boneCount * 13);
+    for (let i = 0; i < boneCount; i += 1) {
+      const dst = targetBones[i];
+      const o = i * 13;
+      dst.x = f32[o];
+      dst.y = f32[o + 1];
+      dst.rotation = f32[o + 2];
+      dst.scale_x = f32[o + 3];
+      dst.scale_y = f32[o + 4];
+      dst.shear_x = f32[o + 5];
+      dst.shear_y = f32[o + 6];
+      dst.world_x = f32[o + 7];
+      dst.world_y = f32[o + 8];
+      dst.a = f32[o + 9];
+      dst.b = f32[o + 10];
+      dst.c = f32[o + 11];
+      dst.d = f32[o + 12];
+    }
+    lastPoseBones = targetBones;
+  }
+  offset += bonesByteLen;
+
+  const batches = new Array(batchCount);
+  for (let b = 0; b < batchCount; b += 1) {
+    if (offset + 28 > u8.byteLength) return null;
+    const page_index = dv.getInt32(offset, true);
+    const blend_mode = dv.getInt32(offset + 4, true);
+    const is_mesh = dv.getUint32(offset + 8, true) !== 0;
+    const vertCount = dv.getUint32(offset + 12, true);
+    const idxCount = dv.getUint32(offset + 16, true);
+    const slotLen = dv.getUint32(offset + 20, true);
+    const attLen = dv.getUint32(offset + 24, true);
+    offset += 28;
+
+    const vertByteLen = vertCount * 20;
+    const vertByteOff = u8.byteOffset + offset;
+    const binVertBytes = new Uint8Array(u8.buffer, vertByteOff, vertByteLen);
+    offset += vertByteLen;
+
+    const idxByteLen = idxCount * 2;
+    const binIndices = new Uint16Array(u8.buffer, u8.byteOffset + offset, idxCount);
+    offset += (idxByteLen + 3) & ~3;
+
+    let slot_name = "";
+    let attachment_name = "";
+    if (slotLen > 0 && binaryTextDecoder) {
+      slot_name = binaryTextDecoder.decode(new Uint8Array(u8.buffer, u8.byteOffset + offset, slotLen));
+    }
+    offset += slotLen;
+    if (attLen > 0 && binaryTextDecoder) {
+      attachment_name = binaryTextDecoder.decode(new Uint8Array(u8.buffer, u8.byteOffset + offset, attLen));
+    }
+    offset += attLen;
+    offset = (offset + 3) & ~3;
+
+    let cachedVerts = null;
+    const batchObj = {
+      page_index,
+      blend_mode,
+      is_mesh,
+      slot_name,
+      attachment_name,
+      _binVertBytes: binVertBytes,
+      _binVertCount: vertCount,
+      _binIndices: binIndices,
+      indices: binIndices,
+      get vertices() {
+        if (cachedVerts) return cachedVerts;
+        const f32v = new Float32Array(binVertBytes.buffer, binVertBytes.byteOffset, vertCount * 5);
+        const u32v = new Uint32Array(binVertBytes.buffer, binVertBytes.byteOffset, vertCount * 5);
+        const arr = new Array(vertCount);
+        for (let i = 0; i < vertCount; i += 1) {
+          const base5 = i * 5;
+          arr[i] = {
+            x: f32v[base5],
+            y: f32v[base5 + 1],
+            u: f32v[base5 + 2],
+            v: f32v[base5 + 3],
+            color: u32v[base5 + 4],
+          };
+        }
+        cachedVerts = arr;
+        return arr;
+      },
+    };
+    batches[b] = batchObj;
+  }
+  return { batches };
 }
 
 async function seekTimeline(time, _ignoredDuration = null) {
@@ -2913,11 +3214,25 @@ async function seekTimeline(time, _ignoredDuration = null) {
   if (treeState.pendingDrawOrder) {
     treeState.pendingDrawOrder = null;
   }
-  setTimelineTime(time);
   const animation = elements.workspaceAnimation?.value;
+  const clampedTime = Math.max(0, Number(time) || 0);
+  if (timelineScrubbing && scrubSessionCache?.metrics) {
+    timelineCurrentTime = clampedTime;
+    updateTimelineReadout(animation, scrubSessionCache.metrics);
+  } else {
+    setTimelineTime(clampedTime);
+  }
   if (!animation || !currentSummary) return;
 
-  pendingScrubTime = time;
+  if (
+    timelineScrubbing
+    && lastDispatchedSeekAnim === animation
+    && Math.abs(clampedTime - lastDispatchedSeekTime) < 1e-6
+  ) {
+    return seekPromise;
+  }
+
+  pendingScrubTime = clampedTime;
   const mySeekGen = ++seekGeneration;
   if (isSeeking) return seekPromise;
   isSeeking = true;
@@ -2933,8 +3248,28 @@ async function seekTimeline(time, _ignoredDuration = null) {
         const activeAnim = elements.workspaceAnimation?.value;
         pendingScrubTime = null;
         if (!activeAnim) break;
+        if (lastDispatchedSeekAnim === activeAnim && Math.abs(t - lastDispatchedSeekTime) < 1e-6 && timelineScrubbing) {
+          continue;
+        }
         const iterGen = seekGeneration;
+        lastDispatchedSeekAnim = activeAnim;
+        lastDispatchedSeekTime = t;
         try {
+          if (isDesktopEnv()) {
+            const raw = await invoke("seek_animation_bin", {
+              animation: activeAnim,
+              time: t,
+            });
+            if (previewing || previewStarting || iterGen !== seekGeneration) {
+              break;
+            }
+            const decoded = decodeBinaryScrubFrame(raw);
+            if (decoded) {
+              lastBatches = decoded.batches;
+              drawFrame(lastBatches);
+              continue;
+            }
+          }
           const scrubFrame = await invoke("seek_animation", {
             animation: activeAnim,
             time: t,
@@ -2948,6 +3283,7 @@ async function seekTimeline(time, _ignoredDuration = null) {
             drawFrame(lastBatches);
           }
         } catch (err) {
+          lastDispatchedSeekTime = -1;
           console.warn("Timeline scrub error:", err);
         }
       }
@@ -2956,10 +3292,15 @@ async function seekTimeline(time, _ignoredDuration = null) {
       seekPromise = null;
     }
     if (!previewing && !previewStarting && mySeekGen <= seekGeneration) {
-      updateTransformControls();
-      updateKeyButtonsState();
-      refreshGraphViewFn(true);
-      if (currentSummary) renderWorkspaceTree(currentSummary);
+      if (timelineScrubbing) {
+        timelineScrubNeedsUiRefresh = true;
+      } else {
+        updateTransformControls();
+        updateKeyButtonsState();
+        refreshGraphViewFn(true);
+        if (currentSummary) renderWorkspaceTree(currentSummary);
+        timelineScrubNeedsUiRefresh = false;
+      }
     }
   })();
 
@@ -2982,16 +3323,24 @@ function selectTimeline(timeline, frameIndex, explicitTime = null) {
 }
 
 function scrubToTrackClientX(track, clientX) {
-  const { fps } = timelineMetrics();
-  const frame = timelineClientXToFrame(track, clientX);
-  const layerEl = $(".layer-timeline");
+  const cache = scrubSessionCache && scrubSessionCache.track === track ? scrubSessionCache : null;
+  const fps = cache ? cache.fps : timelineMetrics().fps;
+  const trackLeft = cache ? cache.trackLeft : track.getBoundingClientRect().left;
+  const frame = Math.max(0, Math.round((clientX - trackLeft - TIMELINE_PAD_LEFT) / timelinePxPerFrame));
+  const layerEl = cache ? cache.layerEl : $(".layer-timeline");
   if (layerEl && timelineScrubbing) {
-    const layerRect = layerEl.getBoundingClientRect();
-    const sidebarW = $(".layer-name-heading")?.getBoundingClientRect().width || 205;
+    const layerRect = cache ? cache.layerRect : layerEl.getBoundingClientRect();
+    const sidebarW = cache ? cache.sidebarW : ($(".layer-name-heading")?.getBoundingClientRect().width || 205);
+    let scrolled = false;
     if (clientX > layerRect.right - 20) {
       layerEl.scrollLeft += 24;
+      scrolled = true;
     } else if (clientX < layerRect.left + sidebarW + 16 && layerEl.scrollLeft > 0) {
       layerEl.scrollLeft = Math.max(0, layerEl.scrollLeft - 24);
+      scrolled = true;
+    }
+    if (scrolled && cache) {
+      cache.trackLeft = track.getBoundingClientRect().left;
     }
   }
   seekTimeline(frame / fps);
@@ -3003,13 +3352,32 @@ function scrubTimelineStart(event) {
   lastInteractionScope = "timeline";
   timelineScrubbing = true;
   timelineScrubTrack = event.target.closest(".timeline-track") || event.currentTarget;
+  timelineScrubClientX = event.clientX;
+  const metrics = timelineMetrics();
+  const layerEl = $(".layer-timeline");
+  scrubSessionCache = {
+    track: timelineScrubTrack,
+    metrics,
+    fps: metrics.fps,
+    trackLeft: timelineScrubTrack.getBoundingClientRect().left,
+    layerEl,
+    layerRect: layerEl ? layerEl.getBoundingClientRect() : null,
+    sidebarW: $(".layer-name-heading")?.getBoundingClientRect().width || 205,
+  };
   timelineScrubTrack.setPointerCapture?.(event.pointerId);
-  scrubTimelineMove(event);
+  scrubToTrackClientX(timelineScrubTrack, event.clientX);
 }
 
 function scrubTimelineMove(event) {
   if (!timelineScrubbing || !timelineScrubTrack) return;
-  scrubToTrackClientX(timelineScrubTrack, event.clientX);
+  timelineScrubClientX = event.clientX;
+  if (timelineScrubFrameRequest) return;
+  timelineScrubFrameRequest = requestAnimationFrame(() => {
+    timelineScrubFrameRequest = 0;
+    if (timelineScrubbing && timelineScrubTrack && Number.isFinite(timelineScrubClientX)) {
+      scrubToTrackClientX(timelineScrubTrack, timelineScrubClientX);
+    }
+  });
 }
 
 function timelineTrackPointerDown(event) {
@@ -3427,10 +3795,10 @@ function getActiveDrawOrderBottomToTop(summary = currentSummary) {
 }
 
 function getDrawOrderKeyState(summary = currentSummary) {
-  if (!summary?.editable) return "disabled";
-  if (poseMode !== "animate" || !elements.workspaceAnimation?.value) return "unkeyed";
+  if (!summary?.editable) return null;
+  const anim = elements.workspaceAnimation?.value;
+  if (poseMode !== "animate" || !anim || anim === "__new__") return null;
   if (treeState.pendingDrawOrder) return "modified";
-  const anim = elements.workspaceAnimation.value;
   const tl = (summary.timelines ?? []).find(
     item => item.animation === anim && (item.path?.[0] === "drawOrder" || item.path?.[0] === "draworder"),
   );
@@ -3600,6 +3968,85 @@ async function keySlotAttachmentAtCurrentFrame(slot) {
   }
 }
 
+function patchTreeSlotAttachmentUi(slotName) {
+  const tree = $("#workspaceTree");
+  if (!tree || !currentSummary) return false;
+  const slotObj = currentSummary.slots?.find(s => s.name === slotName);
+  if (!slotObj) return false;
+  const activeAtt = getEffectiveSlotAttachmentName(slotObj, currentSummary);
+  const attPrefix = `att:${slotName}:`;
+  let touched = false;
+
+  // Update slot key button state if present in Animate mode
+  const slotRow = tree.querySelector(`.spine-tree-row[data-node-id="${CSS.escape(`slot:${slotName}`)}"]`);
+  if (slotRow) {
+    touched = true;
+    const keyBtn = slotRow.querySelector(".tree-key-btn");
+    if (keyBtn) {
+      const keyed = isSlotAttachmentKeyedAtTime(slotName, currentSummary);
+      keyBtn.classList.toggle("state-keyed", keyed);
+      keyBtn.classList.toggle("state-unkeyed", !keyed);
+    }
+  }
+
+  // Surgically update only child attachment rows belonging to this slot
+  const rows = tree.querySelectorAll(".spine-tree-row");
+  for (let i = 0; i < rows.length; i += 1) {
+    const row = rows[i];
+    const nid = row.dataset.nodeId || "";
+    if (!nid.startsWith(attPrefix)) continue;
+    touched = true;
+    const attName = nid.slice(attPrefix.length);
+    const isActive = activeAtt === attName;
+    const dot = row.querySelector(".tree-vis-dot");
+    if (dot) {
+      dot.classList.toggle("is-attachment-active", isActive);
+      dot.classList.toggle("is-attachment-inactive", !isActive);
+      dot.title = isActive ? "Active attachment (click to hide)" : "Inactive attachment (click to activate)";
+    }
+    const itemBtn = row.querySelector(".tree-item");
+    if (itemBtn) {
+      itemBtn.classList.toggle("dimmed", !isActive);
+    }
+  }
+  return touched;
+}
+
+function patchSingleSlotAttachmentTimelineInSummary(animName, slotName, nextTimeline) {
+  if (!currentSummary) return;
+  const isTarget = tl =>
+    tl.animation === animName
+    && tl.path?.[0] === "slots"
+    && tl.path?.[1] === slotName
+    && tl.path?.[2] === "attachment";
+
+  if (!Array.isArray(currentSummary.timelines)) currentSummary.timelines = [];
+  const idx = currentSummary.timelines.findIndex(isTarget);
+  if (nextTimeline) {
+    if (idx >= 0) {
+      nextTimeline.id = currentSummary.timelines[idx].id;
+      currentSummary.timelines[idx] = nextTimeline;
+    } else {
+      currentSummary.timelines.push(nextTimeline);
+    }
+  } else if (idx >= 0) {
+    currentSummary.timelines.splice(idx, 1);
+  }
+
+  let animList = timelinesByAnimation.get(animName);
+  if (!animList) {
+    animList = [];
+    timelinesByAnimation.set(animName, animList);
+  }
+  const aIdx = animList.findIndex(isTarget);
+  if (nextTimeline) {
+    if (aIdx >= 0) animList[aIdx] = nextTimeline;
+    else animList.push(nextTimeline);
+  } else if (aIdx >= 0) {
+    animList.splice(aIdx, 1);
+  }
+}
+
 async function toggleAttachmentActiveFromTree(slot, att) {
   if (!currentSummary?.editable || !slot || !att) return;
   if (previewing) stopPreview();
@@ -3607,36 +4054,78 @@ async function toggleAttachmentActiveFromTree(slot, att) {
   const nextAtt = currentActive === att.name ? null : att.name;
   const input = requireInput();
   const atlas = selectedAtlas();
+  const nextSkinNames = new Set(activeSkinNames);
+  const skinsChanged = Boolean(nextAtt && att.skin && att.skin !== "default" && !nextSkinNames.has(att.skin));
+  if (skinsChanged) nextSkinNames.add(att.skin);
+  const isAnimate = Boolean(
+    poseMode === "animate" && elements.workspaceAnimation?.value && elements.workspaceAnimation.value !== "__new__",
+  );
+  const activeAnim = isAnimate ? elements.workspaceAnimation.value : null;
+  const c = slot.color || { r: 1, g: 1, b: 1, a: 1 };
+  const colorArr = [c.r ?? 1, c.g ?? 1, c.b ?? 1, c.a ?? 1];
+  const seq = ++attachmentToggleSeq;
+
   try {
-    if (poseMode === "animate" && elements.workspaceAnimation?.value && elements.workspaceAnimation.value !== "__new__") {
-      const summary = await invoke("upsert_slot_attachment_keyframe", {
-        input,
-        atlas,
-        animation: elements.workspaceAnimation.value,
-        slot: slot.name,
-        time: timelineCurrentTime,
-        attachment: nextAtt,
-      });
-      renderSummary(summary);
-      await seekTimeline(timelineCurrentTime);
-      setMessage(nextAtt
-        ? `Activated attachment "${nextAtt}" on slot "${slot.name}" (keyed).`
-        : `Cleared attachment on slot "${slot.name}" (keyed).`);
+    const result = await invoke("toggle_slot_attachment_fast", {
+      input,
+      atlas,
+      slot: slot.name,
+      color: colorArr,
+      attachment: nextAtt,
+      skinNames: Array.from(nextSkinNames),
+      animation: activeAnim,
+      time: isAnimate ? timelineCurrentTime : null,
+    });
+    if (seq !== attachmentToggleSeq) return;
+    invalidateSeekCache();
+    activeSkinNames = nextSkinNames;
+
+    // Apply lightweight delta to `currentSummary` instead of full `renderSummary`
+    if (isAnimate && activeAnim) {
+      patchSingleSlotAttachmentTimelineInSummary(activeAnim, slot.name, result.timeline || null);
     } else {
-      const c = slot.color || { r: 1, g: 1, b: 1, a: 1 };
-      const summary = await invoke("apply_slot_edit", {
-        input,
-        atlas,
-        slot: slot.name,
-        color: [c.r ?? 1, c.g ?? 1, c.b ?? 1, c.a ?? 1],
-        attachment: nextAtt,
-      });
-      renderSummary(summary);
-      await refreshWorkspacePose(input);
-      setMessage(nextAtt
-        ? `Set slot "${slot.name}" attachment to "${nextAtt}".`
-        : `Cleared attachment on slot "${slot.name}".`);
+      const targetSlot = currentSummary.slots?.find(s => s.name === slot.name);
+      if (targetSlot) {
+        targetSlot.attachment_name = result.attachment ?? null;
+        if (Array.isArray(result.color) && result.color.length >= 4) {
+          targetSlot.color = {
+            r: result.color[0],
+            g: result.color[1],
+            b: result.color[2],
+            a: result.color[3],
+          };
+        }
+      }
     }
+    currentSummary.can_undo = Boolean(result.can_undo);
+    currentSummary.can_redo = Boolean(result.can_redo);
+    if ($("#undoBtn")) $("#undoBtn").disabled = !currentSummary.can_undo;
+    if ($("#redoBtn")) $("#redoBtn").disabled = !currentSummary.can_redo;
+
+    if (result.bones) syncSummaryBones(result.bones);
+    lastBatches = result.batches || [];
+    drawFrame(lastBatches);
+
+    if (skinsChanged) {
+      renderSkinBrowser(currentSummary);
+      renderWorkspaceTree(currentSummary);
+    } else if (!patchTreeSlotAttachmentUi(slot.name)) {
+      renderWorkspaceTree(currentSummary);
+    }
+    if ((editorSelection?.type === "slot" && editorSelection.key === slot.name) || selectedSlotName === slot.name) {
+      updateSlotEditor();
+    }
+    if (isAnimate && activeAnim) {
+      // Keep current scrub time & scroll position; only refresh Timeline tracks cleanly
+      renderWorkspaceTimeline(activeAnim);
+    }
+    setMessage(isAnimate
+      ? (nextAtt
+        ? `Activated attachment "${nextAtt}" on slot "${slot.name}" (keyed).`
+        : `Cleared attachment on slot "${slot.name}" (keyed).`)
+      : (nextAtt
+        ? `Set slot "${slot.name}" attachment to "${nextAtt}".`
+        : `Cleared attachment on slot "${slot.name}".`));
   } catch (error) {
     setMessage(String(error), true);
   }
@@ -4166,10 +4655,28 @@ function createTreeIconSvg(kind, color = "#9b9b9b") {
   return svg;
 }
 
-function collectSlotAttachments(summary, slot) {
+const slotAttachmentsIndexCache = new WeakMap();
+function getSlotAttachmentsIndex(summary) {
+  let map = slotAttachmentsIndexCache.get(summary);
+  if (map) return map;
+  map = new Map();
   const allEntries = summary.skin_attachments ?? [];
+  for (let i = 0; i < allEntries.length; i += 1) {
+    const e = allEntries[i];
+    let list = map.get(e.slot_name);
+    if (!list) {
+      list = [];
+      map.set(e.slot_name, list);
+    }
+    list.push(e);
+  }
+  slotAttachmentsIndexCache.set(summary, map);
+  return map;
+}
+
+function collectSlotAttachments(summary, slot) {
+  const slotEntries = getSlotAttachmentsIndex(summary).get(slot.name) ?? [];
   const activeSet = new Set(["default", ...activeSkinNames]);
-  const slotEntries = allEntries.filter(e => e.slot_name === slot.name);
   const picked = [];
   const seenNames = new Set();
 
@@ -4311,6 +4818,9 @@ function renderWorkspaceTree(summary) {
     const atts = (inDrawOrder || hideAttachments) ? [] : collectSlotAttachments(summary, slot);
     const visDirect = !treeState.hiddenSlots.has(slot.name);
     const visEffective = isSlotVisibleInTree(slot.name, summary);
+    const hasActiveAnim = Boolean(
+      elements.workspaceAnimation?.value && elements.workspaceAnimation.value !== "__new__",
+    );
     return {
       nodeId: inDrawOrder ? `draworder-slot:${slot.name}` : `slot:${slot.name}`,
       kind: "slot",
@@ -4329,7 +4839,7 @@ function renderWorkspaceTree(summary) {
         renderWorkspaceTree(currentSummary);
         drawFrame(lastBatches);
       },
-      keyState: (!inDrawOrder && poseMode === "animate" && currentSummary?.editable)
+      keyState: (!inDrawOrder && poseMode === "animate" && currentSummary?.editable && hasActiveAnim)
         ? (isSlotAttachmentKeyedAtTime(slot.name, summary) ? "keyed" : "unkeyed")
         : null,
       keyTitle: `Key attachment for slot "${slot.name}"`,
@@ -4534,19 +5044,17 @@ function renderWorkspaceTree(summary) {
             if (isDefault) return;
             if (activeSkinNames.has(sk.name)) activeSkinNames.delete(sk.name);
             else activeSkinNames.add(sk.name);
-            applyActiveSkins().then(() => {
-              renderSkinList(currentSummary);
-              renderWorkspaceTree(currentSummary);
-            });
+            patchSkinBrowserSelectionUi();
+            patchTreeSkinDotsUi();
+            applyActiveSkins();
           },
           onClick: () => {
             if (isDefault) return;
             if (activeSkinNames.has(sk.name)) activeSkinNames.delete(sk.name);
             else activeSkinNames.add(sk.name);
-            applyActiveSkins().then(() => {
-              renderSkinList(currentSummary);
-              renderWorkspaceTree(currentSummary);
-            });
+            patchSkinBrowserSelectionUi();
+            patchTreeSkinDotsUi();
+            applyActiveSkins();
           },
           children: [],
         };
@@ -4725,10 +5233,13 @@ function renderWorkspaceTree(summary) {
       keyCell.append(keyBtn);
     }
 
-    // Col 3: Hierarchy cell
+    // Col 3: Hierarchy cell (horizontally scrolled exclusively by #workspaceTreeHScroll)
     const hierCell = document.createElement("div");
     hierCell.className = "tree-hier-cell";
-    hierCell.style.paddingLeft = `${4 + depth * 14}px`;
+
+    const hierContent = document.createElement("div");
+    hierContent.className = "tree-hier-content";
+    hierContent.style.paddingLeft = `${4 + depth * 14}px`;
 
     const toggle = document.createElement("button");
     toggle.type = "button";
@@ -4762,12 +5273,13 @@ function renderWorkspaceTree(summary) {
       lastInteractionScope = "tree";
       node.onClick?.(event);
     });
-    hierCell.append(toggle, btn);
+    hierContent.append(toggle, btn);
+    hierCell.append(hierContent);
 
     // Click anywhere to the left of the icon toggles expand/collapse (per Spine Tree docs)
     hierCell.addEventListener("click", event => {
       if (!hasChildren) return;
-      if (event.target === hierCell) {
+      if (event.target === hierCell || event.target === hierContent) {
         event.stopPropagation();
         if (collapsedTreeNodes.has(node.nodeId)) collapsedTreeNodes.delete(node.nodeId);
         else collapsedTreeNodes.add(node.nodeId);
@@ -4801,7 +5313,7 @@ function renderWorkspaceTree(summary) {
         });
         badgesWrap.append(badgeBtn);
       }
-      hierCell.append(badgesWrap);
+      hierContent.append(badgesWrap);
     }
 
     // Draw Order slot drag-and-drop & up/down move buttons (Image 3)
@@ -4832,7 +5344,7 @@ function renderWorkspaceTree(summary) {
         nudgeSlotDrawOrder(node.key, -1);
       });
       actWrap.append(upBtn, downBtn);
-      hierCell.append(actWrap);
+      hierContent.append(actWrap);
 
       row.addEventListener("dragstart", event => {
         if (!currentSummary?.editable) {
@@ -4895,7 +5407,75 @@ function renderWorkspaceTree(summary) {
     treeState.searchMatchIndex = matchesList.length ? 0 : -1;
   }
   markTreeSelection();
+  scheduleTreeHierarchyHScrollSync();
 }
+
+let treeHScrollMeasureRaf = 0;
+let treeHScrollApplyRaf = 0;
+function scheduleTreeHierarchyHScrollSync() {
+  if (treeHScrollMeasureRaf) return;
+  treeHScrollMeasureRaf = requestAnimationFrame(() => {
+    treeHScrollMeasureRaf = 0;
+    syncTreeHierarchyHScroll();
+  });
+}
+
+function syncTreeHierarchyHScroll() {
+  const tree = $("#workspaceTree");
+  const row = $("#workspaceTreeHScrollRow");
+  const track = $("#workspaceTreeHScroll");
+  const inner = $("#workspaceTreeHScrollInner");
+  if (!tree || !row || !track || !inner) return;
+  if (tree.scrollLeft !== 0) tree.scrollLeft = 0;
+  const availW = Math.max(1, tree.clientWidth - 42);
+  let maxContentW = availW;
+  const rows = tree.children;
+  for (let i = 0; i < rows.length; i += 1) {
+    const content = rows[i].lastElementChild?.firstElementChild;
+    if (content && content.scrollWidth > maxContentW) {
+      maxContentW = content.scrollWidth;
+    }
+  }
+  const overflow = Math.max(0, Math.ceil(maxContentW - availW));
+  const needsScroll = overflow > 1;
+  const wasHidden = row.classList.contains("hidden");
+  if (wasHidden !== !needsScroll) {
+    row.classList.toggle("hidden", !needsScroll);
+  }
+  if (!needsScroll) {
+    if (track.scrollLeft !== 0) track.scrollLeft = 0;
+    tree.style.setProperty("--tree-hier-scroll", "0");
+    return;
+  }
+  const trackW = Math.max(1, track.clientWidth || availW);
+  const nextWidth = `${trackW + overflow}px`;
+  if (inner.style.width !== nextWidth) {
+    inner.style.width = nextWidth;
+  }
+  const clamped = Math.min(overflow, Math.max(0, Math.round(track.scrollLeft)));
+  if (Math.abs(track.scrollLeft - clamped) > 1) {
+    track.scrollLeft = clamped;
+  }
+  tree.style.setProperty("--tree-hier-scroll", String(clamped));
+}
+
+(function bindTreeHierarchyHScroll() {
+  const tree = $("#workspaceTree");
+  const track = $("#workspaceTreeHScroll");
+  if (!tree || !track) return;
+  track.addEventListener("scroll", () => {
+    if (treeHScrollApplyRaf) return;
+    treeHScrollApplyRaf = requestAnimationFrame(() => {
+      treeHScrollApplyRaf = 0;
+      tree.style.setProperty("--tree-hier-scroll", String(Math.round(track.scrollLeft)));
+    });
+  }, { passive: true });
+  if (typeof ResizeObserver === "function") {
+    const ro = new ResizeObserver(() => scheduleTreeHierarchyHScrollSync());
+    ro.observe(tree);
+  }
+  window.addEventListener("resize", () => scheduleTreeHierarchyHScrollSync());
+})();
 
 function stepTreeSearchMatch(delta) {
   if (!treeState.searchMatches.length) return;
@@ -4908,7 +5488,7 @@ function stepTreeSearchMatch(delta) {
     r.classList.remove("search-current");
   }
   hit.row?.classList.add("search-current");
-  hit.row?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  hit.row?.scrollIntoView({ block: "nearest" });
 }
 
 function currentBone() {
@@ -5354,7 +5934,12 @@ function updateSlotEditor() {
   $("#slotAttachment").value = slot.attachment_name ?? "";
 }
 
-function renderSummary(summary) {
+function renderSummary(summary, opts = {}) {
+  const preserveTimelineTime = Boolean(opts.preserveTimelineTime);
+  const savedTimelineTime = preserveTimelineTime ? timelineCurrentTime : 0;
+  const prevSkinsSig = currentSummary?.skins
+    ? currentSummary.skins.map(s => `${s.name}:${s.attachment_count ?? 0}`).join("|")
+    : null;
   stopPreview();
   const validBones = new Set(summary.bones.map(b => b.name));
   for (const name of [...selectedBoneNames]) {
@@ -5381,6 +5966,13 @@ function renderSummary(summary) {
   const prevConstraint = editorSelection?.type === "constraint" ? editorSelection.key : selectedConstraintId;
   const prevMesh = selectedMeshId;
   currentSummary = summary;
+  invalidateSeekCache();
+  summaryBoneIndexByName = new Map();
+  if (Array.isArray(summary?.bones)) {
+    for (let i = 0; i < summary.bones.length; i += 1) {
+      summaryBoneIndexByName.set(summary.bones[i].name, i);
+    }
+  }
   timelinesByAnimation = new Map();
   if (Array.isArray(summary?.timelines)) {
     for (let i = 0; i < summary.timelines.length; i += 1) {
@@ -5417,7 +6009,12 @@ function renderSummary(summary) {
   $("#workspaceStatus").textContent = summary.editable
     ? `${versionLabel}Select bones to filter keyframes; hold Ctrl/Shift or box-drag to multi-select. Right-drag to pan, scroll to zoom. ${summary.bone_count} bones · ${summary.slot_count} slots · ${summary.textures.length} PNG.`
     : `${versionLabel}Loaded from .skel in view-only mode.`;
-  renderSkinBrowser(summary);
+  const nextSkinsSig = summary?.skins
+    ? summary.skins.map(s => `${s.name}:${s.attachment_count ?? 0}`).join("|")
+    : "";
+  if (!opts.skipSkinsIfUnchanged || prevSkinsSig !== nextSkinsSig) {
+    renderSkinBrowser(summary);
+  }
   selectedBoneName = syncSelectedKey(summary.bones, bone => bone.name, prevBone);
   selectedSlotName = syncSelectedKey(summary.slots, slot => slot.name, prevSlot);
 
@@ -5457,7 +6054,10 @@ function renderSummary(summary) {
   updateSlotEditor();
   updateConstraintEditor();
   updateMeshEditor();
-  refreshAnimationTimelines(false);
+  refreshAnimationTimelines(false, { skipTree: true });
+  if (preserveTimelineTime && poseMode === "animate") {
+    setTimelineTime(savedTimelineTime);
+  }
   renderWorkspaceTree(summary);
   $("#undoBtn").disabled = !summary.can_undo;
   $("#redoBtn").disabled = !summary.can_redo;
@@ -6146,6 +6746,8 @@ function buildPreviewAttachmentBatches(batches, draft = draftAttachmentTransform
     if (!attachmentMatchesBatch(batch, draft.slot, draft.name, draft.skin, detail)) return batch;
     return {
       ...batch,
+      _binVertBytes: null,
+      _binVertCount: undefined,
       vertices: batch.vertices.map(v => transformAttachmentPointWorld(v, draft)),
     };
   });
@@ -6485,12 +7087,287 @@ function drawMeshOverlay(context, selAtt, project, uiScale, batches = lastBatche
   }
 }
 
-function drawEditorOverlay(context, batches = lastBatches, bonesOverride = null, precomputedBones = null) {
-  viewportBones = precomputedBones ?? buildBoneWorldTransforms(bonesOverride);
+function packOverlayColorRgba(r, g, b, aFloat = 1) {
+  const aByte = Math.max(0, Math.min(255, Math.round(aFloat * 255)));
+  return (((aByte & 255) << 24) | ((b & 255) << 16) | ((g & 255) << 8) | (r & 255)) >>> 0;
+}
+
+function buildGpuMeshOverlaySpec(selAtt, project, batches) {
+  const mesh = selAtt.meshInfo;
+  const detail = findAttachmentDetail(selAtt.skin, selAtt.slot, selAtt.name);
+  const batch = batches.find(
+    b => b.is_mesh && attachmentMatchesBatch(b, selAtt.slot, selAtt.name, selAtt.skin, detail),
+  );
+  const batchVertCount = batch ? (batch._binVertCount ?? batch.vertices?.length ?? 0) : 0;
+  const batchMatchesMesh = Boolean(batch && (!mesh || !mesh.vertex_count || batchVertCount === mesh.vertex_count));
+  const edges = [];
+  const vertices = [];
+
+  if (previewing || !mesh?.editable) {
+    if (batchMatchesMesh && batch.indices.length >= 3) {
+      const bVerts = batch.vertices;
+      const edgeCol = mesh?.is_linked
+        ? packOverlayColorRgba(180, 145, 255, 0.85)
+        : packOverlayColorRgba(74, 226, 245, 0.78);
+      const fillCol = mesh?.is_linked
+        ? packOverlayColorRgba(198, 164, 255, 1)
+        : packOverlayColorRgba(84, 233, 255, 1);
+      const strokeCol = packOverlayColorRgba(18, 22, 32, 1);
+      const seen = new Set();
+      for (let i = 0; i + 2 < batch.indices.length; i += 3) {
+        const i0 = batch.indices[i];
+        const i1 = batch.indices[i + 1];
+        const i2 = batch.indices[i + 2];
+        for (const [a, b] of [[i0, i1], [i1, i2], [i2, i0]]) {
+          if (!bVerts[a] || !bVerts[b]) continue;
+          const key = a < b ? `${a}:${b}` : `${b}:${a}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          edges.push({ x0: bVerts[a].x, y0: bVerts[a].y, x1: bVerts[b].x, y1: bVerts[b].y, width: 1.15, color: edgeCol });
+        }
+      }
+      for (let i = 0; i < bVerts.length; i += 1) {
+        vertices.push({ x: bVerts[i].x, y: bVerts[i].y, radius: 3.2, strokeWidth: 1.2, fillColor: fillCol, strokeColor: strokeCol, haloColor: 0 });
+      }
+    }
+    return { edges, vertices };
+  }
+
+  const transform = getMeshWorldTransform(mesh);
+  const localVerts = computeMeshLocalVertices(mesh);
+  const hasDraftOverride = Boolean(
+    (meshEditState.draftMoves && meshEditState.draftMoves.size > 0)
+    || draftMeshVertex?.meshId === mesh.id
+    || (poseMode === "animate" && meshEditState.draftDeformMeshId === mesh.id && meshEditState.draftDeformVerts),
+  );
+  const useLiveBatch = batchMatchesMesh && !hasDraftOverride && batchVertCount === localVerts.length;
+  const bVerts = useLiveBatch ? batch.vertices : null;
+  const worldPts = new Array(localVerts.length);
+  for (let index = 0; index < localVerts.length; index += 1) {
+    const v = localVerts[index];
+    const world = useLiveBatch
+      ? { x: bVerts[index].x, y: bVerts[index].y }
+      : transformLocalPoint(transform, v[0], v[1]);
+    const screen = project(world);
+    viewportMeshVertices.push({ mesh, index, local: { x: v[0], y: v[1] }, world, screen });
+    worldPts[index] = world;
+  }
+
+  const hullCount = Math.min(mesh.hull ?? localVerts.length, localVerts.length);
+  const userEdgeKeys = new Set();
+  for (const pair of mesh.edges ?? []) {
+    const a = Math.min(pair[0], pair[1]);
+    const b = Math.max(pair[0], pair[1]);
+    userEdgeKeys.add(`${a}:${b}`);
+  }
+
+  const tris = (mesh.triangles && mesh.triangles.length >= 3)
+    ? mesh.triangles
+    : (batchMatchesMesh ? batch.indices : []);
+  if (tris.length >= 3) {
+    const autoCol = packOverlayColorRgba(68, 206, 255, 0.72);
+    const seenAuto = new Set();
+    for (let i = 0; i + 2 < tris.length; i += 3) {
+      const i0 = tris[i];
+      const i1 = tris[i + 1];
+      const i2 = tris[i + 2];
+      for (const [u, v] of [[i0, i1], [i1, i2], [i2, i0]]) {
+        if (!worldPts[u] || !worldPts[v]) continue;
+        if (isHullEdgePair(u, v, hullCount)) continue;
+        const a = Math.min(u, v);
+        const b = Math.max(u, v);
+        const key = `${a}:${b}`;
+        if (userEdgeKeys.has(key) || seenAuto.has(key)) continue;
+        seenAuto.add(key);
+        edges.push({ x0: worldPts[a].x, y0: worldPts[a].y, x1: worldPts[b].x, y1: worldPts[b].y, width: 1.15, color: autoCol });
+      }
+    }
+  }
+
+  const orangeCol = packOverlayColorRgba(255, 153, 41, 1);
+  const redCol = packOverlayColorRgba(255, 79, 94, 1);
+  for (const pair of mesh.edges ?? []) {
+    const a = worldPts[pair[0]];
+    const b = worldPts[pair[1]];
+    if (!a || !b) continue;
+    const isDelHover = activeTool === "mesh"
+      && meshEditState.subtool === "delete"
+      && meshEditState.hoverUserEdge
+      && Math.min(meshEditState.hoverUserEdge[0], meshEditState.hoverUserEdge[1]) === Math.min(pair[0], pair[1])
+      && Math.max(meshEditState.hoverUserEdge[0], meshEditState.hoverUserEdge[1]) === Math.max(pair[0], pair[1]);
+    edges.push({
+      x0: a.x,
+      y0: a.y,
+      x1: b.x,
+      y1: b.y,
+      width: isDelHover ? 2.8 : 1.9,
+      color: isDelHover ? redCol : orangeCol,
+    });
+  }
+
+  const hullCol = packOverlayColorRgba(78, 232, 108, 1);
+  const hullHoverCol = packOverlayColorRgba(224, 255, 102, 1);
+  if (hullCount >= 3) {
+    for (let i = 0; i < hullCount; i += 1) {
+      const a = worldPts[i];
+      const b = worldPts[(i + 1) % hullCount];
+      if (!a || !b) continue;
+      const isCreateHover = activeTool === "mesh"
+        && meshEditState.subtool === "create"
+        && meshEditState.hoverHullEdge?.edgeIndex === i;
+      edges.push({
+        x0: a.x,
+        y0: a.y,
+        x1: b.x,
+        y1: b.y,
+        width: isCreateHover ? 2.8 : 2.0,
+        color: isCreateHover ? hullHoverCol : hullCol,
+      });
+    }
+    if (activeTool === "mesh" && meshEditState.subtool === "create" && meshEditState.hoverHullEdge?.local) {
+      const wPt = transformLocalPoint(transform, meshEditState.hoverHullEdge.local.x, meshEditState.hoverHullEdge.local.y);
+      vertices.push({
+        x: wPt.x,
+        y: wPt.y,
+        radius: 4.8,
+        strokeWidth: 1.5,
+        fillColor: hullHoverCol,
+        strokeColor: packOverlayColorRgba(20, 34, 20, 1),
+        haloColor: 0,
+      });
+    }
+  }
+
+  const createOriginIdx = dragState?.kind === "mesh-create-edge"
+    ? dragState.fromIndex
+    : (activeTool === "mesh" && meshEditState.subtool === "create" ? meshEditState.createFromIndex : null);
+
+  const hullVertCol = packOverlayColorRgba(94, 240, 120, 1);
+  const intVertCol = packOverlayColorRgba(98, 210, 255, 1);
+  const selVertCol = packOverlayColorRgba(255, 210, 77, 1);
+  const whiteCol = packOverlayColorRgba(255, 255, 255, 1);
+  const darkStrokeCol = packOverlayColorRgba(21, 26, 34, 1);
+  const delHalo = packOverlayColorRgba(255, 79, 94, 0.34);
+  const createHalo = packOverlayColorRgba(255, 165, 56, 0.34);
+  const selHalo = packOverlayColorRgba(255, 214, 92, 0.28);
+
+  for (let index = 0; index < worldPts.length; index += 1) {
+    const wp = worldPts[index];
+    const isHull = index < hullCount;
+    const isSelected = meshEditState.selectedVertices.has(index);
+    const isDraggingVert = Boolean(
+      meshEditState.draftMoves?.has(index)
+      || (draftMeshVertex?.meshId === mesh.id && draftMeshVertex.index === index),
+    );
+    const isHover = activeTool === "mesh" && meshEditState.hoverVertex === index;
+    const isCreateOrigin = createOriginIdx === index;
+
+    let haloColor = 0;
+    if (isSelected || isCreateOrigin || (isHover && activeTool === "mesh")) {
+      haloColor = (isHover && meshEditState.subtool === "delete")
+        ? delHalo
+        : (isCreateOrigin || (isHover && meshEditState.subtool === "create"))
+          ? createHalo
+          : selHalo;
+    }
+    let fillColor = isHull ? hullVertCol : intVertCol;
+    if (isSelected || isDraggingVert) fillColor = selVertCol;
+    if (isCreateOrigin) fillColor = orangeCol;
+    if (isHover && activeTool === "mesh" && meshEditState.subtool === "delete") fillColor = redCol;
+
+    vertices.push({
+      x: wp.x,
+      y: wp.y,
+      radius: (isSelected || isDraggingVert || isCreateOrigin ? 5.2 : isHover ? 4.8 : 4.2),
+      strokeWidth: isSelected ? 1.8 : 1.4,
+      fillColor,
+      strokeColor: isSelected ? whiteCol : darkStrokeCol,
+      haloColor,
+    });
+  }
+
+  return { edges, vertices };
+}
+
+function buildGpuOverlaySpec(batches, boneTransforms, uiScale) {
+  if (!currentSummary) return null;
+  viewportBones = boneTransforms;
   viewportMeshVertices = [];
-  if (!currentSummary) return;
+
+  const selAtt = selectedMeshOverlayInfo();
+  const mesh = selAtt ? buildGpuMeshOverlaySpec(selAtt, worldToCanvas, batches) : null;
+
+  let bones = null;
+  if (workspaceOptions.bones.visible && boneTransforms.length) {
+    const unselected = [];
+    const selected = [];
+    for (let i = 0; i < boneTransforms.length; i += 1) {
+      const item = boneTransforms[i];
+      if (!isBoneVisibleInTree(item.source.name)) continue;
+      const isSel = !previewing && selectedBoneNames.has(item.source.name);
+      const rgb = parseBoneRgb(item.bone.color || item.source.color) ?? { r: 155, g: 155, b: 155, a: 1 };
+      const entry = {
+        x: item.x,
+        y: item.y,
+        endX: item.endX,
+        endY: item.endY,
+        ax1: item.a,
+        ay1: item.c,
+        ax2: item.b,
+        ay2: item.d,
+        hasLength: (item.source.length ?? 0) > 0.001,
+        isIk: Boolean(item.source.ik),
+        selected: isSel,
+        r: rgb.r,
+        g: rgb.g,
+        b: rgb.b,
+        a: rgb.a ?? 1,
+      };
+      if (isSel) selected.push(entry);
+      else unselected.push(entry);
+    }
+    bones = selected.length ? unselected.concat(selected) : unselected;
+  }
+
+  if (!mesh && (!bones || !bones.length)) return null;
+  return { uiScale, bones, mesh };
+}
+
+function drawEditorOverlay(
+  context,
+  batches = lastBatches,
+  bonesOverride = null,
+  precomputedBones = null,
+  { skipBonesAndMesh = false } = {},
+) {
+  viewportBones = precomputedBones ?? buildBoneWorldTransforms(bonesOverride);
+  if (!skipBonesAndMesh) {
+    viewportMeshVertices = [];
+  }
+  if (!currentSummary) return false;
   const project = worldToCanvas;
   const uiScale = Math.min(window.devicePixelRatio || 1, 2);
+
+  // Fast exit when GPU already rendered all bones & mesh overlays and no 2D labels/gizmos/marquees are active.
+  if (skipBonesAndMesh) {
+    const primaryBoneName = !previewing && editorSelection?.type === "bone" ? editorSelection.key : null;
+    const hasAttNames = Boolean(workspaceOptions.images.visible && workspaceOptions.images.showName && batches.length);
+    const hasBoneNames = Boolean(workspaceOptions.bones.visible && (workspaceOptions.bones.showName || Boolean(primaryBoneName)));
+    const hasBoneGizmo = Boolean(!previewing && primaryBoneName && ["rotate", "move", "scale"].includes(activeTool));
+    const hasAttGizmo = Boolean(!previewing && editorSelection?.type === "attachment" && ["rotate", "move", "scale"].includes(activeTool));
+    const hasCreateBone = Boolean(!previewing && activeTool === "create-bone" && dragState?.kind === "create-bone" && dragState.end);
+    const hasBoxSelect = Boolean(!previewing && activeTool === "select" && dragState?.kind === "box-select" && dragState.endScreen);
+    const hasMeshBoxOrDash = Boolean(
+      selectedMeshOverlayInfo()
+      && (meshEditState.boxSelect
+        || dragState?.kind === "mesh-create-edge"
+        || (activeTool === "mesh" && meshEditState.subtool === "create" && meshEditState.createFromIndex !== null)),
+    );
+    if (!hasAttNames && !hasBoneNames && !hasBoneGizmo && !hasAttGizmo && !hasCreateBone && !hasBoxSelect && !hasMeshBoxOrDash) {
+      return false;
+    }
+  }
+
   context.save();
   context.lineCap = "round";
   context.lineJoin = "round";
@@ -6501,16 +7378,17 @@ function drawEditorOverlay(context, batches = lastBatches, bonesOverride = null,
     context.lineWidth = 2.8 * uiScale;
     for (const batch of batches) {
       const label = batch.attachment_name || batch.slot_name;
-      if (!label || !batch.vertices.length) continue;
+      const verts = batch.vertices;
+      if (!label || !verts.length) continue;
       let sx = 0;
       let sy = 0;
-      for (const v of batch.vertices) {
+      for (const v of verts) {
         const p = project({ x: v.x, y: v.y });
         sx += p.x;
         sy += p.y;
       }
-      const cx = sx / batch.vertices.length;
-      const cy = sy / batch.vertices.length;
+      const cx = sx / verts.length;
+      const cy = sy / verts.length;
       context.strokeStyle = "rgba(12, 14, 20, 0.88)";
       context.strokeText(label, cx, cy);
       context.fillStyle = "#8fe8ff";
@@ -6520,22 +7398,97 @@ function drawEditorOverlay(context, batches = lastBatches, bonesOverride = null,
 
   const selAtt = selectedMeshOverlayInfo();
   if (selAtt) {
-    drawMeshOverlay(context, selAtt, project, uiScale, batches);
+    if (!skipBonesAndMesh) {
+      drawMeshOverlay(context, selAtt, project, uiScale, batches);
+    } else {
+      // Only draw dashed create-edge preview or box selection marquee in 2D when GPU rendered mesh
+      const mesh = selAtt.meshInfo;
+      if (mesh?.editable) {
+        const createOriginIdx = dragState?.kind === "mesh-create-edge"
+          ? dragState.fromIndex
+          : (activeTool === "mesh" && meshEditState.subtool === "create" ? meshEditState.createFromIndex : null);
+        if (createOriginIdx !== null) {
+          const originEntry = viewportMeshVertices.find(v => v.mesh.id === mesh.id && v.index === createOriginIdx);
+          const hoverEntry = meshEditState.hoverVertex !== null
+            ? viewportMeshVertices.find(v => v.mesh.id === mesh.id && v.index === meshEditState.hoverVertex)
+            : null;
+          const targetPt = hoverEntry?.screen || meshEditState.cursorScreen;
+          if (originEntry?.screen && targetPt) {
+            context.save();
+            context.setLineDash([5 * uiScale, 4 * uiScale]);
+            context.strokeStyle = "#ffaa33";
+            context.lineWidth = 1.8 * uiScale;
+            context.beginPath();
+            context.moveTo(originEntry.screen.x, originEntry.screen.y);
+            context.lineTo(targetPt.x, targetPt.y);
+            context.stroke();
+            context.restore();
+          }
+        }
+        if (meshEditState.boxSelect) {
+          const b = meshEditState.boxSelect;
+          const bx = Math.min(b.startScreen.x, b.curScreen.x);
+          const by = Math.min(b.startScreen.y, b.curScreen.y);
+          const bw = Math.abs(b.curScreen.x - b.startScreen.x);
+          const bh = Math.abs(b.curScreen.y - b.startScreen.y);
+          context.save();
+          context.fillStyle = "rgba(94, 240, 120, 0.14)";
+          context.strokeStyle = "rgba(110, 245, 138, 0.88)";
+          context.lineWidth = 1.2 * uiScale;
+          context.setLineDash([4 * uiScale, 3 * uiScale]);
+          context.fillRect(bx, by, bw, bh);
+          context.strokeRect(bx, by, bw, bh);
+          context.restore();
+        }
+      }
+    }
   }
 
   if (workspaceOptions.bones.visible) {
     const primaryBoneName = !previewing && editorSelection?.type === "bone" ? editorSelection.key : null;
-    for (const item of viewportBones) {
-      if (!isBoneVisibleInTree(item.source.name)) continue;
-      if (previewing || !selectedBoneNames.has(item.source.name)) {
-        drawSingleBone(context, item, project, uiScale, false, false);
-      }
-    }
-    if (!previewing) {
+    if (!skipBonesAndMesh) {
       for (const item of viewportBones) {
         if (!isBoneVisibleInTree(item.source.name)) continue;
-        if (selectedBoneNames.has(item.source.name)) {
-          drawSingleBone(context, item, project, uiScale, true, item.source.name === primaryBoneName);
+        if (previewing || !selectedBoneNames.has(item.source.name)) {
+          drawSingleBone(context, item, project, uiScale, false, false);
+        }
+      }
+      if (!previewing) {
+        for (const item of viewportBones) {
+          if (!isBoneVisibleInTree(item.source.name)) continue;
+          if (selectedBoneNames.has(item.source.name)) {
+            drawSingleBone(context, item, project, uiScale, true, item.source.name === primaryBoneName);
+          }
+        }
+      }
+    } else {
+      // GPU already drew all bone shapes; draw ONLY bone text labels and active transform gizmo on 2D canvas
+      for (const item of viewportBones) {
+        if (!isBoneVisibleInTree(item.source.name)) continue;
+        const isSel = !previewing && selectedBoneNames.has(item.source.name);
+        const isPrimary = item.source.name === primaryBoneName;
+        if ((!previewing && isPrimary) || workspaceOptions.bones.showName) {
+          const start = project({ x: item.x, y: item.y });
+          const labelX = start.x + 10 * uiScale;
+          const labelY = start.y - 8 * uiScale;
+          context.font = `${Math.round(11 * uiScale)}px Segoe UI`;
+          context.textAlign = "left";
+          context.lineWidth = 3 * uiScale;
+          context.strokeStyle = "rgba(15, 17, 22, 0.85)";
+          context.strokeText(item.source.name, labelX, labelY);
+          context.fillStyle = isSel ? "#e5ffac" : "#eef0f7";
+          context.fillText(item.source.name, labelX, labelY);
+        }
+        if (!previewing && isPrimary && ["rotate", "move", "scale"].includes(activeTool)) {
+          drawTransformGizmo(
+            context,
+            { x: item.x, y: item.y },
+            getBoneDirectionWorld(item),
+            activeTool,
+            project,
+            uiScale,
+            hoveredScaleHandle,
+          );
         }
       }
     }
@@ -6592,6 +7545,7 @@ function drawEditorOverlay(context, batches = lastBatches, bonesOverride = null,
     context.setLineDash([]);
   }
   context.restore();
+  return true;
 }
 
 function drawFrameOn(canvas, batches) {
@@ -6606,7 +7560,8 @@ function drawFrameOn(canvas, batches) {
   const boneTransforms = buildBoneWorldTransforms(poseBonesSnapshot);
   let hasBatchVerts = false;
   for (let i = 0; i < effectiveBatches.length; i += 1) {
-    if (effectiveBatches[i]?.vertices?.length) {
+    const vc = effectiveBatches[i]?._binVertCount ?? effectiveBatches[i]?.vertices?.length ?? 0;
+    if (vc > 0) {
       hasBatchVerts = true;
       break;
     }
@@ -6615,10 +7570,11 @@ function drawFrameOn(canvas, batches) {
     context.setTransform(1, 0, 0, 1, 0, 0);
     context.clearRect(0, 0, canvas.width, canvas.height);
     if (canvas === elements.workspaceCanvas) {
-      if (isDesktopEnv()) {
+      workspace2dHasContent = true;
+      if (window.spineGpuRenderer?.isActive()) {
+        window.spineGpuRenderer.clear();
+      } else if (desktopGpuState.active) {
         clearDesktopGpuCanvas();
-      } else {
-        window.spineGpuRenderer?.clear();
       }
     }
     drawEmptyPreview("Animation produced no render mesh", canvas);
@@ -6702,12 +7658,30 @@ function drawFrameOn(canvas, batches) {
     height: canvas.height,
   };
   const project = worldToCanvas;
+  const uiScale = Math.min(window.devicePixelRatio || 1, 2);
   let gpuRendered = false;
+  let gpuRenderedOverlay = false;
+
   if (canvas === elements.workspaceCanvas) {
-    if (isDesktopEnv()) {
+    if (window.spineGpuRenderer?.isActive()) {
+      const overlaySpec = buildGpuOverlaySpec(effectiveBatches, boneTransforms, uiScale);
+      gpuRendered = window.spineGpuRenderer.render(
+        effectiveBatches,
+        viewportTransform,
+        workspaceOptions.images.visible,
+        true,
+        overlaySpec,
+      );
+      gpuRenderedOverlay = Boolean(gpuRendered);
+    } else if (isDesktopEnv() && desktopGpuState.active) {
+      const overlaySpec = buildGpuOverlaySpec(effectiveBatches, boneTransforms, uiScale);
+      const desktopOverlayBatches = overlaySpec && window.spineGpuRenderer?.buildOverlayBatches
+        ? window.spineGpuRenderer.buildOverlayBatches(overlaySpec, viewportTransform)
+        : null;
       const overlayPayload = {
         batches: effectiveBatches,
         poseBones: poseBonesSnapshot,
+        gpuRenderedOverlay: Boolean(desktopOverlayBatches && desktopOverlayBatches.length > 0),
       };
       const gpuStatus = scheduleDesktopGpuRender(
         effectiveBatches,
@@ -6716,47 +7690,65 @@ function drawFrameOn(canvas, batches) {
         true,
         treeBatchesModified || effectiveBatches !== batches || batches !== lastBatches,
         overlayPayload,
+        desktopOverlayBatches,
       );
       if (gpuStatus === "deferred") {
-        // Keep the previous locked bone + attachment canvases untouched until
-        // paintDesktopGpuBuffer updates both #workspaceGpuCanvas and #workspaceCanvas atomically.
         return;
       }
       gpuRendered = Boolean(gpuStatus);
-    } else if (window.spineGpuRenderer?.isActive()) {
-      gpuRendered = window.spineGpuRenderer.render(
-        effectiveBatches,
-        viewportTransform,
-        workspaceOptions.images.visible,
-        true,
-      );
+      gpuRenderedOverlay = Boolean(gpuRendered && overlayPayload.gpuRenderedOverlay);
     }
   }
+
+  if (gpuRendered && gpuRenderedOverlay && canvas === elements.workspaceCanvas) {
+    if (workspace2dHasContent) {
+      context.setTransform(1, 0, 0, 1, 0, 0);
+      context.clearRect(0, 0, canvas.width, canvas.height);
+    }
+    let drew2d = false;
+    if (!hasBatchVerts) {
+      drawEmptyPreview("", canvas);
+      drew2d = true;
+    }
+    if (drawEditorOverlay(context, effectiveBatches, poseBonesSnapshot, boneTransforms, { skipBonesAndMesh: true })) {
+      drew2d = true;
+    }
+    workspace2dHasContent = drew2d;
+    return;
+  }
+
   context.setTransform(1, 0, 0, 1, 0, 0);
   context.clearRect(0, 0, canvas.width, canvas.height);
+  if (canvas === elements.workspaceCanvas) workspace2dHasContent = true;
   if (!gpuRendered) {
     if (canvas === elements.workspaceCanvas) {
-      if (isDesktopEnv()) {
+      if (window.spineGpuRenderer?.isActive()) {
+        window.spineGpuRenderer.clear();
+      } else if (desktopGpuState.active) {
         clearDesktopGpuCanvas();
-      } else {
-        window.spineGpuRenderer?.clear();
       }
       drawViewportAxes(context);
     }
     if (canvas !== elements.workspaceCanvas || workspaceOptions.images.visible) {
       for (const batch of effectiveBatches) {
         const image = previewTextures[batch.page_index] ?? null;
-        for (let index = 0; index + 2 < batch.indices.length; index += 3) {
-          const triangle = batch.indices.slice(index, index + 3).map(vertexIndex => batch.vertices[vertexIndex]);
-          if (triangle.some(vertex => !vertex)) continue;
-          drawTriangle(context, image, triangle, triangle.map(project));
+        const verts = batch.vertices;
+        const idxArr = batch.indices;
+        if (!verts || !idxArr) continue;
+        for (let index = 0; index + 2 < idxArr.length; index += 3) {
+          const v0 = verts[idxArr[index]];
+          const v1 = verts[idxArr[index + 1]];
+          const v2 = verts[idxArr[index + 2]];
+          if (!v0 || !v1 || !v2) continue;
+          const triangle = [v0, v1, v2];
+          drawTriangle(context, image, triangle, [project(v0), project(v1), project(v2)]);
         }
       }
     }
   }
   if (!hasBatchVerts) drawEmptyPreview("", canvas);
   if (canvas === elements.workspaceCanvas) {
-    drawEditorOverlay(context, effectiveBatches, poseBonesSnapshot, boneTransforms);
+    drawEditorOverlay(context, effectiveBatches, poseBonesSnapshot, boneTransforms, { skipBonesAndMesh: false });
   }
 }
 
@@ -6778,27 +7770,90 @@ async function loadPreviewTextures(textures) {
       image.src = texture.data_url;
     })),
   );
+  window.spineGpuRenderer?.setTextures(previewTextures);
   if (isDesktopEnv()) {
     desktopGpuState.generation += 1;
     desktopGpuState.paintedPoseRev = 0;
     desktopGpuState.lastScheduledSig = "";
-  } else {
-    window.spineGpuRenderer?.setTextures(previewTextures);
   }
 }
 
-async function renderSetupPose(input, redraw = true) {
+async function loadPreviewTexturesFromBinary(pageCount) {
+  tintedTextureCache.clear();
+  previewTextures = await Promise.all(
+    Array.from({ length: pageCount }, async (_, pageIndex) => {
+      const raw = await invoke("get_preview_texture_bin", { pageIndex });
+      const bytes = raw instanceof ArrayBuffer
+        ? new Uint8Array(raw)
+        : ArrayBuffer.isView(raw)
+          ? new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength)
+          : new Uint8Array(raw);
+      const blob = new Blob([bytes]);
+      const url = URL.createObjectURL(blob);
+      try {
+        return await new Promise((resolve, reject) => {
+          const image = new Image();
+          image.onload = () => resolve(image);
+          image.onerror = () => reject(new Error("Failed to load binary texture atlas for preview."));
+          image.src = url;
+        });
+      } finally {
+        URL.revokeObjectURL(url);
+      }
+    }),
+  );
+  window.spineGpuRenderer?.setTextures(previewTextures);
+  if (isDesktopEnv()) {
+    desktopGpuState.generation += 1;
+    desktopGpuState.paintedPoseRev = 0;
+    desktopGpuState.lastScheduledSig = "";
+  }
+}
+
+async function renderSetupPose(input, redraw = true, pageCountHint = null) {
   const atlas = selectedAtlas();
   const texKey = `${input}|${atlas || ""}`;
   const needTextures = !previewTextures.length || loadedTexturesKey !== texKey;
-  const frame = await invoke("workspace_frame", {
-    input,
-    atlas,
-    includeTextures: needTextures,
-  });
-  if (needTextures && frame.textures?.length) {
-    await loadPreviewTextures(frame.textures);
-    loadedTexturesKey = texKey;
+  const pageCount = typeof pageCountHint === "number"
+    ? pageCountHint
+    : (Array.isArray(currentSummary?.textures) ? currentSummary.textures.length : 0);
+  const useBinaryTextures = Boolean(needTextures && isDesktopEnv() && pageCount > 0);
+
+  let frame;
+  if (useBinaryTextures) {
+    try {
+      const [wsFrame] = await Promise.all([
+        invoke("workspace_frame", {
+          input,
+          atlas,
+          includeTextures: false,
+        }),
+        loadPreviewTexturesFromBinary(pageCount),
+      ]);
+      frame = wsFrame;
+      loadedTexturesKey = texKey;
+    } catch (binErr) {
+      console.warn("Binary texture fetch fallback:", binErr);
+      frame = await invoke("workspace_frame", {
+        input,
+        atlas,
+        includeTextures: true,
+      });
+      if (frame.textures?.length) {
+        await loadPreviewTextures(frame.textures);
+        loadedTexturesKey = texKey;
+      }
+    }
+  } else {
+    frame = await invoke("workspace_frame", {
+      input,
+      atlas,
+      includeTextures: needTextures,
+    });
+    if (needTextures && frame.textures?.length) {
+      await loadPreviewTextures(frame.textures);
+      loadedTexturesKey = texKey;
+    }
   }
   if (frame.bones) syncSummaryBones(frame.bones);
   if (activeSkinNames.size > 0) {
@@ -6838,10 +7893,22 @@ async function previewTick(timestamp) {
     lastPreviewTick = timestamp;
     const gen = previewGeneration;
     try {
-      const frame = await invoke("next_preview_frame", { delta });
-      if (!previewing || gen !== previewGeneration) return;
-      if (frame?.bones) syncSummaryBones(frame.bones);
-      drawFrame(frame.batches);
+      let drawn = false;
+      if (isDesktopEnv()) {
+        const raw = await invoke("next_preview_frame_bin", { delta });
+        if (!previewing || gen !== previewGeneration) return;
+        const decoded = decodeBinaryScrubFrame(raw);
+        if (decoded) {
+          drawFrame(decoded.batches);
+          drawn = true;
+        }
+      }
+      if (!drawn) {
+        const frame = await invoke("next_preview_frame", { delta });
+        if (!previewing || gen !== previewGeneration) return;
+        if (frame?.bones) syncSummaryBones(frame.bones);
+        drawFrame(frame.batches);
+      }
       const anim = elements.workspaceAnimation.value;
       const animTimelines = getAnimationTimelines(anim);
       const { lastKeyTime, animDuration } = lastKeyframeInfo(anim, animTimelines);
@@ -8274,6 +9341,7 @@ function initDockedPanels() {
 
   function closeViewsMenu() {
     viewsMenuPopover?.classList.add("hidden");
+    viewsMenuBtn?.classList.remove("open");
     viewsMenuBtn?.setAttribute("aria-expanded", "false");
   }
 
@@ -8289,6 +9357,12 @@ function initDockedPanels() {
     const dockId = findDockOfView(key);
     layout.active[dockId] = key;
     applyLayout();
+    if (key === "tree" && workspaceTreeNeedsRefresh && currentSummary) {
+      workspaceTreeNeedsRefresh = false;
+      requestAnimationFrame(() => {
+        if (currentSummary) renderWorkspaceTree(currentSummary);
+      });
+    }
   }
 
   function closeView(key) {
@@ -8787,7 +9861,6 @@ function initDockedPanels() {
     }
   }
 
-  $("#collapseTimelineBtn")?.addEventListener("click", () => minimizeView("timeline"));
   minAllBtn?.addEventListener("click", toggleMinimizeAllViews);
   $("#viewsResetLayoutBtn")?.addEventListener("click", () => {
     closeViewsMenu();
@@ -8802,6 +9875,7 @@ function initDockedPanels() {
     if (opening && viewsMenuPopover) {
       renderTopbarViewsControls();
       viewsMenuPopover.classList.remove("hidden");
+      viewsMenuBtn.classList.add("open");
       viewsMenuBtn.setAttribute("aria-expanded", "true");
     } else {
       closeViewsMenu();
@@ -8909,34 +9983,68 @@ function initDockedPanels() {
 
 initDockedPanels();
 
-async function handleUndo() {
-  if (!currentSummary?.can_undo) return;
+let undoRedoBusy = false;
+const undoRedoQueue = [];
+
+async function runUndoRedoStep(direction) {
+  const isUndo = direction === "undo";
+  if (isUndo ? !currentSummary?.can_undo : !currentSummary?.can_redo) return;
+  const isAnimate = Boolean(
+    poseMode === "animate" && elements.workspaceAnimation?.value && elements.workspaceAnimation.value !== "__new__",
+  );
+  const activeAnim = isAnimate ? elements.workspaceAnimation.value : null;
+  const keepTime = isAnimate ? timelineCurrentTime : null;
   try {
-    const summary = await invoke("undo_spine", {
+    const res = await invoke(isUndo ? "undo_spine_fast" : "redo_spine_fast", {
       input: requireInput(),
       atlas: selectedAtlas(),
+      animation: activeAnim,
+      time: keepTime,
     });
-    renderSummary(summary);
-    await refreshWorkspacePose(summary.source);
-    setMessage("Undone.");
+    if (!res?.summary) return;
+    invalidateSeekCache();
+    // Apply pose & draw immediately on GPU before secondary UI panel updates for instant feel.
+    if (res.bones) {
+      if (Array.isArray(res.summary.bones) && res.summary.bones.length === res.bones.length) {
+        res.summary.bones = res.bones;
+      }
+      lastPoseBones = res.bones;
+    }
+    lastBatches = res.batches || [];
+    renderSummary(res.summary, {
+      preserveTimelineTime: isAnimate,
+      skipSkinsIfUnchanged: true,
+    });
+    drawFrame(lastBatches);
+    setMessage(isUndo ? "Undone." : "Redone.");
   } catch (error) {
     setMessage(String(error), true);
   }
 }
 
-async function handleRedo() {
-  if (!currentSummary?.can_redo) return;
-  try {
-    const summary = await invoke("redo_spine", {
-      input: requireInput(),
-      atlas: selectedAtlas(),
-    });
-    renderSummary(summary);
-    await refreshWorkspacePose(summary.source);
-    setMessage("Redone.");
-  } catch (error) {
-    setMessage(String(error), true);
+async function enqueueUndoRedo(direction) {
+  if (undoRedoBusy) {
+    if (undoRedoQueue.length < 8) undoRedoQueue.push(direction);
+    return;
   }
+  undoRedoBusy = true;
+  try {
+    await runUndoRedoStep(direction);
+    while (undoRedoQueue.length > 0) {
+      const next = undoRedoQueue.shift();
+      await runUndoRedoStep(next);
+    }
+  } finally {
+    undoRedoBusy = false;
+  }
+}
+
+function handleUndo() {
+  return enqueueUndoRedo("undo");
+}
+
+function handleRedo() {
+  return enqueueUndoRedo("redo");
 }
 
 $("#undoBtn").addEventListener("click", handleUndo);
@@ -9068,11 +10176,16 @@ $(".layer-timeline")?.addEventListener("scroll", () => {
   });
 }, { passive: true });
 if ($(".layer-timeline") && typeof ResizeObserver !== "undefined") {
+  let timelineResizeRaf = 0;
   new ResizeObserver(() => {
-    if (poseMode === "animate" && currentSummary) {
-      lastTimelineRulerWindow = null;
-      renderVisibleRulerAndGuides(timelineMetrics(), true);
-    }
+    if (timelineResizeRaf) return;
+    timelineResizeRaf = requestAnimationFrame(() => {
+      timelineResizeRaf = 0;
+      if (poseMode === "animate" && currentSummary) {
+        lastTimelineRulerWindow = null;
+        renderVisibleRulerAndGuides(timelineMetrics(), true);
+      }
+    });
   }).observe($(".layer-timeline"));
 }
 $(".layer-timeline")?.addEventListener("wheel", event => {
@@ -9142,7 +10255,7 @@ document.addEventListener("pointermove", event => {
       const targetAnchorFrame = Math.max(0, keyDragState.anchorOrigFrame + deltaFrames);
       $("#timelineTime").textContent = keyDragState.movingItems.length > 1
         ? `Move ${keyDragState.movingItems.length} keys (${deltaFrames >= 0 ? "+" : ""}${deltaFrames}f → F${targetAnchorFrame})`
-        : `Frame ${targetAnchorFrame} / ${totalFrames}`;
+        : `${targetAnchorFrame} / ${totalFrames}`;
     }
     return;
   }
@@ -9266,8 +10379,7 @@ document.addEventListener("pointerup", event => {
   if (timelineMarqueeState) {
     finishTimelineMarquee(event, false);
   }
-  timelineScrubbing = false;
-  timelineScrubTrack = null;
+  finishTimelineScrub();
 });
 document.addEventListener("pointercancel", event => {
   if (keyDragState) {
@@ -9279,8 +10391,7 @@ document.addEventListener("pointercancel", event => {
   if (timelineMarqueeState) {
     finishTimelineMarquee(event, true);
   }
-  timelineScrubbing = false;
-  timelineScrubTrack = null;
+  finishTimelineScrub();
 });
 document.addEventListener("keydown", event => {
   const boneModalOpen = !$("#boneCreateModal")?.classList.contains("hidden");
@@ -9713,7 +10824,7 @@ elements.previewToggle.addEventListener("click", async () => {
 function loadDesktopRendererMode() {
   try {
     const v = localStorage.getItem(DESKTOP_RENDERER_STORAGE_KEY);
-    if (v === "vulkan" || v === "opengl" || v === "auto") return v;
+    if (v === "auto" || v === "webgpu" || v === "webgl" || v === "vulkan" || v === "opengl" || v === "2d") return v;
   } catch {}
   return "auto";
 }
@@ -9727,14 +10838,18 @@ function saveDesktopRendererMode(mode) {
 function getRendererModeOptions() {
   return isDesktopEnv()
     ? [
-        { value: "auto", label: "Auto" },
-        { value: "vulkan", label: "Vulkan" },
-        { value: "opengl", label: "OpenGL" },
+        { value: "auto", label: "Auto (GPU)" },
+        { value: "webgpu", label: "WebGPU (Direct GPU)" },
+        { value: "webgl", label: "WebGL (Direct GPU)" },
+        { value: "vulkan", label: "Vulkan (Native)" },
+        { value: "opengl", label: "OpenGL (Native)" },
+        { value: "2d", label: "Canvas 2D (CPU)" },
       ]
     : [
-        { value: "auto", label: "Auto" },
+        { value: "auto", label: "Auto (GPU)" },
         { value: "webgpu", label: "WebGPU" },
         { value: "webgl", label: "WebGL" },
+        { value: "2d", label: "Canvas 2D (CPU)" },
       ];
 }
 
@@ -9845,18 +10960,28 @@ function paintDesktopGpuBuffer(rawBuffer, gen, renderedVt = null, overlay = null
   }
   applyDesktopGpuViewportTransform(viewportTransform);
 
-  // Repaint bone/mesh overlay on #workspaceCanvas synchronously in the exact same frame
-  // right after #workspaceGpuCanvas receives its matching attachment buffer.
+  // Repaint lightweight 2D labels/gizmos on #workspaceCanvas synchronously right after
+  // #workspaceGpuCanvas receives its matching buffer.
   const wsCanvas = elements.workspaceCanvas;
   const activeOverlay = overlay || desktopGpuState.lastPaintedOverlay;
   if (wsCanvas && currentInputPath.trim() && viewportTransform && activeOverlay) {
     const wsCtx = wsCanvas.getContext("2d");
     if (wsCtx) {
-      wsCtx.setTransform(1, 0, 0, 1, 0, 0);
-      wsCtx.clearRect(0, 0, wsCanvas.width, wsCanvas.height);
-      const vertsCount = activeOverlay.batches?.reduce((sum, b) => sum + (b.vertices?.length || 0), 0) || 0;
-      if (!vertsCount) drawEmptyPreview("", wsCanvas);
-      drawEditorOverlay(wsCtx, activeOverlay.batches, activeOverlay.poseBones);
+      const skipGeo = Boolean(activeOverlay.gpuRenderedOverlay);
+      if (!skipGeo || workspace2dHasContent) {
+        wsCtx.setTransform(1, 0, 0, 1, 0, 0);
+        wsCtx.clearRect(0, 0, wsCanvas.width, wsCanvas.height);
+      }
+      const vertsCount = activeOverlay.batches?.reduce((sum, b) => sum + (b._binVertCount ?? b.vertices?.length ?? 0), 0) || 0;
+      let drew2d = false;
+      if (!vertsCount) {
+        drawEmptyPreview("", wsCanvas);
+        drew2d = true;
+      }
+      if (drawEditorOverlay(wsCtx, activeOverlay.batches, activeOverlay.poseBones, null, { skipBonesAndMesh: skipGeo })) {
+        drew2d = true;
+      }
+      workspace2dHasContent = !skipGeo || drew2d;
     }
   }
 }
@@ -9879,6 +11004,7 @@ async function flushDesktopGpuQueue() {
         showImages: job.showImages,
         showAxes: job.showAxes,
         batches: job.batches,
+        overlayBatches: job.overlayBatches,
       });
       desktopGpuState.inFlightPose = false;
       paintDesktopGpuBuffer(raw, job.gen, job.canvasVt, job.overlay, job.poseRev);
@@ -9913,11 +11039,11 @@ function sanitizeBatchesForDesktopGpu(batches) {
       v: Number(v.v) || 0,
       color: ((v.color ?? 0xffffffff) >>> 0),
     })),
-    indices: (b.indices || []).map(i => (i >>> 0) & 0xffff),
+    indices: Array.from(b.indices || [], i => (i >>> 0) & 0xffff),
   }));
 }
 
-function scheduleDesktopGpuRender(batches, vt, showImages, showAxes, isDraft = false, overlay = null) {
+function scheduleDesktopGpuRender(batches, vt, showImages, showAxes, isDraft = false, overlay = null, overlayBatches = null) {
   if (!desktopGpuState.active || !currentInputPath.trim() || !vt) return false;
   const poseBonesRef = lastPoseBones ?? currentSummary?.bones ?? null;
   const poseChanged = Boolean(
@@ -9948,7 +11074,9 @@ function scheduleDesktopGpuRender(batches, vt, showImages, showAxes, isDraft = f
   const gpuH = Math.max(1, Math.round(vt.height * resFactor));
   const gpuScale = vt.scale * (gpuW / Math.max(1, vt.width));
 
-  const sig = `${gpuW}x${gpuH}|${vt.centerX.toFixed(3)}|${vt.centerY.toFixed(3)}|${vt.scale.toFixed(6)}|${showImages ? 1 : 0}|${showAxes ? 1 : 0}|${desktopGpuState.batchRev}|${desktopGpuState.poseRev || 0}|${desktopGpuState.generation}|${isDraft ? 1 : 0}`;
+  const ovVertsCount = overlayBatches?.reduce((s, b) => s + (b.vertices?.length || 0), 0) || 0;
+  const ovStateSig = `${selectedBoneName || ""}:${[...selectedBoneNames].join(",")}:${selectedSlotName || ""}:${activeTool}:${workspaceOptions.bones.visible ? 1 : 0}:${draftMeshVertex ? `${draftMeshVertex.index}:${draftMeshVertex.x.toFixed(2)},${draftMeshVertex.y.toFixed(2)}` : ""}`;
+  const sig = `${gpuW}x${gpuH}|${vt.centerX.toFixed(3)}|${vt.centerY.toFixed(3)}|${vt.scale.toFixed(6)}|${showImages ? 1 : 0}|${showAxes ? 1 : 0}|${desktopGpuState.batchRev}|${desktopGpuState.poseRev || 0}|${desktopGpuState.generation}|${isDraft ? 1 : 0}|ov:${ovVertsCount}|${ovStateSig}`;
   const hasAttachments = Boolean(showImages && batches && batches.length > 0);
   const waitingForPosePaint = hasAttachments && (
     poseChanged
@@ -9978,6 +11106,7 @@ function scheduleDesktopGpuRender(batches, vt, showImages, showAxes, isDraft = f
     showImages: Boolean(showImages),
     showAxes: Boolean(showAxes),
     batches: isDraft ? sanitizeBatchesForDesktopGpu(batches) : null,
+    overlayBatches: overlayBatches && overlayBatches.length ? overlayBatches : null,
     poseChanged: keepPendingPoseChanged,
     poseRev: nextPoseRev,
     overlay,
@@ -10002,8 +11131,8 @@ function resizeWorkspaceCanvas() {
   if (elements.workspaceCanvas.width === width && elements.workspaceCanvas.height === height) return;
   elements.workspaceCanvas.width = width;
   elements.workspaceCanvas.height = height;
-  if (!isDesktopEnv()) {
-    window.spineGpuRenderer?.resize(width, height);
+  if (window.spineGpuRenderer?.isActive()) {
+    window.spineGpuRenderer.resize(width, height);
   }
   drawFrame(lastBatches);
 }
@@ -10011,15 +11140,81 @@ function resizeWorkspaceCanvas() {
 async function initViewportGpuRenderer(mode = null) {
   const badge = $("#rendererActiveBadge");
   const infoEl = $("#settingsRendererInfo");
+  const labelMap = { webgpu: "WebGPU", webgl2: "WebGL2", webgl: "WebGL", "2d": "2D" };
 
   if (isDesktopEnv()) {
     const saved = loadDesktopRendererMode();
-    const pref = mode === "vulkan" || mode === "opengl" || mode === "auto" ? mode : saved;
+    const validModes = ["auto", "webgpu", "webgl", "vulkan", "opengl", "2d"];
+    const pref = validModes.includes(mode) ? mode : saved;
     desktopGpuState.modePreference = pref;
     saveDesktopRendererMode(pref);
     syncRendererModeOptions(pref);
+
+    // Explicit Canvas 2D mode
+    if (pref === "2d") {
+      window.spineGpuRenderer?.disable();
+      desktopGpuState.active = false;
+      desktopGpuState.activeBackend = "2d";
+      clearDesktopGpuCanvas();
+      $("#workspaceGpuCanvas")?.classList.add("hidden");
+      if (badge) badge.textContent = "2D";
+      if (infoEl) infoEl.textContent = "(Canvas 2D — CPU)";
+      drawFrame(lastBatches);
+      return;
+    }
+
+    // Direct zero-readback WebGPU / WebGL2 path (fastest on hardware GPU!)
+    const tryDirectGpu = pref === "auto" || pref === "webgpu" || pref === "webgl";
+    if (tryDirectGpu && window.spineGpuRenderer) {
+      desktopGpuState.active = false;
+      clearDesktopGpuCanvas();
+      const directMode = pref === "auto" ? "auto" : pref;
+      const result = await window.spineGpuRenderer.init(directMode, {
+        persist: false,
+        requireHardware: pref === "auto",
+      });
+      if (result.activeBackend !== "2d") {
+        desktopGpuState.activeBackend = result.activeBackend;
+        desktopGpuState.adapterName = result.adapterName || "";
+        const activeLabel = labelMap[result.activeBackend] ?? "GPU";
+        if (badge) badge.textContent = activeLabel;
+        if (infoEl) {
+          const desc = [activeLabel, "Direct GPU", result.adapterName].filter(Boolean).join(" — ");
+          infoEl.textContent = `(${desc})`;
+        }
+        window.spineGpuRenderer.resize(elements.workspaceCanvas.width, elements.workspaceCanvas.height);
+        if (previewTextures.length) window.spineGpuRenderer.setTextures(previewTextures);
+        drawFrame(lastBatches);
+        if (result.warning && (pref === "webgpu" || pref === "webgl")) {
+          setMessage(result.warning);
+        }
+        return;
+      }
+      if (pref === "webgpu" || pref === "webgl") {
+        desktopGpuState.activeBackend = "2d";
+        if (badge) badge.textContent = "2D";
+        if (infoEl) infoEl.textContent = "(Canvas 2D fallback)";
+        drawFrame(lastBatches);
+        if (result.warning) setMessage(result.warning, true);
+        return;
+      }
+    }
+
+    // Native Rust wgpu Vulkan / OpenGL path (explicit Vulkan/OpenGL or Auto fallback)
+    window.spineGpuRenderer?.disable();
+    const nativePref = pref === "vulkan" || pref === "opengl" ? pref : "auto";
     try {
-      const info = await invoke("init_desktop_renderer", { mode: pref });
+      const info = await invoke("init_desktop_renderer", { mode: nativePref });
+      const prevCanvas = $("#workspaceGpuCanvas");
+      if (prevCanvas) {
+        const fresh = document.createElement("canvas");
+        fresh.id = "workspaceGpuCanvas";
+        fresh.className = "workspace-gpu-canvas";
+        fresh.width = Math.max(1, elements.workspaceCanvas.width);
+        fresh.height = Math.max(1, elements.workspaceCanvas.height);
+        fresh.setAttribute("aria-hidden", "true");
+        prevCanvas.replaceWith(fresh);
+      }
       desktopGpuState.active = true;
       desktopGpuState.activeBackend = info?.activeBackend || "vulkan";
       desktopGpuState.adapterName = info?.adapterName || "";
@@ -10033,14 +11228,8 @@ async function initViewportGpuRenderer(mode = null) {
           .join(" — ");
         infoEl.textContent = gpuDesc ? `(${gpuDesc})` : "";
       }
-      const gpuCanvas = $("#workspaceGpuCanvas");
-      if (gpuCanvas) {
-        gpuCanvas.width = Math.max(1, elements.workspaceCanvas.width);
-        gpuCanvas.height = Math.max(1, elements.workspaceCanvas.height);
-        gpuCanvas.classList.remove("hidden");
-      }
       drawFrame(lastBatches);
-      if (info?.warning && (pref === "vulkan" || pref === "opengl")) {
+      if (info?.warning && (nativePref === "vulkan" || nativePref === "opengl")) {
         setMessage(info.warning);
       }
     } catch (error) {
@@ -10051,7 +11240,7 @@ async function initViewportGpuRenderer(mode = null) {
       clearDesktopGpuCanvas();
       $("#workspaceGpuCanvas")?.classList.add("hidden");
       drawFrame(lastBatches);
-      setMessage(`Failed to initialize Desktop OpenGL/Vulkan (${error}) — using Canvas 2D fallback.`, true);
+      setMessage(`Failed to initialize Desktop GPU renderer (${error}) — using Canvas 2D fallback.`, true);
     }
     return;
   }
@@ -10064,22 +11253,33 @@ async function initViewportGpuRenderer(mode = null) {
     return;
   }
   const result = await window.spineGpuRenderer.init(webPref);
-  const labelMap = { webgpu: "WebGPU", webgl2: "WebGL2", webgl: "WebGL", "2d": "2D" };
   const activeLabel = labelMap[result.activeBackend] ?? "2D";
   if (badge) badge.textContent = activeLabel;
-  if (infoEl) infoEl.textContent = `(Active: ${activeLabel})`;
-  window.spineGpuRenderer.resize(elements.workspaceCanvas.width, elements.workspaceCanvas.height);
-  if (previewTextures.length) window.spineGpuRenderer.setTextures(previewTextures);
+  if (infoEl) {
+    const desc = [activeLabel, result.adapterName].filter(Boolean).join(" — ");
+    infoEl.textContent = `(Active: ${desc})`;
+  }
+  if (result.activeBackend !== "2d") {
+    window.spineGpuRenderer.resize(elements.workspaceCanvas.width, elements.workspaceCanvas.height);
+    if (previewTextures.length) window.spineGpuRenderer.setTextures(previewTextures);
+  }
   drawFrame(lastBatches);
   if (result.warning && (webPref === "webgpu" || webPref === "webgl")) {
     setMessage(result.warning);
   }
 }
 
-new ResizeObserver(() => {
-  resizeWorkspaceCanvas();
-  if (typeof applyToolbarLayoutSettings === "function") applyToolbarLayoutSettings();
-}).observe(elements.workspaceCanvas);
+{
+  let canvasResizeRaf = 0;
+  new ResizeObserver(() => {
+    if (canvasResizeRaf) return;
+    canvasResizeRaf = requestAnimationFrame(() => {
+      canvasResizeRaf = 0;
+      resizeWorkspaceCanvas();
+      if (typeof applyToolbarLayoutSettings === "function") applyToolbarLayoutSettings();
+    });
+  }).observe(elements.workspaceCanvas);
+}
 window.addEventListener("resize", () => {
   resizeWorkspaceCanvas();
   if (typeof applyToolbarLayoutSettings === "function") applyToolbarLayoutSettings();
@@ -10833,6 +12033,7 @@ function closeHeaderPopovers() {
   $("#treeOptionsPopover")?.classList.add("hidden");
   $("#treeOptionsMenuBtn")?.setAttribute("aria-expanded", "false");
   $("#viewsMenuPopover")?.classList.add("hidden");
+  $("#viewsMenuBtn")?.classList.remove("open");
   $("#viewsMenuBtn")?.setAttribute("aria-expanded", "false");
   $("#spineViewTabMenu")?.classList.add("hidden");
   $("#graphPresetsPopover")?.classList.add("hidden");
@@ -10908,9 +12109,11 @@ const EXPORT_SELECT_DROPDOWNS = [
   ["#settingsMsaaMenu", "#settingsMsaaBtn"],
 ];
 
+const UPGRADED_SPINE_DROPDOWNS = [];
+
 function closeExportSelectDropdown(menuSel, btnSel) {
-  const menu = $(menuSel);
-  const btn = $(btnSel);
+  const menu = typeof menuSel === "string" ? $(menuSel) : menuSel;
+  const btn = typeof btnSel === "string" ? $(btnSel) : btnSel;
   if (menu && !menu.classList.contains("hidden")) {
     menu.classList.add("hidden");
     btn?.classList.remove("open");
@@ -10919,21 +12122,197 @@ function closeExportSelectDropdown(menuSel, btnSel) {
 }
 
 function closeAllExportSelectDropdowns(exceptMenuSel = null) {
+  const exceptEl = typeof exceptMenuSel === "string" ? $(exceptMenuSel) : exceptMenuSel;
   for (const [menuSel, btnSel] of EXPORT_SELECT_DROPDOWNS) {
-    if (menuSel !== exceptMenuSel) closeExportSelectDropdown(menuSel, btnSel);
+    const m = $(menuSel);
+    if (m !== exceptEl) closeExportSelectDropdown(m, $(btnSel));
+  }
+  for (const entry of UPGRADED_SPINE_DROPDOWNS) {
+    if (entry.menu !== exceptEl) closeExportSelectDropdown(entry.menu, entry.btn);
   }
 }
 
 function toggleExportSelectDropdown(menuSel, btnSel) {
-  const menu = $(menuSel);
-  const btn = $(btnSel);
+  const menu = typeof menuSel === "string" ? $(menuSel) : menuSel;
+  const btn = typeof btnSel === "string" ? $(btnSel) : btnSel;
   if (!menu || !btn) return;
   const openMenu = menu.classList.contains("hidden");
-  closeAllExportSelectDropdowns(openMenu ? menuSel : null);
+  closeAllExportSelectDropdowns(openMenu ? menu : null);
   menu.classList.toggle("hidden", !openMenu);
   btn.classList.toggle("open", openMenu);
   btn.setAttribute("aria-expanded", String(openMenu));
 }
+
+function positionFloatingSpineSelectMenu(btn, menu) {
+  const rect = btn.getBoundingClientRect();
+  const margin = 8;
+  const minW = Math.max(112, Math.round(rect.width));
+  menu.style.minWidth = `${minW}px`;
+  menu.style.maxWidth = `${Math.max(minW, window.innerWidth - margin * 2)}px`;
+  menu.style.left = `${Math.round(rect.left)}px`;
+  menu.style.top = `${Math.round(rect.bottom + 2)}px`;
+  const mRect = menu.getBoundingClientRect();
+  let left = rect.left;
+  let top = rect.bottom + 2;
+  if (left + mRect.width > window.innerWidth - margin) {
+    left = Math.max(margin, window.innerWidth - margin - mRect.width);
+  }
+  if (top + mRect.height > window.innerHeight - margin) {
+    const above = rect.top - mRect.height - 2;
+    top = above >= margin ? above : Math.max(margin, window.innerHeight - margin - mRect.height);
+  }
+  menu.style.left = `${Math.round(left)}px`;
+  menu.style.top = `${Math.round(top)}px`;
+}
+
+function upgradeNativeSelectToSpineDropdown(selectEl) {
+  if (!selectEl || selectEl.dataset.spineSelectUpgraded === "1") return null;
+  selectEl.dataset.spineSelectUpgraded = "1";
+
+  const wrap = document.createElement("div");
+  wrap.className = "spine-select-wrap";
+  if (selectEl.classList.contains("compact")) wrap.classList.add("compact");
+  if (selectEl.classList.contains("grow")) wrap.classList.add("grow");
+
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "spine-select-btn";
+  btn.setAttribute("aria-expanded", "false");
+  btn.setAttribute("aria-haspopup", "listbox");
+  if (selectEl.id) btn.dataset.forSelect = selectEl.id;
+  if (selectEl.title) btn.title = selectEl.title;
+  if (selectEl.getAttribute("aria-label")) {
+    btn.setAttribute("aria-label", selectEl.getAttribute("aria-label"));
+  }
+
+  const labelSpan = document.createElement("span");
+  labelSpan.className = "spine-select-btn-label";
+  btn.append(labelSpan);
+
+  const menu = document.createElement("div");
+  menu.className = "spine-select-menu spine-select-menu-floating hidden";
+  menu.setAttribute("role", "listbox");
+  if (selectEl.id) menu.dataset.forSelect = selectEl.id;
+
+  wrap.append(btn);
+  selectEl.classList.add("spine-native-select-hidden");
+  selectEl.insertAdjacentElement("afterend", wrap);
+  document.body.append(menu);
+
+  const syncFromSelect = () => {
+    const opts = Array.from(selectEl.options);
+    const curVal = selectEl.value;
+    const activeOpt = opts.find(o => o.value === curVal) || opts[selectEl.selectedIndex] || opts[0];
+    labelSpan.textContent = activeOpt ? activeOpt.textContent : "";
+    btn.disabled = Boolean(selectEl.disabled);
+    menu.replaceChildren();
+    for (const opt of opts) {
+      const item = document.createElement("button");
+      item.type = "button";
+      item.className = "spine-select-opt";
+      if (opt.value === curVal) item.classList.add("selected");
+      item.textContent = opt.textContent;
+      item.disabled = Boolean(opt.disabled);
+      item.addEventListener("click", ev => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        const changed = selectEl.value !== opt.value;
+        if (nativeValDesc && nativeValDesc.set) {
+          nativeValDesc.set.call(selectEl, opt.value);
+        } else {
+          selectEl.value = opt.value;
+        }
+        syncFromSelect();
+        closeExportSelectDropdown(menu, btn);
+        if (changed) {
+          selectEl.dispatchEvent(new Event("change", { bubbles: true }));
+        } else {
+          // Ensure radio buttons wrapped around single-selects activate even when re-picking current item
+          const parentRadio = selectEl.closest("label.gif-radio-select")?.querySelector('input[type="radio"]');
+          if (parentRadio && !parentRadio.checked) {
+            parentRadio.checked = true;
+            selectEl.dispatchEvent(new Event("change", { bubbles: true }));
+          }
+        }
+      });
+      menu.append(item);
+    }
+  };
+
+  // Intercept programmatic `.value = ...` writes so the custom button stays 100% synced
+  const nativeValDesc = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value");
+  if (nativeValDesc && nativeValDesc.get && nativeValDesc.set) {
+    Object.defineProperty(selectEl, "value", {
+      configurable: true,
+      get() {
+        return nativeValDesc.get.call(this);
+      },
+      set(v) {
+        nativeValDesc.set.call(this, v);
+        syncFromSelect();
+      },
+    });
+  }
+
+  btn.addEventListener("click", ev => {
+    ev.preventDefault();
+    ev.stopPropagation();
+    const opening = menu.classList.contains("hidden");
+    closeAllExportSelectDropdowns(opening ? menu : null);
+    if (opening) {
+      syncFromSelect();
+      menu.classList.remove("hidden");
+      btn.classList.add("open");
+      btn.setAttribute("aria-expanded", "true");
+      positionFloatingSpineSelectMenu(btn, menu);
+    } else {
+      closeExportSelectDropdown(menu, btn);
+    }
+  });
+
+  selectEl.addEventListener("change", syncFromSelect);
+  if (typeof MutationObserver === "function") {
+    new MutationObserver(syncFromSelect).observe(selectEl, {
+      childList: true,
+      subtree: true,
+      characterData: true,
+      attributes: true,
+      attributeFilter: ["disabled", "label"],
+    });
+  }
+
+  syncFromSelect();
+  const entry = { selectEl, wrap, btn, menu, sync: syncFromSelect };
+  UPGRADED_SPINE_DROPDOWNS.push(entry);
+  return entry;
+}
+
+(function initExportSpineDropdowns() {
+  const ids = [
+    "#exportPackMode",
+    "#htmlAnimSelect",
+    "#htmlSkinSelect",
+    "#htmlWcFit",
+    "#gifAnimSelect",
+    "#gifSkinSelect",
+    "#gifOutputType",
+    "#gifMsaa",
+    "#gifSizeMode",
+    "#mediaEncoding",
+  ];
+  for (const sel of ids) {
+    const el = $(sel);
+    if (el) upgradeNativeSelectToSpineDropdown(el);
+  }
+  window.addEventListener("resize", () => closeAllExportSelectDropdowns());
+  $("#exportModal .export-options-pane")?.addEventListener("scroll", () => {
+    for (const entry of UPGRADED_SPINE_DROPDOWNS) {
+      if (!entry.menu.classList.contains("hidden")) {
+        positionFloatingSpineSelectMenu(entry.btn, entry.menu);
+      }
+    }
+  }, { passive: true });
+})();
 
 function normalizeExportVersion(raw) {
   const trimmed = String(raw || "").trim();
@@ -11670,6 +13049,156 @@ function applyGifSettings(g) {
   syncGifDynamicLabels();
 }
 
+function currentHtmlExportType() {
+  const checked = document.querySelector('input[name="htmlExportType"]:checked');
+  return checked?.value === "webcomponents" ? "webcomponents" : "player";
+}
+
+function populateHtmlSelectors() {
+  const animSel = $("#htmlAnimSelect");
+  if (animSel) {
+    const prev = animSel.value;
+    animSel.replaceChildren();
+    const anims = currentSummary?.animations ?? [];
+    if (!anims.length) {
+      const opt = document.createElement("option");
+      opt.value = "";
+      opt.textContent = "<none>";
+      animSel.append(opt);
+    } else {
+      for (const anim of anims) {
+        const opt = document.createElement("option");
+        opt.value = anim.name;
+        opt.textContent = anim.name;
+        animSel.append(opt);
+      }
+      const preferred = (prev && anims.some(a => a.name === prev))
+        ? prev
+        : (elements.workspaceAnimation?.value && anims.some(a => a.name === elements.workspaceAnimation.value))
+          ? elements.workspaceAnimation.value
+          : anims[0].name;
+      animSel.value = preferred;
+    }
+  }
+
+  const skinSel = $("#htmlSkinSelect");
+  if (skinSel) {
+    const prev = skinSel.value;
+    skinSel.replaceChildren();
+    const noneOpt = document.createElement("option");
+    noneOpt.value = "";
+    noneOpt.textContent = "<none>";
+    skinSel.append(noneOpt);
+    const skins = currentSummary?.skins ?? [];
+    for (const sk of skins) {
+      const opt = document.createElement("option");
+      opt.value = sk.name;
+      opt.textContent = sk.name;
+      skinSel.append(opt);
+    }
+    if (prev && skins.some(s => s.name === prev)) {
+      skinSel.value = prev;
+    } else {
+      skinSel.value = "";
+    }
+  }
+
+  const outInput = $("#htmlOutputFile");
+  if (outInput && !outInput.value.trim()) {
+    const rawSource = currentSummary?.source || currentInputPath || "skeleton";
+    const stem = rawSource.split(/[\\/]/).pop()?.replace(/\.[^.]+$/, "") || "skeleton";
+    const baseDir = ($("#exportOutputFolder")?.value.trim() || defaultOutputDir || getRecentFolders("spineToolkitRecentExportFolders")[0] || "").replace(/[\\/]+$/, "");
+    if (baseDir) {
+      const sep = baseDir.includes("\\") ? "\\" : "/";
+      outInput.value = `${baseDir}${sep}${stem}.html`;
+    } else {
+      outInput.value = `./${stem}.html`;
+    }
+  }
+}
+
+function syncHtmlExportUi() {
+  const mode = currentHtmlExportType();
+  const isWc = mode === "webcomponents";
+  $("#htmlShowControlsWrap")?.classList.toggle("hidden", isWc);
+  $("#htmlWcClipWrap")?.classList.toggle("hidden", !isWc);
+  $("#htmlWcDragWrap")?.classList.toggle("hidden", !isWc);
+  $("#htmlWcInteractiveWrap")?.classList.toggle("hidden", !isWc);
+  $("#htmlWcAutoBoundsWrap")?.classList.toggle("hidden", !isWc);
+  $("#htmlWcLayoutLbl")?.classList.toggle("hidden", !isWc);
+  $("#htmlWcLayoutRow")?.classList.toggle("hidden", !isWc);
+
+  const bgColor = $("#htmlBgColor")?.value || "#000000";
+  const swatch = $("#htmlBgSwatch");
+  if (swatch) swatch.style.backgroundColor = bgColor;
+  $("#htmlBgSwatchWrap")?.classList.toggle("is-transparent", Boolean($("#htmlTransparentBg")?.checked));
+}
+
+function collectHtmlSettings() {
+  const skinMode = document.querySelector('input[name="htmlSkinMode"]:checked')?.value === "single"
+    ? "single"
+    : "current";
+  const rawScale = Number($("#htmlWcScale")?.value);
+  const wcScale = Number.isFinite(rawScale) && rawScale > 0 ? Math.max(0.05, Math.min(10, rawScale)) : 1;
+  return {
+    htmlType: currentHtmlExportType(),
+    animation: $("#htmlAnimSelect")?.value || "",
+    skinMode,
+    skinName: $("#htmlSkinSelect")?.value || "",
+    outputPath: $("#htmlOutputFile")?.value.trim() || "",
+    showControls: $("#htmlShowControls") ? Boolean($("#htmlShowControls").checked) : true,
+    debug: Boolean($("#htmlDebug")?.checked),
+    backgroundColor: $("#htmlBgColor")?.value || "#000000",
+    transparentBackground: Boolean($("#htmlTransparentBg")?.checked),
+    warnings: $("#htmlWarnings") ? Boolean($("#htmlWarnings").checked) : true,
+    exportAll: Boolean($("#htmlExportAll")?.checked),
+    wcFit: $("#htmlWcFit")?.value || "contain",
+    wcScale,
+    wcClip: Boolean($("#htmlWcClip")?.checked),
+    wcDrag: Boolean($("#htmlWcDrag")?.checked),
+    wcInteractive: Boolean($("#htmlWcInteractive")?.checked),
+    wcAutoCalculateBounds: Boolean($("#htmlWcAutoBounds")?.checked),
+  };
+}
+
+function applyHtmlSettings(h) {
+  if (!h || typeof h !== "object") return;
+  if (h.htmlType === "player" || h.htmlType === "webcomponents") {
+    const r = document.querySelector(`input[name="htmlExportType"][value="${h.htmlType}"]`);
+    if (r) r.checked = true;
+  }
+  if (typeof h.animation === "string" && $("#htmlAnimSelect") && [...$("#htmlAnimSelect").options].some(o => o.value === h.animation)) {
+    $("#htmlAnimSelect").value = h.animation;
+  }
+  if (h.skinMode === "current" || h.skinMode === "single") {
+    const r = document.querySelector(`input[name="htmlSkinMode"][value="${h.skinMode}"]`);
+    if (r) r.checked = true;
+  }
+  if (typeof h.skinName === "string" && $("#htmlSkinSelect") && [...$("#htmlSkinSelect").options].some(o => o.value === h.skinName)) {
+    $("#htmlSkinSelect").value = h.skinName;
+  }
+  if (typeof h.outputPath === "string" && h.outputPath.trim() && $("#htmlOutputFile")) {
+    $("#htmlOutputFile").value = h.outputPath;
+  }
+  if (typeof h.showControls === "boolean" && $("#htmlShowControls")) $("#htmlShowControls").checked = h.showControls;
+  if (typeof h.debug === "boolean" && $("#htmlDebug")) $("#htmlDebug").checked = h.debug;
+  if (typeof h.backgroundColor === "string" && $("#htmlBgColor")) $("#htmlBgColor").value = h.backgroundColor;
+  if (typeof h.transparentBackground === "boolean" && $("#htmlTransparentBg")) $("#htmlTransparentBg").checked = h.transparentBackground;
+  if (typeof h.warnings === "boolean" && $("#htmlWarnings")) $("#htmlWarnings").checked = h.warnings;
+  if (typeof h.exportAll === "boolean" && $("#htmlExportAll")) $("#htmlExportAll").checked = h.exportAll;
+  if (typeof h.wcFit === "string" && $("#htmlWcFit") && [...$("#htmlWcFit").options].some(o => o.value === h.wcFit)) {
+    $("#htmlWcFit").value = h.wcFit;
+  }
+  if (typeof h.wcScale === "number" && Number.isFinite(h.wcScale) && h.wcScale > 0 && $("#htmlWcScale")) {
+    $("#htmlWcScale").value = String(h.wcScale);
+  }
+  if (typeof h.wcClip === "boolean" && $("#htmlWcClip")) $("#htmlWcClip").checked = h.wcClip;
+  if (typeof h.wcDrag === "boolean" && $("#htmlWcDrag")) $("#htmlWcDrag").checked = h.wcDrag;
+  if (typeof h.wcInteractive === "boolean" && $("#htmlWcInteractive")) $("#htmlWcInteractive").checked = h.wcInteractive;
+  if (typeof h.wcAutoCalculateBounds === "boolean" && $("#htmlWcAutoBounds")) $("#htmlWcAutoBounds").checked = h.wcAutoCalculateBounds;
+  syncHtmlExportUi();
+}
+
 function syncExportModalUi() {
   exportVersion = normalizeExportVersion(exportVersion);
 
@@ -11691,9 +13220,12 @@ function syncExportModalUi() {
   const prevType = lastExportDataType;
   const dtype = currentExportDataType();
   const isJson = dtype === "json";
+  const isHtml = dtype === "html";
   const isMedia = isMediaExportType(dtype);
   $("#exportDialogCard")?.classList.toggle("is-gif", isMedia);
-  $("#exportDataForm")?.classList.toggle("hidden", isMedia);
+  $("#exportDialogCard")?.classList.toggle("is-html", isHtml);
+  $("#exportDataForm")?.classList.toggle("hidden", isMedia || isHtml);
+  $("#exportHtmlForm")?.classList.toggle("hidden", !isHtml);
   $("#exportGifForm")?.classList.toggle("hidden", !isMedia);
   if (isMedia) {
     $("#exportPackInfo")?.classList.add("hidden");
@@ -11714,13 +13246,20 @@ function syncExportModalUi() {
     }
   } else {
     setGifPreviewOpen(false);
+    if (isHtml) {
+      $("#exportPackInfo")?.classList.add("hidden");
+      populateHtmlSelectors();
+      syncHtmlExportUi();
+    }
   }
   $("#exportPaneTitle").textContent = isMedia
     ? getMediaMeta(dtype).title
-    : (isJson ? "Export JSON" : "Export Binary");
+    : isHtml
+      ? "Export HTML"
+      : (isJson ? "Export JSON" : "Export Binary");
   $("#exportFormatLabel")?.classList.toggle("hidden", !isJson);
   $("#exportFormatRow")?.classList.toggle("hidden", !isJson);
-  if (!isMedia && !exportExtCustom) {
+  if (!isMedia && !isHtml && !exportExtCustom) {
     $("#exportExtensionInput").value = isJson ? ".json" : ".skel";
   }
   const fmtLbl = $("#exportJsonFormatLabel");
@@ -11754,13 +13293,14 @@ function collectExportSettings() {
     packMode: $("#exportPackMode")?.value || "attachments",
     packSettings: { ...texturePackSettings },
     openAfter: Boolean($("#exportOpenAfter")?.checked),
+    html: collectHtmlSettings(),
     gif: collectGifSettings(),
   };
 }
 
 function applyExportSettings(cfg, markVersionManual = false) {
   if (!cfg || typeof cfg !== "object") return;
-  if (cfg.type === "json" || cfg.type === "binary" || isMediaExportType(cfg.type)) {
+  if (cfg.type === "json" || cfg.type === "binary" || cfg.type === "html" || isMediaExportType(cfg.type)) {
     const radio = document.querySelector(`input[name="exportDataType"][value="${cfg.type}"]`);
     if (radio) radio.checked = true;
   }
@@ -11784,13 +13324,15 @@ function applyExportSettings(cfg, markVersionManual = false) {
   if (typeof cfg.animCleanup === "boolean" && $("#exportAnimCleanup")) $("#exportAnimCleanup").checked = cfg.animCleanup;
   if (typeof cfg.warnings === "boolean" && $("#exportWarnings")) $("#exportWarnings").checked = cfg.warnings;
   if (typeof cfg.packAtlas === "boolean" && $("#exportPackAtlas")) $("#exportPackAtlas").checked = cfg.packAtlas;
-  if (typeof cfg.packMode === "string" && $("#exportPackMode")) $("#exportPackMode").value = cfg.packMode;
+  if (typeof cfg.packMode === "string" && $("#exportPackMode")) {
+    $("#exportPackMode").value = cfg.packMode === "all" ? "image_folder" : cfg.packMode;
+  }
   if (cfg.packSettings && typeof cfg.packSettings === "object") {
     texturePackSettings = { ...defaultTexturePackSettings(), ...cfg.packSettings };
     saveTexturePackSettings();
-    updateExportPackSummaryTag();
   }
   if (typeof cfg.openAfter === "boolean" && $("#exportOpenAfter")) $("#exportOpenAfter").checked = cfg.openAfter;
+  if (cfg.html) applyHtmlSettings(cfg.html);
   if (cfg.gif) applyGifSettings(cfg.gif);
   syncExportModalUi();
 }
@@ -11804,6 +13346,7 @@ function openExportModal() {
     gifPreviewState.frameCache.clear();
   }
   populateGifSelectors();
+  populateHtmlSelectors();
   if (!exportSettingsInitialized) {
     exportSettingsInitialized = true;
     try {
@@ -11832,6 +13375,7 @@ function closeExportModal() {
   setGifPreviewOpen(false);
   closeAllExportSelectDropdowns();
   $("#exportRecentMenu")?.classList.add("hidden");
+  $("#htmlRecentMenu")?.classList.add("hidden");
   $("#gifRecentMenu")?.classList.add("hidden");
   $("#exportModal")?.classList.add("hidden");
 }
@@ -11864,7 +13408,7 @@ document.addEventListener("pointerdown", event => {
       btn?.setAttribute("aria-expanded", "false");
     }
   }
-  if (!event.target.closest(".spine-select-wrap")) {
+  if (!event.target.closest(".spine-select-wrap, .spine-select-menu")) {
     closeAllExportSelectDropdowns();
   }
   if (!event.target.closest("#importRecentMenu, #importRecentBtn")) {
@@ -11875,6 +13419,9 @@ document.addEventListener("pointerdown", event => {
   }
   if (!event.target.closest("#gifRecentMenu, #gifRecentBtn")) {
     $("#gifRecentMenu")?.classList.add("hidden");
+  }
+  if (!event.target.closest("#htmlRecentMenu, #htmlRecentBtn")) {
+    $("#htmlRecentMenu")?.classList.add("hidden");
   }
 });
 
@@ -11979,6 +13526,42 @@ $("#exportRecentBtn")?.addEventListener("click", event => {
   });
 });
 
+// Export HTML Form listeners
+for (const radio of document.querySelectorAll('input[name="htmlExportType"]')) {
+  radio.addEventListener("change", syncHtmlExportUi);
+}
+$("#htmlSkinSelect")?.addEventListener("change", () => {
+  const r = document.querySelector('input[name="htmlSkinMode"][value="single"]');
+  if (r) r.checked = true;
+});
+$("#htmlBgColor")?.addEventListener("input", syncHtmlExportUi);
+$("#htmlBgColor")?.addEventListener("change", syncHtmlExportUi);
+$("#htmlTransparentBg")?.addEventListener("change", syncHtmlExportUi);
+$("#htmlPackSettingsBtn")?.addEventListener("click", () => openPackSettingsModal(false));
+$("#htmlBrowseBtn")?.addEventListener("click", async () => {
+  const current = $("#htmlOutputFile")?.value.trim() || "";
+  const rawSource = currentSummary?.source || currentInputPath || "skeleton";
+  const stem = rawSource.split(/[\\/]/).pop()?.replace(/\.[^.]+$/, "") || "skeleton";
+  let selected = null;
+  if (typeof save === "function") {
+    selected = await save({
+      filters: [{ name: "HTML Document", extensions: ["html", "htm"] }],
+      defaultPath: current || `${stem}.html`,
+    });
+  } else {
+    selected = await open({ directory: true, multiple: false });
+  }
+  if (selected && $("#htmlOutputFile")) {
+    $("#htmlOutputFile").value = selected;
+  }
+});
+$("#htmlRecentBtn")?.addEventListener("click", event => {
+  event.stopPropagation();
+  showRecentFolderMenu($("#htmlRecentMenu"), "spineToolkitRecentHtmlOutputs", path => {
+    if ($("#htmlOutputFile")) $("#htmlOutputFile").value = path;
+  });
+});
+
 const TP_STORAGE_KEY = "spineToolkitTexturePackSettingsV1";
 function defaultTexturePackSettings() {
   return {
@@ -12029,21 +13612,6 @@ let texturePackSettings = (() => {
 })();
 function saveTexturePackSettings() {
   try { localStorage.setItem(TP_STORAGE_KEY, JSON.stringify(texturePackSettings)); } catch {}
-  updateExportPackSummaryTag();
-}
-function updateExportPackSummaryTag() {
-  const tag = $("#exportPackSummaryTag");
-  if (!tag) return;
-  if (!texturePackSettings.repack) {
-    tag.textContent = "Copy";
-    return;
-  }
-  const bits = [texturePackSettings.packing];
-  if (texturePackSettings.pot) bits.push("POT");
-  if (texturePackSettings.premultiplyAlpha) bits.push("PMA");
-  else if (texturePackSettings.bleed) bits.push("Bleed");
-  if (Math.abs((texturePackSettings.scale || 1) - 1) > 1e-4) bits.push(`${texturePackSettings.scale}x`);
-  tag.textContent = `Repack (${bits.join(" · ")})`;
 }
 let packSettingsModalOpen = false;
 function syncTexturePackModalUi() {
@@ -12084,7 +13652,6 @@ function syncTexturePackModalUi() {
   if ($("#tpFlattenPaths")) $("#tpFlattenPaths").checked = Boolean(s.flattenPaths);
   if ($("#tpCombineSubdirs")) $("#tpCombineSubdirs").checked = Boolean(s.combineSubdirectories);
   if ($("#tpUseIndexes")) $("#tpUseIndexes").checked = Boolean(s.useIndexes);
-  updateExportPackSummaryTag();
 }
 function readTexturePackModalUi() {
   const num = (id, fallback, min, max) => {
@@ -12238,7 +13805,6 @@ $("#tpRunUnpackBtn")?.addEventListener("click", async () => {
     showTpStatus(String(err), true);
   }
 });
-updateExportPackSummaryTag();
 
 $("#exportSavePresetBtn")?.addEventListener("click", async () => {
   const settings = collectExportSettings();
@@ -13149,8 +14715,13 @@ $("#gifBgColor")?.addEventListener("change", () => {
   const frameTrack = frameSlider?.querySelector(".spine-slider-track");
 
   if (stage && typeof ResizeObserver !== "undefined") {
+    let gifStageResizeRaf = 0;
     new ResizeObserver(() => {
-      if (gifPreviewState.open) renderGifPreviewCanvas();
+      if (gifStageResizeRaf) return;
+      gifStageResizeRaf = requestAnimationFrame(() => {
+        gifStageResizeRaf = 0;
+        if (gifPreviewState.open) renderGifPreviewCanvas();
+      });
     }).observe(stage);
   }
 
@@ -13519,6 +15090,53 @@ $("#exportConfirmBtn")?.addEventListener("click", async () => {
       return;
     }
 
+    if (cfg.type === "html") {
+      const h = cfg.html;
+      if (!h.outputPath) {
+        setMessage("Please choose an Output file for HTML export.", true);
+        $("#htmlOutputFile")?.focus();
+        return;
+      }
+      setBusy(true);
+      const modeLabel = h.htmlType === "webcomponents" ? "Web Components" : "Player";
+      setMessage(`Exporting HTML (${modeLabel} / 4.3.26)...`);
+      const result = await invoke("export_html", {
+        options: {
+          input,
+          atlas: selectedAtlas(),
+          outputPath: h.outputPath,
+          htmlType: h.htmlType,
+          animation: h.animation || null,
+          skinMode: h.skinMode,
+          skinName: h.skinName || null,
+          showControls: h.showControls,
+          debug: h.debug,
+          backgroundColor: h.backgroundColor,
+          transparentBackground: h.transparentBackground,
+          warnings: h.warnings,
+          exportAll: h.exportAll,
+          openAfterExport: cfg.openAfter,
+          packSettings: texturePackSettings,
+          wcFit: h.wcFit,
+          wcScale: h.wcScale,
+          wcClip: h.wcClip,
+          wcDrag: h.wcDrag,
+          wcInteractive: h.wcInteractive,
+          wcAutoCalculateBounds: h.wcAutoCalculateBounds,
+        },
+      });
+      pushRecentFolder("spineToolkitRecentHtmlOutputs", h.outputPath);
+      try {
+        localStorage.setItem("spineToolkitLastExportSettings", JSON.stringify(cfg));
+      } catch {
+        // ignore
+      }
+      closeExportModal();
+      const warnNote = result?.warnings?.length ? ` (${result.warnings.join(" ")})` : "";
+      setMessage(`Exported HTML (${modeLabel} / 4.3.26) -> ${result?.files?.[0] || h.outputPath}.${warnNote}`);
+      return;
+    }
+
     if (!cfg.outputDir) {
       setMessage("Please select an Output folder.", true);
       $("#exportOutputFolder")?.focus();
@@ -13801,8 +15419,13 @@ function openAnimationRecycledMenu() {
     return;
   }
   closeHeaderPopovers();
+  // Portal popover to document.body so dock stacking contexts & resize bars never paint over it.
+  if (menu.parentElement !== document.body) {
+    document.body.appendChild(menu);
+  }
   state.open = true;
   if (filter) filter.value = "";
+  $("#workspaceAnimationClearBtn")?.classList.add("hidden");
   applyAnimationRecycledFilter("");
   menu.classList.remove("hidden");
   trigger.classList.add("open");
@@ -13844,7 +15467,23 @@ $("#workspaceAnimViewport")?.addEventListener("scroll", () => {
 }, { passive: true });
 
 $("#workspaceAnimationFilter")?.addEventListener("input", event => {
-  applyAnimationRecycledFilter(event.target.value);
+  const val = event.target.value;
+  $("#workspaceAnimationClearBtn")?.classList.toggle("hidden", !val);
+  applyAnimationRecycledFilter(val);
+  const viewport = $("#workspaceAnimViewport");
+  if (viewport) viewport.scrollTop = 0;
+  renderRecycledAnimationRows();
+});
+
+$("#workspaceAnimationClearBtn")?.addEventListener("click", event => {
+  event.stopPropagation();
+  const filter = $("#workspaceAnimationFilter");
+  if (filter) {
+    filter.value = "";
+    filter.focus();
+  }
+  $("#workspaceAnimationClearBtn")?.classList.add("hidden");
+  applyAnimationRecycledFilter("");
   const viewport = $("#workspaceAnimViewport");
   if (viewport) viewport.scrollTop = 0;
   renderRecycledAnimationRows();
@@ -13891,7 +15530,10 @@ $("#workspaceAnimationMenu")?.addEventListener("keydown", event => {
 document.addEventListener("pointerdown", event => {
   const state = getAnimRecycledState();
   if (!state.open) return;
-  if (!event.target.closest("#workspaceAnimationPicker")) {
+  if (
+    !event.target.closest("#workspaceAnimationPicker")
+    && !event.target.closest("#workspaceAnimationMenu")
+  ) {
     closeAnimationRecycledMenu();
   }
 });
@@ -16648,9 +18290,14 @@ window.addEventListener("resize", () => {
   }
 
   if (typeof ResizeObserver !== "undefined" && $("#graphCanvasWrap")) {
+    let graphResizeRaf = 0;
     new ResizeObserver(() => {
-      if (isGraphTabVisible()) renderGraphView(true);
-      else graphState.dirty = true;
+      if (graphResizeRaf) return;
+      graphResizeRaf = requestAnimationFrame(() => {
+        graphResizeRaf = 0;
+        if (isGraphTabVisible()) renderGraphView(true);
+        else graphState.dirty = true;
+      });
     }).observe($("#graphCanvasWrap"));
   }
 
@@ -16850,11 +18497,22 @@ function syncMemoryLimitEnforcement() {
   }
 }
 
+let lastSyncedConsoleVisible = null;
+function syncConsoleVisibility() {
+  if (!isDesktopEnv()) return;
+  const visible = Boolean(appSettings.showConsole);
+  if (lastSyncedConsoleVisible === visible) return;
+  lastSyncedConsoleVisible = visible;
+  invoke("set_console_visible", { visible }).catch(() => {});
+}
+
 function applyAppSettings() {
   if (!isDesktopEnv()) {
     appSettings.autoBackupMinutes = 0;
+    appSettings.showConsole = false;
   }
   syncMemoryLimitEnforcement();
+  syncConsoleVisibility();
   document.body.classList.toggle("smooth-scroll-enabled", Boolean(appSettings.smoothScrolling));
   applyToolbarLayoutSettings();
   applyViewportBackgroundSettings();
@@ -16953,6 +18611,14 @@ function syncSettingsModalUi() {
     memInput.disabled = !desktop || !memEnabled;
     updateSpineSliderVisual(memSlider);
   }
+  const showConsoleRow = $("#settingsShowConsoleRow");
+  showConsoleRow?.classList.toggle("hidden", !desktop);
+  const showConsoleEl = $("#settingsShowConsole");
+  if (showConsoleEl) {
+    showConsoleEl.checked = desktop && Boolean(appSettings.showConsole);
+    showConsoleEl.disabled = !desktop;
+  }
+
   const memUnitBtn = $("#settingsMemoryUnitBtn");
   if (memUnitBtn) {
     memUnitBtn.disabled = !desktop || !memEnabled;
@@ -17232,6 +18898,15 @@ for (const opt of document.querySelectorAll("button[data-memory-unit]")) {
     closeExportSelectDropdown("#settingsMemoryUnitMenu", "#settingsMemoryUnitBtn");
   });
 }
+$("#settingsShowConsole")?.addEventListener("change", () => {
+  if (!isDesktopEnv()) {
+    syncSettingsModalUi();
+    return;
+  }
+  appSettings.showConsole = Boolean($("#settingsShowConsole").checked);
+  applyAppSettings();
+  syncSettingsModalUi();
+});
 $("#settingsDeleteConfirm")?.addEventListener("change", () => {
   appSettings.deleteConfirmation = Boolean($("#settingsDeleteConfirm").checked);
   applyAppSettings();
@@ -17330,9 +19005,14 @@ $("#settingsShowFps")?.addEventListener("change", () => {
 // Forward uncaught frontend errors into `This_is.log` on Desktop PC
 if (isDesktopEnv()) {
   window.addEventListener("error", ev => {
+    const msg = String(ev.message || "");
+    if (/ResizeObserver loop/i.test(msg)) {
+      ev.preventDefault();
+      return;
+    }
     invoke("append_app_log_entry", {
       level: "ERROR",
-      message: `Frontend error: ${ev.message || "unknown"} (${ev.filename || ""}:${ev.lineno || 0})`,
+      message: `Frontend error: ${msg || "unknown"} (${ev.filename || ""}:${ev.lineno || 0})`,
     }).catch(() => {});
   });
   window.addEventListener("unhandledrejection", ev => {
@@ -17621,12 +19301,24 @@ syncSettingsModalUi();
   });
 
   if (typeof ResizeObserver !== "undefined") {
+    let modalClampRaf = 0;
+    const pendingCards = new Set();
     const ro = new ResizeObserver(entries => {
       for (const entry of entries) {
         if (entry.target.classList.contains("is-modal-moved")) {
-          clampModalCardToWindow(entry.target);
+          pendingCards.add(entry.target);
         }
       }
+      if (!pendingCards.size || modalClampRaf) return;
+      modalClampRaf = requestAnimationFrame(() => {
+        modalClampRaf = 0;
+        for (const card of pendingCards) {
+          if (card.classList.contains("is-modal-moved")) {
+            clampModalCardToWindow(card);
+          }
+        }
+        pendingCards.clear();
+      });
     });
     for (const modal of document.querySelectorAll(".spine-modal")) {
       const card = getModalCard(modal);
@@ -17647,4 +19339,154 @@ syncSettingsModalUi();
       }).observe(modal, { attributes: true, attributeFilter: ["class"] });
     }
   }
+})();
+
+// ── Global Spine-style Hover Tipbox (replaces native OS title tooltip with animated white pop-up) ──
+(function initGlobalSpineTipbox() {
+  const tipEl = document.createElement("div");
+  tipEl.id = "spineHoverTipbox";
+  tipEl.className = "spine-hover-tipbox hidden";
+  tipEl.setAttribute("role", "tooltip");
+  document.body.appendChild(tipEl);
+
+  let activeTarget = null;
+  let showTimer = 0;
+  let hideTimer = 0;
+  let lastShownAt = 0;
+
+  function extractTipText(el) {
+    if (!el || el.nodeType !== 1) return "";
+    if (el.hasAttribute("title")) {
+      const raw = el.getAttribute("title") || "";
+      el.removeAttribute("title");
+      if (raw.trim()) {
+        el.dataset.spineTip = raw;
+      } else {
+        delete el.dataset.spineTip;
+      }
+    }
+    return (el.dataset.spineTip || "").trim();
+  }
+
+  function findTipOwner(startNode) {
+    let el = startNode?.nodeType === 1 ? startNode : startNode?.parentElement;
+    while (el && el !== document.body && el !== document.documentElement) {
+      if (el.hasAttribute("title") || el.dataset?.spineTip) {
+        const text = extractTipText(el);
+        if (text) return { el, text };
+      }
+      el = el.parentElement;
+    }
+    return null;
+  }
+
+  function positionTipbox(targetEl) {
+    if (!targetEl || !targetEl.isConnected) return;
+    const rect = targetEl.getBoundingClientRect();
+    const tipW = tipEl.offsetWidth;
+    const tipH = tipEl.offsetHeight;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const gap = 7;
+
+    let placeBelow = false;
+    let top = rect.top - tipH - gap;
+    if (top < 6) {
+      const belowTop = rect.bottom + gap;
+      if (belowTop + tipH <= vh - 6 || (vh - rect.bottom) >= rect.top) {
+        top = Math.min(vh - tipH - 6, belowTop);
+        placeBelow = true;
+      } else {
+        top = 6;
+      }
+    }
+    let left = rect.left + (rect.width - tipW) * 0.5;
+    left = Math.max(6, Math.min(vw - tipW - 6, left));
+
+    tipEl.classList.toggle("tip-below", placeBelow);
+    tipEl.style.left = `${Math.round(left)}px`;
+    tipEl.style.top = `${Math.round(top)}px`;
+  }
+
+  function hideTipbox(immediate = false) {
+    if (showTimer) {
+      clearTimeout(showTimer);
+      showTimer = 0;
+    }
+    activeTarget = null;
+    if (tipEl.classList.contains("hidden")) return;
+    tipEl.classList.remove("visible");
+    if (hideTimer) clearTimeout(hideTimer);
+    if (immediate) {
+      tipEl.classList.add("hidden");
+      hideTimer = 0;
+    } else {
+      hideTimer = setTimeout(() => {
+        hideTimer = 0;
+        if (!tipEl.classList.contains("visible")) {
+          tipEl.classList.add("hidden");
+        }
+      }, 150);
+    }
+  }
+
+  function showTipboxNow(targetEl, text) {
+    if (!targetEl || !targetEl.isConnected || !text) {
+      hideTipbox(true);
+      return;
+    }
+    if (hideTimer) {
+      clearTimeout(hideTimer);
+      hideTimer = 0;
+    }
+    tipEl.textContent = text;
+    tipEl.classList.remove("hidden");
+    tipEl.classList.remove("visible");
+    positionTipbox(targetEl);
+    // Force reflow so the pop-up scale/rise transition plays cleanly every time.
+    void tipEl.offsetWidth;
+    tipEl.classList.add("visible");
+    lastShownAt = performance.now();
+  }
+
+  document.addEventListener("pointerover", event => {
+    if (event.buttons) return;
+    const hit = findTipOwner(event.target);
+    if (!hit) {
+      if (activeTarget) hideTipbox();
+      return;
+    }
+    if (activeTarget === hit.el && tipEl.classList.contains("visible") && tipEl.textContent === hit.text) {
+      return;
+    }
+    activeTarget = hit.el;
+    if (showTimer) {
+      clearTimeout(showTimer);
+      showTimer = 0;
+    }
+    const warm = (performance.now() - lastShownAt) < 420;
+    const delay = warm ? 70 : 240;
+    const targetRef = hit.el;
+    const tipText = hit.text;
+    showTimer = setTimeout(() => {
+      showTimer = 0;
+      if (activeTarget !== targetRef) return;
+      const latestText = extractTipText(targetRef) || tipText;
+      showTipboxNow(targetRef, latestText);
+    }, delay);
+  }, true);
+
+  document.addEventListener("pointerout", event => {
+    if (!activeTarget) return;
+    const nextOwner = findTipOwner(event.relatedTarget);
+    if (!nextOwner || nextOwner.el !== activeTarget) {
+      hideTipbox();
+    }
+  }, true);
+
+  document.addEventListener("pointerdown", () => hideTipbox(true), true);
+  document.addEventListener("wheel", () => hideTipbox(true), { capture: true, passive: true });
+  document.addEventListener("scroll", () => hideTipbox(true), { capture: true, passive: true });
+  document.addEventListener("keydown", () => hideTipbox(true), true);
+  window.addEventListener("blur", () => hideTipbox(true));
 })();
