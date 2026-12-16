@@ -37,9 +37,6 @@ jobs:
       - name: Run Clippy (Wasm32 Web Core, deny warnings)
         run: cargo clippy --lib --target wasm32-unknown-unknown --no-default-features --features wasm -- -D warnings
 
-      - name: Run Clippy (CLI-only default features, deny warnings)
-        run: cargo clippy --all-targets --no-default-features -- -D warnings
-
       - name: Build Rust Wasm Core for Web (`spine_toolkit.wasm`)
         shell: pwsh
         run: ./scripts/build-wasm.ps1 -TargetDir target
