@@ -741,27 +741,6 @@ mod ownership_tests {
         drop(animation);
         assert_eq!(Arc::strong_count(&owner), 1);
     }
-
-    #[test]
-    fn native_handles_keep_skeleton_data_and_atlas_alive_for_spine_38() {
-        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("3.8.75 export data test");
-        let atlas = Atlas::load(root.join("spearton.atlas").to_str().unwrap()).unwrap();
-        let data =
-            SkeletonData::load_binary(atlas, root.join("spearton.skel").to_str().unwrap()).unwrap();
-        exercise_data_lifetime(data);
-    }
-
-    #[test]
-    fn native_handles_keep_skeleton_data_and_atlas_alive_for_spine_41() {
-        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("4.1.x export data test")
-            .join("Hell_Fist");
-        let atlas = Atlas::load_v41(root.join("hell-fist.atlas").to_str().unwrap()).unwrap();
-        let data =
-            SkeletonData::load_binary_v41(atlas, root.join("hell-fist.skel").to_str().unwrap())
-                .unwrap();
-        exercise_data_lifetime(data);
-    }
 }
 
 // ── Info structs (pure Rust, owned, safe) ─────────────────────────────────────

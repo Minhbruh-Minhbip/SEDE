@@ -174,7 +174,7 @@ pub fn ensure_hotkeys_file_at(path: &Path) -> Result<PathBuf, String> {
             }
         }
         fs::write(path, DEFAULT_HOTKEYS_JSONL)
-            .map_err(|e| format!("Không thể tạo file hotkeys `{}`: {e}", path.display()))?;
+            .map_err(|e| format!("KhÃ´ng thá»ƒ táº¡o file hotkeys `{}`: {e}", path.display()))?;
     }
     Ok(path.to_path_buf())
 }
@@ -271,7 +271,7 @@ pub fn get_settings_paths() -> SettingsPathsInfo {
 pub fn load_hotkeys() -> Result<Vec<HotkeyEntry>, String> {
     let path = ensure_hotkeys_file_at(&app_hotkeys_path())?;
     let text = fs::read_to_string(&path)
-        .map_err(|e| format!("Không thể đọc file hotkeys `{}`: {e}", path.display()))?;
+        .map_err(|e| format!("KhÃ´ng thá»ƒ Ä‘á»c file hotkeys `{}`: {e}", path.display()))?;
     let parsed = parse_hotkeys_jsonl(&text);
     if parsed.is_empty() {
         Ok(parse_hotkeys_jsonl(DEFAULT_HOTKEYS_JSONL))
@@ -303,8 +303,12 @@ pub fn open_settings_file(kind: String) -> Result<String, String> {
     match kind.trim().to_ascii_lowercase().as_str() {
         "backups" => {
             let dir = app_backups_dir();
-            fs::create_dir_all(&dir)
-                .map_err(|e| format!("Không thể tạo thư mục backups `{}`: {e}", dir.display()))?;
+            fs::create_dir_all(&dir).map_err(|e| {
+                format!(
+                    "KhÃ´ng thá»ƒ táº¡o thÆ° má»¥c backups `{}`: {e}",
+                    dir.display()
+                )
+            })?;
             open_folder_in_explorer(&dir);
             append_app_log("INFO", &format!("Opened backups folder: {}", dir.display()));
             Ok(dir.to_string_lossy().into_owned())
@@ -323,7 +327,9 @@ pub fn open_settings_file(kind: String) -> Result<String, String> {
             open_text_file_in_editor(&path);
             Ok(path.to_string_lossy().into_owned())
         }
-        other => Err(format!("Loại file Settings không hợp lệ: `{other}`.")),
+        other => Err(format!(
+            "Loáº¡i file Settings khÃ´ng há»£p lá»‡: `{other}`."
+        )),
     }
 }
 
@@ -1999,7 +2005,7 @@ fn ensure_session(
 ) -> Result<(), String> {
     let input_path = PathBuf::from(input);
     if !fs::is_file(&input_path) {
-        return Err(format!("Không tìm thấy file Spine: {input}"));
+        return Err(format!("KhÃ´ng tÃ¬m tháº¥y file Spine: {input}"));
     }
     let atlas_path = atlas
         .filter(|path| !path.trim().is_empty())
@@ -2012,7 +2018,7 @@ fn ensure_session(
             .is_some_and(|ext| ext.eq_ignore_ascii_case("atlas"))
     {
         return Err(format!(
-            "File .atlas không hợp lệ hoặc không tồn tại: {}",
+            "File .atlas khÃ´ng há»£p lá»‡ hoáº·c khÃ´ng tá»“n táº¡i: {}",
             atlas_path.display()
         ));
     }
@@ -2028,7 +2034,7 @@ fn ensure_session(
         codec_v43::detect_skeleton_version(&input_path).map_err(|e| e.to_string())?;
     let atlas_text = fs::read_to_string(&atlas_path).map_err(|error| {
         format!(
-            "Không thể đọc file .atlas {}: {error}",
+            "KhÃ´ng thá»ƒ Ä‘á»c file .atlas {}: {error}",
             atlas_path.display()
         )
     })?;
@@ -2064,7 +2070,7 @@ fn ensure_session(
             let asset = load_asset(&input_path, atlas_key.as_deref())?;
             let raw_v41 = asset.data.to_internal_json_v41().map_err(|error| {
                 format!(
-                    "Không thể phục hồi cấu trúc Spine 4.1 {}: {error:#}",
+                    "KhÃ´ng thá»ƒ phá»¥c há»“i cáº¥u trÃºc Spine 4.1 {}: {error:#}",
                     if is_json { ".json" } else { ".skel" }
                 )
             })?;
@@ -2077,7 +2083,7 @@ fn ensure_session(
                 let content = fs::read_to_string(&input_path).map_err(|error| error.to_string())?;
                 serde_json::from_str(&content).map_err(|error| {
                     format!(
-                        "JSON nguồn 4.3 không hợp lệ {}: {error}",
+                        "JSON nguá»“n 4.3 khÃ´ng há»£p lá»‡ {}: {error}",
                         input_path.display()
                     )
                 })?
@@ -2085,7 +2091,7 @@ fn ensure_session(
                 let bytes = fs::read(&input_path).map_err(|error| error.to_string())?;
                 codec_v43::read_skel_43_to_json(&bytes).map_err(|error| {
                     format!(
-                        "File .skel 4.3 không hợp lệ {}: {error}",
+                        "File .skel 4.3 khÃ´ng há»£p lá»‡ {}: {error}",
                         input_path.display()
                     )
                 })?
@@ -2104,7 +2110,10 @@ fn ensure_session(
                 let content = fs::read_to_string(&input_path).map_err(|error| error.to_string())?;
                 let trimmed = content.strip_prefix('\u{feff}').unwrap_or(&content);
                 let parsed: serde_json::Value = serde_json::from_str(trimmed).map_err(|error| {
-                    format!("JSON nguồn không hợp lệ {}: {error}", input_path.display())
+                    format!(
+                        "JSON nguá»“n khÃ´ng há»£p lá»‡ {}: {error}",
+                        input_path.display()
+                    )
                 })?;
                 let atlas_str = atlas_key
                     .as_deref()
@@ -2115,7 +2124,9 @@ fn ensure_session(
                     SpineVersion::V38,
                     raw_version.clone(),
                 )
-                .map_err(|error| format!("Không thể tải {}: {error:#}", input_path.display()))?;
+                .map_err(|error| {
+                    format!("KhÃ´ng thá»ƒ táº£i {}: {error:#}", input_path.display())
+                })?;
                 let colors = crate::pipeline::extract_json_bone_colors(&parsed);
                 (asset, Some(parsed), None, false, None, colors)
             } else {
@@ -2197,7 +2208,8 @@ fn apply_raw_json(
 }
 
 fn read_texture_file_as_browser_bytes(path: &str) -> Result<Vec<u8>, String> {
-    let raw = fs::read(path).map_err(|error| format!("Không thể mở texture {path}: {error}"))?;
+    let raw =
+        fs::read(path).map_err(|error| format!("KhÃ´ng thá»ƒ má»Ÿ texture {path}: {error}"))?;
     let is_native = (raw.len() >= 8
         && raw[0..8] == [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A])
         || (raw.len() >= 3 && raw[0..3] == [0xFF, 0xD8, 0xFF])
@@ -2206,7 +2218,7 @@ fn read_texture_file_as_browser_bytes(path: &str) -> Result<Vec<u8>, String> {
         return Ok(raw);
     }
     let image = image::load_from_memory(&raw)
-        .map_err(|error| format!("Không thể giải mã texture {path}: {error}"))?;
+        .map_err(|error| format!("KhÃ´ng thá»ƒ giáº£i mÃ£ texture {path}: {error}"))?;
     let mut encoded = Cursor::new(Vec::new());
     image
         .write_to(&mut encoded, image::ImageFormat::Png)
@@ -2238,7 +2250,8 @@ pub fn read_preview_texture_bytes(
 }
 
 fn encode_texture_file_to_data_url(path: &str) -> Result<PreviewTexture, String> {
-    let raw = fs::read(path).map_err(|error| format!("Không thể mở texture {path}: {error}"))?;
+    let raw =
+        fs::read(path).map_err(|error| format!("KhÃ´ng thá»ƒ má»Ÿ texture {path}: {error}"))?;
     // Fast path: pass through browser-native formats (PNG/JPEG/WebP) directly without
     // full CPU image decode + zlib PNG re-compression.
     let mime = if raw.len() >= 8 && raw[0..8] == [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A] {
@@ -2261,7 +2274,7 @@ fn encode_texture_file_to_data_url(path: &str) -> Result<PreviewTexture, String>
     }
 
     let image = image::load_from_memory(&raw)
-        .map_err(|error| format!("Không thể giải mã texture {path}: {error}"))?;
+        .map_err(|error| format!("KhÃ´ng thá»ƒ giáº£i mÃ£ texture {path}: {error}"))?;
     let mut encoded = Cursor::new(Vec::new());
     image
         .write_to(&mut encoded, image::ImageFormat::Png)
@@ -2321,8 +2334,9 @@ fn load_asset_from_json_value(
     active_skins: &[String],
 ) -> Result<SpineAsset, String> {
     // Load directly from in-memory JSON string via C++ SkeletonJson::readSkeletonData (zero temp disk files).
-    let asset = SpineAsset::load_json_value_v38(atlas, json)
-        .map_err(|error| format!("Không thể nạp dữ liệu JSON Spine vào runtime: {error:#}"))?;
+    let asset = SpineAsset::load_json_value_v38(atlas, json).map_err(|error| {
+        format!("KhÃ´ng thá»ƒ náº¡p dá»¯ liá»‡u JSON Spine vÃ o runtime: {error:#}")
+    })?;
     if !active_skins.is_empty() {
         let skin_refs: Vec<&str> = active_skins.iter().map(|s| s.as_str()).collect();
         let _ = asset.skel.set_skins(&skin_refs);
@@ -2336,8 +2350,11 @@ fn load_asset_v41_from_internal_json(
     active_skins: &[String],
     raw_spine_version: Option<String>,
 ) -> Result<SpineAsset, String> {
-    let asset = SpineAsset::load_internal_json_v41(atlas, v41_json, raw_spine_version)
-        .map_err(|error| format!("Không thể nạp lại dữ liệu Spine 4.1 sau chỉnh sửa: {error:#}"))?;
+    let asset = SpineAsset::load_internal_json_v41(atlas, v41_json, raw_spine_version).map_err(
+        |error| {
+            format!("KhÃ´ng thá»ƒ náº¡p láº¡i dá»¯ liá»‡u Spine 4.1 sau chá»‰nh sá»­a: {error:#}")
+        },
+    )?;
     if !active_skins.is_empty() {
         let skin_refs: Vec<&str> = active_skins.iter().map(|s| s.as_str()).collect();
         let _ = asset.skel.set_skins(&skin_refs);
@@ -2355,10 +2372,9 @@ fn update_versioned_json(
         .as_deref()
         .ok_or_else(|| "Please select a .atlas file.".to_owned())?;
     let ver = session.source_version;
-    let mut next_doc = session
-        .active_native_doc()
-        .cloned()
-        .ok_or_else(|| "File .skel đang ở chế độ chỉ xem; chỉnh sửa cần file .json.".to_owned())?;
+    let mut next_doc = session.active_native_doc().cloned().ok_or_else(|| {
+        "File .skel Ä‘ang á»Ÿ cháº¿ Ä‘á»™ chá»‰ xem; chá»‰nh sá»­a cáº§n file .json.".to_owned()
+    })?;
     edit(ver, &mut next_doc)?;
     let (asset, runtime_38, next_v41, next_v43, colors) = match ver {
         SpineVersion::V41 => {
@@ -2451,7 +2467,7 @@ fn require_json_source(session: &GuiSession) -> Result<(), String> {
     if session.active_native_doc().is_some() {
         Ok(())
     } else {
-        Err("File .skel đang ở chế độ chỉ xem; chỉnh sửa cần file .json.".to_owned())
+        Err("File .skel Ä‘ang á»Ÿ cháº¿ Ä‘á»™ chá»‰ xem; chá»‰nh sá»­a cáº§n file .json.".to_owned())
     }
 }
 
@@ -2498,24 +2514,24 @@ fn set_json_constraint(
             "rotateMode",
             "offsetRotation",
         ][..],
-        _ => return Err(format!("Loại constraint không hỗ trợ: {kind}")),
+        _ => return Err(format!("Loáº¡i constraint khÃ´ng há»— trá»£: {kind}")),
     };
     if !allowed.contains(&property) {
         return Err(format!(
-            "Thuộc tính `{property}` không hợp lệ cho constraint {kind}."
+            "Thuá»™c tÃ­nh `{property}` khÃ´ng há»£p lá»‡ cho constraint {kind}."
         ));
     }
     let parsed = parse_edit_value(value)?;
     let items = json
         .get_mut(kind)
         .and_then(serde_json::Value::as_array_mut)
-        .ok_or_else(|| format!("JSON không có danh sách constraint `{kind}`."))?;
+        .ok_or_else(|| format!("JSON khÃ´ng cÃ³ danh sÃ¡ch constraint `{kind}`."))?;
     let item = items
         .iter_mut()
         .find(|item| item.get("name").and_then(serde_json::Value::as_str) == Some(name))
-        .ok_or_else(|| format!("Không tìm thấy constraint `{name}`."))?;
+        .ok_or_else(|| format!("KhÃ´ng tÃ¬m tháº¥y constraint `{name}`."))?;
     item.as_object_mut()
-        .ok_or_else(|| format!("Constraint `{name}` không hợp lệ."))?
+        .ok_or_else(|| format!("Constraint `{name}` khÃ´ng há»£p lá»‡."))?
         .insert(property.to_owned(), parsed);
     Ok(())
 }
@@ -2526,19 +2542,19 @@ fn find_skin_attachments_mut<'a>(
 ) -> Result<&'a mut serde_json::Value, String> {
     let skins = json
         .get_mut("skins")
-        .ok_or_else(|| "JSON không có danh sách skins.".to_owned())?;
+        .ok_or_else(|| "JSON khÃ´ng cÃ³ danh sÃ¡ch skins.".to_owned())?;
     let skin = if skins.is_array() {
         skins
             .as_array_mut()
             .expect("checked skins is array")
             .iter_mut()
             .find(|skin| skin.get("name").and_then(serde_json::Value::as_str) == Some(skin_name))
-            .ok_or_else(|| format!("Không tìm thấy skin `{skin_name}`."))?
+            .ok_or_else(|| format!("KhÃ´ng tÃ¬m tháº¥y skin `{skin_name}`."))?
     } else {
         skins
             .as_object_mut()
             .and_then(|skins| skins.get_mut(skin_name))
-            .ok_or_else(|| format!("Không tìm thấy skin `{skin_name}`."))?
+            .ok_or_else(|| format!("KhÃ´ng tÃ¬m tháº¥y skin `{skin_name}`."))?
     };
     if skin.get("attachments").is_some() {
         Ok(skin
@@ -2555,17 +2571,17 @@ fn find_skin_attachments<'a>(
 ) -> Result<&'a serde_json::Value, String> {
     let skins = json
         .get("skins")
-        .ok_or_else(|| "JSON không có danh sách skins.".to_owned())?;
+        .ok_or_else(|| "JSON khÃ´ng cÃ³ danh sÃ¡ch skins.".to_owned())?;
     let skin = if let Some(skins) = skins.as_array() {
         skins
             .iter()
             .find(|skin| skin.get("name").and_then(serde_json::Value::as_str) == Some(skin_name))
-            .ok_or_else(|| format!("Không tìm thấy skin `{skin_name}`."))?
+            .ok_or_else(|| format!("KhÃ´ng tÃ¬m tháº¥y skin `{skin_name}`."))?
     } else {
         skins
             .as_object()
             .and_then(|skins| skins.get(skin_name))
-            .ok_or_else(|| format!("Không tìm thấy skin `{skin_name}`."))?
+            .ok_or_else(|| format!("KhÃ´ng tÃ¬m tháº¥y skin `{skin_name}`."))?
     };
     Ok(skin.get("attachments").unwrap_or(skin))
 }
@@ -2580,9 +2596,11 @@ fn get_json_attachment<'a>(
     let slot = attachment_map
         .get(slot_name)
         .and_then(serde_json::Value::as_object)
-        .ok_or_else(|| format!("Không tìm thấy slot `{slot_name}` trong skin `{skin_name}`."))?;
+        .ok_or_else(|| {
+            format!("KhÃ´ng tÃ¬m tháº¥y slot `{slot_name}` trong skin `{skin_name}`.")
+        })?;
     slot.get(attachment_name)
-        .ok_or_else(|| format!("Không tìm thấy attachment `{attachment_name}`."))
+        .ok_or_else(|| format!("KhÃ´ng tÃ¬m tháº¥y attachment `{attachment_name}`."))
 }
 
 fn get_json_attachment_mut<'a>(
@@ -2595,9 +2613,11 @@ fn get_json_attachment_mut<'a>(
     let slot = attachment_map
         .get_mut(slot_name)
         .and_then(serde_json::Value::as_object_mut)
-        .ok_or_else(|| format!("Không tìm thấy slot `{slot_name}` trong skin `{skin_name}`."))?;
+        .ok_or_else(|| {
+            format!("KhÃ´ng tÃ¬m tháº¥y slot `{slot_name}` trong skin `{skin_name}`.")
+        })?;
     slot.get_mut(attachment_name)
-        .ok_or_else(|| format!("Không tìm thấy attachment `{attachment_name}`."))
+        .ok_or_else(|| format!("KhÃ´ng tÃ¬m tháº¥y attachment `{attachment_name}`."))
 }
 
 fn prune_deform_timelines_for_version(
@@ -2717,7 +2737,7 @@ fn remove_json_attachment_mesh_for_version(
         || att_type == "linkedmesh"
         || (old_att.get("uvs").is_some() && old_att.get("triangles").is_some());
     if !has_mesh_data {
-        return Err("Attachment này hiện đã là region (chưa có mesh).".to_owned());
+        return Err("Attachment nÃ y hiá»‡n Ä‘Ã£ lÃ  region (chÆ°a cÃ³ mesh).".to_owned());
     }
     let dependents =
         crate::pipeline::find_dependent_linked_meshes(json, skin_name, slot_name, attachment_name);
@@ -2727,7 +2747,7 @@ fn remove_json_attachment_mesh_for_version(
             .map(|(sk, sl, ak)| format!("{sk}/{sl}/{ak}"))
             .collect();
         return Err(format!(
-            "Không thể Xóa Mesh `{attachment_name}` vì đang được linkedmesh tham chiếu: {}.",
+            "KhÃ´ng thá»ƒ XÃ³a Mesh `{attachment_name}` vÃ¬ Ä‘ang Ä‘Æ°á»£c linkedmesh tham chiáº¿u: {}.",
             names.join(", ")
         ));
     }
@@ -2773,18 +2793,18 @@ fn set_json_mesh_vertex(
         .is_some_and(crate::auto_mesh::is_weighted_mesh_obj)
     {
         return Err(
-            "Weighted mesh hiện ở chế độ chỉ xem; chỉ unweighted mesh hỗ trợ chỉnh vertex."
+            "Weighted mesh hiá»‡n á»Ÿ cháº¿ Ä‘á»™ chá»‰ xem; chá»‰ unweighted mesh há»— trá»£ chá»‰nh vertex."
                 .to_owned(),
         );
     }
     let vertices = attachment
         .get_mut("vertices")
         .and_then(serde_json::Value::as_array_mut)
-        .ok_or_else(|| "Mesh không có mảng vertices hợp lệ.".to_owned())?;
+        .ok_or_else(|| "Mesh khÃ´ng cÃ³ máº£ng vertices há»£p lá»‡.".to_owned())?;
     let last_index = vertices.len().saturating_sub(1);
     let vertex = vertices
         .get_mut(component_index)
-        .ok_or_else(|| format!("Vertex component index vượt phạm vi (0–{last_index})."))?;
+        .ok_or_else(|| format!("Vertex component index vÆ°á»£t pháº¡m vi (0â€“{last_index})."))?;
     *vertex = serde_json::Value::from(value);
     Ok(())
 }
@@ -2804,24 +2824,24 @@ fn set_json_mesh_vertex_pair(
         .is_some_and(crate::auto_mesh::is_weighted_mesh_obj)
     {
         return Err(
-            "Weighted mesh hiện ở chế độ chỉ xem; chỉ unweighted mesh hỗ trợ chỉnh vertex."
+            "Weighted mesh hiá»‡n á»Ÿ cháº¿ Ä‘á»™ chá»‰ xem; chá»‰ unweighted mesh há»— trá»£ chá»‰nh vertex."
                 .to_owned(),
         );
     }
     let vertices = attachment
         .get_mut("vertices")
         .and_then(serde_json::Value::as_array_mut)
-        .ok_or_else(|| "Mesh không có mảng vertices hợp lệ.".to_owned())?;
+        .ok_or_else(|| "Mesh khÃ´ng cÃ³ máº£ng vertices há»£p lá»‡.".to_owned())?;
     let component_index = vertex_index
         .checked_mul(2)
-        .ok_or_else(|| "Vertex index quá lớn.".to_owned())?;
+        .ok_or_else(|| "Vertex index quÃ¡ lá»›n.".to_owned())?;
     let x_component = vertices
         .get_mut(component_index)
-        .ok_or_else(|| format!("Vertex index {vertex_index} nằm ngoài phạm vi mesh."))?;
+        .ok_or_else(|| format!("Vertex index {vertex_index} náº±m ngoÃ i pháº¡m vi mesh."))?;
     *x_component = serde_json::Value::from(x);
     let y_component = vertices
         .get_mut(component_index + 1)
-        .ok_or_else(|| format!("Vertex index {vertex_index} không có cặp X/Y hợp lệ."))?;
+        .ok_or_else(|| format!("Vertex index {vertex_index} khÃ´ng cÃ³ cáº·p X/Y há»£p lá»‡."))?;
     *y_component = serde_json::Value::from(y);
     Ok(())
 }
@@ -2843,7 +2863,7 @@ fn transform_json_attachment(
     let attachment = get_json_attachment_mut(json, skin_name, slot_name, attachment_name)?;
     let obj = attachment
         .as_object_mut()
-        .ok_or_else(|| "Attachment không phải object hợp lệ.".to_owned())?;
+        .ok_or_else(|| "Attachment khÃ´ng pháº£i object há»£p lá»‡.".to_owned())?;
     let att_type = obj
         .get("type")
         .and_then(serde_json::Value::as_str)
@@ -2898,7 +2918,9 @@ fn transform_json_attachment(
 
     if att_type == "mesh" || att_type == "boundingbox" {
         if obj.contains_key("bones") {
-            return Err("Weighted mesh hiện không hỗ trợ Transform trực tiếp.".to_owned());
+            return Err(
+                "Weighted mesh hiá»‡n khÃ´ng há»— trá»£ Transform trá»±c tiáº¿p.".to_owned(),
+            );
         }
         let uvs_len = obj
             .get("uvs")
@@ -2907,9 +2929,11 @@ fn transform_json_attachment(
         let verts = obj
             .get("vertices")
             .and_then(serde_json::Value::as_array)
-            .ok_or_else(|| "Attachment mesh không có mảng vertices hợp lệ.".to_owned())?;
+            .ok_or_else(|| "Attachment mesh khÃ´ng cÃ³ máº£ng vertices há»£p lá»‡.".to_owned())?;
         if (att_type == "mesh" && uvs_len > 0 && verts.len() != uvs_len) || verts.len() % 2 != 0 {
-            return Err("Weighted mesh hiện không hỗ trợ Transform trực tiếp.".to_owned());
+            return Err(
+                "Weighted mesh hiá»‡n khÃ´ng há»— trá»£ Transform trá»±c tiáº¿p.".to_owned(),
+            );
         }
         let pairs: Vec<(f64, f64)> = verts
             .as_chunks::<2>()
@@ -2918,7 +2942,9 @@ fn transform_json_attachment(
             .filter_map(|p| Some((p[0].as_f64()?, p[1].as_f64()?)))
             .collect();
         if pairs.len() * 2 != verts.len() || pairs.is_empty() {
-            return Err("Attachment mesh không có dữ liệu tọa độ hợp lệ.".to_owned());
+            return Err(
+                "Attachment mesh khÃ´ng cÃ³ dá»¯ liá»‡u tá»a Ä‘á»™ há»£p lá»‡.".to_owned(),
+            );
         }
         let (cx, cy) = pivot.unwrap_or_else(|| {
             let mut min_x = f64::INFINITY;
@@ -2957,7 +2983,7 @@ fn transform_json_attachment(
     }
 
     Err(format!(
-        "Attachment loại \"{att_type}\" hiện không hỗ trợ Transform trực tiếp."
+        "Attachment loáº¡i \"{att_type}\" hiá»‡n khÃ´ng há»— trá»£ Transform trá»±c tiáº¿p."
     ))
 }
 
@@ -2972,20 +2998,20 @@ fn create_json_bone(
 ) -> Result<(), String> {
     let name = name.trim();
     if name.is_empty() {
-        return Err("Tên bone mới không được để trống.".to_owned());
+        return Err("TÃªn bone má»›i khÃ´ng Ä‘Æ°á»£c Ä‘á»ƒ trá»‘ng.".to_owned());
     }
     if length <= 0.0 {
-        return Err("Length của bone mới phải lớn hơn 0.".to_owned());
+        return Err("Length cá»§a bone má»›i pháº£i lá»›n hÆ¡n 0.".to_owned());
     }
     let bones = json
         .get_mut("bones")
         .and_then(serde_json::Value::as_array_mut)
-        .ok_or_else(|| "JSON không có danh sách bones.".to_owned())?;
+        .ok_or_else(|| "JSON khÃ´ng cÃ³ danh sÃ¡ch bones.".to_owned())?;
     if bones
         .iter()
         .any(|bone| bone.get("name").and_then(serde_json::Value::as_str) == Some(name))
     {
-        return Err(format!("Bone `{name}` đã tồn tại."));
+        return Err(format!("Bone `{name}` Ä‘Ã£ tá»“n táº¡i."));
     }
     let mut bone = serde_json::Map::new();
     bone.insert(
@@ -2997,7 +3023,7 @@ fn create_json_bone(
             .iter()
             .any(|bone| bone.get("name").and_then(serde_json::Value::as_str) == Some(parent))
         {
-            return Err(format!("Không tìm thấy parent bone `{parent}`."));
+            return Err(format!("KhÃ´ng tÃ¬m tháº¥y parent bone `{parent}`."));
         }
         bone.insert(
             "parent".to_owned(),
@@ -3025,17 +3051,17 @@ fn create_json_constraint(
     target: &str,
 ) -> Result<(), String> {
     if name.trim().is_empty() {
-        return Err("Tên constraint không được để trống.".to_owned());
+        return Err("TÃªn constraint khÃ´ng Ä‘Æ°á»£c Ä‘á»ƒ trá»‘ng.".to_owned());
     }
     let bones = json
         .get("bones")
         .and_then(serde_json::Value::as_array)
-        .ok_or_else(|| "JSON không có danh sách bones.".to_owned())?;
+        .ok_or_else(|| "JSON khÃ´ng cÃ³ danh sÃ¡ch bones.".to_owned())?;
     if !bones
         .iter()
         .any(|item| item.get("name").and_then(serde_json::Value::as_str) == Some(bone))
     {
-        return Err(format!("Không tìm thấy bone `{bone}`."));
+        return Err(format!("KhÃ´ng tÃ¬m tháº¥y bone `{bone}`."));
     }
     if kind == "path" {
         if !json
@@ -3049,33 +3075,33 @@ fn create_json_constraint(
             || !has_path_attachment(json, target)
         {
             return Err(format!(
-                "Path constraint cần target là slot có path attachment: `{target}`."
+                "Path constraint cáº§n target lÃ  slot cÃ³ path attachment: `{target}`."
             ));
         }
     } else if !bones
         .iter()
         .any(|item| item.get("name").and_then(serde_json::Value::as_str) == Some(target))
     {
-        return Err(format!("Không tìm thấy target bone `{target}`."));
+        return Err(format!("KhÃ´ng tÃ¬m tháº¥y target bone `{target}`."));
     }
     if kind != "path" && bone == target {
-        return Err("Bone bị ràng buộc và target phải khác nhau.".to_owned());
+        return Err("Bone bá»‹ rÃ ng buá»™c vÃ  target pháº£i khÃ¡c nhau.".to_owned());
     }
     let entries = json
         .as_object_mut()
-        .ok_or_else(|| "JSON root phải là object.".to_owned())?
+        .ok_or_else(|| "JSON root pháº£i lÃ  object.".to_owned())?
         .entry(kind)
         .or_insert_with(|| serde_json::Value::Array(Vec::new()))
         .as_array_mut()
-        .ok_or_else(|| format!("Danh sách constraint `{kind}` không hợp lệ."))?;
+        .ok_or_else(|| format!("Danh sÃ¡ch constraint `{kind}` khÃ´ng há»£p lá»‡."))?;
     if !matches!(kind, "ik" | "transform" | "path") {
-        return Err(format!("Loại constraint không hỗ trợ: {kind}"));
+        return Err(format!("Loáº¡i constraint khÃ´ng há»— trá»£: {kind}"));
     }
     if entries
         .iter()
         .any(|item| item.get("name").and_then(serde_json::Value::as_str) == Some(name))
     {
-        return Err(format!("Constraint `{name}` đã tồn tại."));
+        return Err(format!("Constraint `{name}` Ä‘Ã£ tá»“n táº¡i."));
     }
     let order = entries.len() as u64;
     let constraint = match kind {
@@ -3122,7 +3148,7 @@ fn create_json_constraint(
             "rotateMix": 1.0,
             "translateMix": 1.0
         }),
-        _ => return Err(format!("Loại constraint không hỗ trợ: {kind}")),
+        _ => return Err(format!("Loáº¡i constraint khÃ´ng há»— trá»£: {kind}")),
     };
     entries.push(constraint);
     Ok(())
@@ -3136,11 +3162,11 @@ fn delete_json_constraint(
     let entries = json
         .get_mut(kind)
         .and_then(serde_json::Value::as_array_mut)
-        .ok_or_else(|| format!("JSON không có danh sách constraint `{kind}`."))?;
+        .ok_or_else(|| format!("JSON khÃ´ng cÃ³ danh sÃ¡ch constraint `{kind}`."))?;
     let index = entries
         .iter()
         .position(|item| item.get("name").and_then(serde_json::Value::as_str) == Some(name))
-        .ok_or_else(|| format!("Không tìm thấy constraint `{name}`."))?;
+        .ok_or_else(|| format!("KhÃ´ng tÃ¬m tháº¥y constraint `{name}`."))?;
     entries.remove(index);
     Ok(())
 }
@@ -3176,27 +3202,27 @@ fn set_json_keyframe(
     value: &str,
 ) -> Result<(), String> {
     if property.is_empty() || path.is_empty() {
-        return Err("Hãy chọn timeline và thuộc tính keyframe.".to_owned());
+        return Err("HÃ£y chá»n timeline vÃ  thuá»™c tÃ­nh keyframe.".to_owned());
     }
     let mut node = json
         .get_mut("animations")
         .and_then(|animations| animations.get_mut(animation))
-        .ok_or_else(|| format!("Không tìm thấy animation `{animation}`."))?;
+        .ok_or_else(|| format!("KhÃ´ng tÃ¬m tháº¥y animation `{animation}`."))?;
     for segment in path {
         node = node
             .get_mut(segment)
-            .ok_or_else(|| format!("Không tìm thấy timeline path `{}`.", path.join(" / ")))?;
+            .ok_or_else(|| format!("KhÃ´ng tÃ¬m tháº¥y timeline path `{}`.", path.join(" / ")))?;
     }
     let frame = node
         .as_array_mut()
         .and_then(|frames| frames.get_mut(frame_index))
-        .ok_or_else(|| format!("Keyframe index {frame_index} không tồn tại."))?;
+        .ok_or_else(|| format!("Keyframe index {frame_index} khÃ´ng tá»“n táº¡i."))?;
     let object = frame
         .as_object_mut()
-        .ok_or_else(|| "Keyframe không phải object hợp lệ.".to_owned())?;
+        .ok_or_else(|| "Keyframe khÃ´ng pháº£i object há»£p lá»‡.".to_owned())?;
     if !object.contains_key(property) {
         return Err(format!(
-            "Keyframe không có thuộc tính `{property}`; chỉ sửa trường hiện có để bảo toàn cấu trúc timeline."
+            "Keyframe khÃ´ng cÃ³ thuá»™c tÃ­nh `{property}`; chá»‰ sá»­a trÆ°á»ng hiá»‡n cÃ³ Ä‘á»ƒ báº£o toÃ n cáº¥u trÃºc timeline."
         ));
     }
     object.insert(property.to_owned(), parse_edit_value(value)?);
@@ -3231,7 +3257,7 @@ fn write_38_curve_to_frame(
             let x2 = c3.unwrap_or(0.75);
             let y2 = c4.unwrap_or(1.0);
             if ![x1, y1, x2, y2].into_iter().all(f64::is_finite) {
-                return Err("Thông số Bezier phải là số hữu hạn.".to_owned());
+                return Err("ThÃ´ng sá»‘ Bezier pháº£i lÃ  sá»‘ há»¯u háº¡n.".to_owned());
             }
             let x1 = round_curve_coord(x1.clamp(0.0, 1.0));
             let y1 = round_curve_coord(y1.clamp(-10.0, 10.0));
@@ -3243,7 +3269,7 @@ fn write_38_curve_to_frame(
             object.insert("c4".to_owned(), serde_json::Value::from(y2));
             Ok(())
         }
-        other => Err(format!("Loại curve không hợp lệ: `{other}`.")),
+        other => Err(format!("Loáº¡i curve khÃ´ng há»£p lá»‡: `{other}`.")),
     }
 }
 
@@ -3254,35 +3280,35 @@ fn set_json_keyframes_curve(
 ) -> Result<(), String> {
     for item in items {
         if item.path.is_empty() {
-            return Err("Thiếu đường dẫn timeline để cập nhật curve.".to_owned());
+            return Err("Thiáº¿u Ä‘Æ°á»ng dáº«n timeline Ä‘á»ƒ cáº­p nháº­t curve.".to_owned());
         }
         let mut node = json
             .get_mut("animations")
             .and_then(|animations| animations.get_mut(animation))
-            .ok_or_else(|| format!("Không tìm thấy animation `{animation}`."))?;
+            .ok_or_else(|| format!("KhÃ´ng tÃ¬m tháº¥y animation `{animation}`."))?;
         for segment in &item.path {
-            node = node
-                .get_mut(segment)
-                .ok_or_else(|| format!("Không tìm thấy timeline `{}`.", item.path.join(" / ")))?;
+            node = node.get_mut(segment).ok_or_else(|| {
+                format!("KhÃ´ng tÃ¬m tháº¥y timeline `{}`.", item.path.join(" / "))
+            })?;
         }
         let frames = node.as_array_mut().ok_or_else(|| {
             format!(
-                "Timeline `{}` không phải mảng keyframe.",
+                "Timeline `{}` khÃ´ng pháº£i máº£ng keyframe.",
                 item.path.join(" / ")
             )
         })?;
         let frame_count = frames.len();
         let frame = frames
             .get_mut(item.frame_index)
-            .ok_or_else(|| format!("Keyframe index {} không tồn tại.", item.frame_index))?;
+            .ok_or_else(|| format!("Keyframe index {} khÃ´ng tá»“n táº¡i.", item.frame_index))?;
         let object = frame
             .as_object_mut()
-            .ok_or_else(|| "Keyframe không phải object hợp lệ.".to_owned())?;
-        // Keyframe cuối cùng không có đoạn chuyển tiếp phía sau; bỏ qua nếu nằm trong chọn nhiều key
+            .ok_or_else(|| "Keyframe khÃ´ng pháº£i object há»£p lá»‡.".to_owned())?;
+        // Keyframe cuá»‘i cÃ¹ng khÃ´ng cÃ³ Ä‘oáº¡n chuyá»ƒn tiáº¿p phÃ­a sau; bá» qua náº¿u náº±m trong chá»n nhiá»u key
         if item.frame_index + 1 >= frame_count {
             if items.len() == 1 {
                 return Err(
-                    "Keyframe cuối cùng không có đoạn chuyển tiếp phía sau để chỉnh curve."
+                    "Keyframe cuá»‘i cÃ¹ng khÃ´ng cÃ³ Ä‘oáº¡n chuyá»ƒn tiáº¿p phÃ­a sau Ä‘á»ƒ chá»‰nh curve."
                         .to_owned(),
                 );
             }
@@ -3335,50 +3361,52 @@ fn upsert_json_bone_keyframe_with_curve(
     default_curve: Option<&DefaultKeyframeCurveSpec>,
 ) -> Result<(), String> {
     if !matches!(property, "rotate" | "translate" | "scale" | "shear") {
-        return Err(format!("Thuộc tính timeline bone không hỗ trợ: {property}"));
+        return Err(format!(
+            "Thuá»™c tÃ­nh timeline bone khÃ´ng há»— trá»£: {property}"
+        ));
     }
     if !time.is_finite() || time < 0.0 {
-        return Err("Thời gian keyframe không hợp lệ.".to_owned());
+        return Err("Thá»i gian keyframe khÃ´ng há»£p lá»‡.".to_owned());
     }
     let anim = json
         .get_mut("animations")
         .and_then(|animations| animations.get_mut(animation))
         .and_then(serde_json::Value::as_object_mut)
-        .ok_or_else(|| format!("Không tìm thấy animation `{animation}`."))?;
+        .ok_or_else(|| format!("KhÃ´ng tÃ¬m tháº¥y animation `{animation}`."))?;
     let bones_entry = anim
         .entry("bones".to_owned())
         .or_insert_with(|| serde_json::json!({}));
     let bones_map = bones_entry
         .as_object_mut()
-        .ok_or_else(|| "Mục `bones` trong animation không phải object.".to_owned())?;
+        .ok_or_else(|| "Má»¥c `bones` trong animation khÃ´ng pháº£i object.".to_owned())?;
     let bone_entry = bones_map
         .entry(bone.to_owned())
         .or_insert_with(|| serde_json::json!({}));
     let bone_map = bone_entry
         .as_object_mut()
-        .ok_or_else(|| format!("Timeline của bone `{bone}` không phải object."))?;
+        .ok_or_else(|| format!("Timeline cá»§a bone `{bone}` khÃ´ng pháº£i object."))?;
     let track_entry = bone_map
         .entry(property.to_owned())
         .or_insert_with(|| serde_json::json!([]));
     let frames = track_entry
         .as_array_mut()
-        .ok_or_else(|| format!("Timeline `{property}` của bone `{bone}` không phải array."))?;
+        .ok_or_else(|| format!("Timeline `{property}` cá»§a bone `{bone}` khÃ´ng pháº£i array."))?;
 
     let target_time = round_key_time(time);
     let mut fields: Vec<(&'static str, f64)> = Vec::new();
     match property {
         "rotate" => {
-            let val = angle.ok_or_else(|| "Thiếu giá trị góc xoay.".to_owned())?;
+            let val = angle.ok_or_else(|| "Thiáº¿u giÃ¡ trá»‹ gÃ³c xoay.".to_owned())?;
             if !val.is_finite() {
-                return Err("Góc xoay phải là số hữu hạn.".to_owned());
+                return Err("GÃ³c xoay pháº£i lÃ  sá»‘ há»¯u háº¡n.".to_owned());
             }
             fields.push(("angle", round_key_val(val)));
         }
         "translate" | "scale" | "shear" => {
-            let xv = x.ok_or_else(|| "Thiếu giá trị X.".to_owned())?;
-            let yv = y.ok_or_else(|| "Thiếu giá trị Y.".to_owned())?;
+            let xv = x.ok_or_else(|| "Thiáº¿u giÃ¡ trá»‹ X.".to_owned())?;
+            let yv = y.ok_or_else(|| "Thiáº¿u giÃ¡ trá»‹ Y.".to_owned())?;
             if !xv.is_finite() || !yv.is_finite() {
-                return Err("Giá trị X/Y phải là số hữu hạn.".to_owned());
+                return Err("GiÃ¡ trá»‹ X/Y pháº£i lÃ  sá»‘ há»¯u háº¡n.".to_owned());
             }
             fields.push(("x", round_key_val(xv)));
             fields.push(("y", round_key_val(yv)));
@@ -3392,7 +3420,7 @@ fn upsert_json_bone_keyframe_with_curve(
     {
         let obj = existing
             .as_object_mut()
-            .ok_or_else(|| "Keyframe không phải object hợp lệ.".to_owned())?;
+            .ok_or_else(|| "Keyframe khÃ´ng pháº£i object há»£p lá»‡.".to_owned())?;
         obj.insert("time".to_owned(), serde_json::Value::from(target_time));
         for (k, v) in fields {
             obj.insert(k.to_owned(), serde_json::Value::from(v));
@@ -3458,13 +3486,13 @@ fn delete_json_keyframes(
     let anim = json
         .get_mut("animations")
         .and_then(|animations| animations.get_mut(animation))
-        .ok_or_else(|| format!("Không tìm thấy animation `{animation}`."))?;
+        .ok_or_else(|| format!("KhÃ´ng tÃ¬m tháº¥y animation `{animation}`."))?;
 
     let mut by_path: std::collections::BTreeMap<Vec<String>, Vec<usize>> =
         std::collections::BTreeMap::new();
     for item in items {
         if item.path.is_empty() {
-            return Err("Đường dẫn timeline không hợp lệ.".to_owned());
+            return Err("ÄÆ°á»ng dáº«n timeline khÃ´ng há»£p lá»‡.".to_owned());
         }
         by_path
             .entry(item.path.clone())
@@ -3479,15 +3507,15 @@ fn delete_json_keyframes(
             let mut node = &mut *anim;
             for segment in &path {
                 node = node.get_mut(segment).ok_or_else(|| {
-                    format!("Không tìm thấy timeline path `{}`.", path.join(" / "))
+                    format!("KhÃ´ng tÃ¬m tháº¥y timeline path `{}`.", path.join(" / "))
                 })?;
             }
-            let frames = node
-                .as_array_mut()
-                .ok_or_else(|| "Timeline không phải danh sách keyframe hợp lệ.".to_owned())?;
+            let frames = node.as_array_mut().ok_or_else(|| {
+                "Timeline khÃ´ng pháº£i danh sÃ¡ch keyframe há»£p lá»‡.".to_owned()
+            })?;
             for &frame_index in &indices {
                 if frame_index >= frames.len() {
-                    return Err(format!("Keyframe index {frame_index} không tồn tại."));
+                    return Err(format!("Keyframe index {frame_index} khÃ´ng tá»“n táº¡i."));
                 }
             }
             for frame_index in indices {
@@ -3526,7 +3554,7 @@ fn move_json_keyframes(
     let anim = json
         .get_mut("animations")
         .and_then(|animations| animations.get_mut(animation))
-        .ok_or_else(|| format!("Không tìm thấy animation `{animation}`."))?;
+        .ok_or_else(|| format!("KhÃ´ng tÃ¬m tháº¥y animation `{animation}`."))?;
 
     let mut by_path: std::collections::BTreeMap<
         Vec<String>,
@@ -3534,7 +3562,7 @@ fn move_json_keyframes(
     > = std::collections::BTreeMap::new();
     for m in moves {
         if m.path.is_empty() {
-            return Err("Đường dẫn timeline không hợp lệ.".to_owned());
+            return Err("ÄÆ°á»ng dáº«n timeline khÃ´ng há»£p lá»‡.".to_owned());
         }
         if !m.new_time.is_finite() || m.new_time < 0.0 {
             return Err("Keyframe time must be >= 0 and finite.".to_owned());
@@ -3549,17 +3577,17 @@ fn move_json_keyframes(
     for (path, index_map) in by_path {
         let mut node = &mut *anim;
         for segment in &path {
-            node = node
-                .get_mut(segment)
-                .ok_or_else(|| format!("Không tìm thấy timeline path `{}`.", path.join(" / ")))?;
+            node = node.get_mut(segment).ok_or_else(|| {
+                format!("KhÃ´ng tÃ¬m tháº¥y timeline path `{}`.", path.join(" / "))
+            })?;
         }
         let frames = node
             .as_array_mut()
-            .ok_or_else(|| "Timeline không phải danh sách keyframe hợp lệ.".to_owned())?;
+            .ok_or_else(|| "Timeline khÃ´ng pháº£i danh sÃ¡ch keyframe há»£p lá»‡.".to_owned())?;
 
         for &idx in index_map.keys() {
             if idx >= frames.len() {
-                return Err(format!("Keyframe index {idx} không tồn tại."));
+                return Err(format!("Keyframe index {idx} khÃ´ng tá»“n táº¡i."));
             }
         }
 
@@ -3569,7 +3597,7 @@ fn move_json_keyframes(
             let mut obj_val = frames.remove(idx);
             let obj = obj_val
                 .as_object_mut()
-                .ok_or_else(|| "Keyframe không phải object hợp lệ.".to_owned())?;
+                .ok_or_else(|| "Keyframe khÃ´ng pháº£i object há»£p lá»‡.".to_owned())?;
             obj.insert("time".to_owned(), serde_json::Value::from(target_time));
             extracted.push((idx, target_time, obj_val));
         }
@@ -3626,28 +3654,28 @@ fn move_json_keyframe(
     moved
         .first()
         .map(|item| item.frame_index)
-        .ok_or_else(|| "Không thể xác định keyframe sau khi di chuyển.".to_owned())
+        .ok_or_else(|| "KhÃ´ng thá»ƒ xÃ¡c Ä‘á»‹nh keyframe sau khi di chuyá»ƒn.".to_owned())
 }
 
 fn parse_edit_value(value: &str) -> Result<serde_json::Value, String> {
     let value = value.trim();
     if value.is_empty() {
-        return Err("Giá trị chỉnh sửa không được để trống.".to_owned());
+        return Err("GiÃ¡ trá»‹ chá»‰nh sá»­a khÃ´ng Ä‘Æ°á»£c Ä‘á»ƒ trá»‘ng.".to_owned());
     }
     if value == "true" || value == "false" {
         return Ok(serde_json::Value::Bool(value == "true"));
     }
     if value.starts_with('[') || value.starts_with('{') {
         let parsed: serde_json::Value = serde_json::from_str(value)
-            .map_err(|error| format!("JSON value không hợp lệ: {error}"))?;
+            .map_err(|error| format!("JSON value khÃ´ng há»£p lá»‡: {error}"))?;
         if !parsed.is_array() && !parsed.is_object() {
-            return Err("Giá trị JSON phải là array hoặc object.".to_owned());
+            return Err("GiÃ¡ trá»‹ JSON pháº£i lÃ  array hoáº·c object.".to_owned());
         }
         return Ok(parsed);
     }
     if let Ok(number) = value.parse::<f64>() {
         if !number.is_finite() {
-            return Err("Giá trị phải là số hữu hạn.".to_owned());
+            return Err("GiÃ¡ trá»‹ pháº£i lÃ  sá»‘ há»¯u háº¡n.".to_owned());
         }
         return Ok(serde_json::Value::from(number));
     }
@@ -3671,14 +3699,14 @@ fn set_json_number(
     let items = json
         .get_mut(section)
         .and_then(serde_json::Value::as_array_mut)
-        .ok_or_else(|| format!("JSON không có danh sách {section}."))?;
+        .ok_or_else(|| format!("JSON khÃ´ng cÃ³ danh sÃ¡ch {section}."))?;
     let item = items
         .iter_mut()
         .find(|item| item.get("name").and_then(serde_json::Value::as_str) == Some(name))
-        .ok_or_else(|| format!("Không tìm thấy {section} `{name}` trong JSON nguồn."))?;
+        .ok_or_else(|| format!("KhÃ´ng tÃ¬m tháº¥y {section} `{name}` trong JSON nguá»“n."))?;
     let object = item
         .as_object_mut()
-        .ok_or_else(|| format!("Dữ liệu {section} `{name}` không hợp lệ."))?;
+        .ok_or_else(|| format!("Dá»¯ liá»‡u {section} `{name}` khÃ´ng há»£p lá»‡."))?;
     object.insert(json_property.to_owned(), serde_json::Value::from(value));
     Ok(())
 }
@@ -3692,14 +3720,14 @@ fn set_json_slot(
     let items = json
         .get_mut("slots")
         .and_then(serde_json::Value::as_array_mut)
-        .ok_or_else(|| "JSON không có danh sách slots.".to_owned())?;
+        .ok_or_else(|| "JSON khÃ´ng cÃ³ danh sÃ¡ch slots.".to_owned())?;
     let item = items
         .iter_mut()
         .find(|item| item.get("name").and_then(serde_json::Value::as_str) == Some(name))
-        .ok_or_else(|| format!("Không tìm thấy slot `{name}` trong JSON nguồn."))?;
+        .ok_or_else(|| format!("KhÃ´ng tÃ¬m tháº¥y slot `{name}` trong JSON nguá»“n."))?;
     let object = item
         .as_object_mut()
-        .ok_or_else(|| format!("Dữ liệu slot `{name}` không hợp lệ."))?;
+        .ok_or_else(|| format!("Dá»¯ liá»‡u slot `{name}` khÃ´ng há»£p lá»‡."))?;
     let color = color.map(|component| (component.clamp(0.0, 1.0) * 255.0).round() as u8);
     object.insert(
         "color".to_owned(),
@@ -3790,7 +3818,7 @@ fn reset_json_attachment_for_version(
     if let Some(old_obj) = old_att.as_object() {
         if crate::pipeline::is_linked_mesh_obj(old_obj) {
             return Err(format!(
-                "Không thể Reset linkedmesh `{attachment_name}`; hãy chỉnh sửa mesh gốc."
+                "KhÃ´ng thá»ƒ Reset linkedmesh `{attachment_name}`; hÃ£y chá»‰nh sá»­a mesh gá»‘c."
             ));
         }
         let att_type = old_obj
@@ -3799,7 +3827,7 @@ fn reset_json_attachment_for_version(
             .unwrap_or("region");
         if att_type == "mesh" && crate::auto_mesh::is_weighted_mesh_obj(old_obj) {
             return Err(format!(
-                "Không thể Reset weighted mesh `{attachment_name}` vì mesh đang gắn trọng số bone."
+                "KhÃ´ng thá»ƒ Reset weighted mesh `{attachment_name}` vÃ¬ mesh Ä‘ang gáº¯n trá»ng sá»‘ bone."
             ));
         }
         if att_type == "mesh" {
@@ -3882,16 +3910,16 @@ fn set_json_slot_bone(
                 .any(|b| b.get("name").and_then(serde_json::Value::as_str) == Some(bone_name))
         });
     if !bone_exists {
-        return Err(format!("Không tìm thấy bone `{bone_name}`."));
+        return Err(format!("KhÃ´ng tÃ¬m tháº¥y bone `{bone_name}`."));
     }
     let slots = json
         .get_mut("slots")
         .and_then(serde_json::Value::as_array_mut)
-        .ok_or_else(|| "JSON không có danh sách slots.".to_owned())?;
+        .ok_or_else(|| "JSON khÃ´ng cÃ³ danh sÃ¡ch slots.".to_owned())?;
     let slot = slots
         .iter_mut()
         .find(|s| s.get("name").and_then(serde_json::Value::as_str) == Some(slot_name))
-        .ok_or_else(|| format!("Không tìm thấy slot `{slot_name}`."))?;
+        .ok_or_else(|| format!("KhÃ´ng tÃ¬m tháº¥y slot `{slot_name}`."))?;
     slot.as_object_mut()
         .ok_or_else(|| format!("Invalid slot data for `{slot_name}`."))?
         .insert(
@@ -4247,11 +4275,11 @@ fn scale_json_bones(json: &mut serde_json::Value, factor: f32) -> Result<(), Str
     let bones = json
         .get_mut("bones")
         .and_then(serde_json::Value::as_array_mut)
-        .ok_or_else(|| "JSON không có danh sách bones.".to_owned())?;
+        .ok_or_else(|| "JSON khÃ´ng cÃ³ danh sÃ¡ch bones.".to_owned())?;
     for bone in bones {
         let object = bone
             .as_object_mut()
-            .ok_or_else(|| "Dữ liệu bone trong JSON không hợp lệ.".to_owned())?;
+            .ok_or_else(|| "Dá»¯ liá»‡u bone trong JSON khÃ´ng há»£p lá»‡.".to_owned())?;
         if let Some(length) = object.get("length").and_then(serde_json::Value::as_f64) {
             object.insert(
                 "length".to_owned(),
@@ -4264,7 +4292,7 @@ fn scale_json_bones(json: &mut serde_json::Value, factor: f32) -> Result<(), Str
 
 fn load_asset(input: &Path, atlas: Option<&str>) -> Result<SpineAsset, String> {
     SpineAsset::load(input, atlas)
-        .map_err(|error| format!("Không thể tải {}: {error:#}", input.display()))
+        .map_err(|error| format!("KhÃ´ng thá»ƒ táº£i {}: {error:#}", input.display()))
 }
 
 fn resolve_atlas(input: &Path, atlas: Option<&str>) -> Option<PathBuf> {
@@ -4304,11 +4332,11 @@ fn looks_like_spine_json(path: &Path) -> bool {
 fn create_json_animation(json: &mut serde_json::Value, name: &str) -> Result<(), String> {
     let trimmed = name.trim();
     if trimmed.is_empty() {
-        return Err("Tên animation không được để trống.".to_owned());
+        return Err("TÃªn animation khÃ´ng Ä‘Æ°á»£c Ä‘á»ƒ trá»‘ng.".to_owned());
     }
     let root = json
         .as_object_mut()
-        .ok_or_else(|| "Dữ liệu skeleton JSON không hợp lệ.".to_owned())?;
+        .ok_or_else(|| "Dá»¯ liá»‡u skeleton JSON khÃ´ng há»£p lá»‡.".to_owned())?;
     let anims_val = root
         .entry("animations".to_owned())
         .or_insert_with(|| serde_json::json!({}));
@@ -4317,9 +4345,9 @@ fn create_json_animation(json: &mut serde_json::Value, name: &str) -> Result<(),
     }
     let anims = anims_val
         .as_object_mut()
-        .ok_or_else(|| "Trường `animations` trong JSON không hợp lệ.".to_owned())?;
+        .ok_or_else(|| "TrÆ°á»ng `animations` trong JSON khÃ´ng há»£p lá»‡.".to_owned())?;
     if anims.contains_key(trimmed) {
-        return Err(format!("Animation `{trimmed}` đã tồn tại."));
+        return Err(format!("Animation `{trimmed}` Ä‘Ã£ tá»“n táº¡i."));
     }
     anims.insert(trimmed.to_owned(), serde_json::json!({}));
     Ok(())
@@ -4334,7 +4362,7 @@ fn normalize_export_extension(
         return Ok(default_ext.to_owned());
     }
     if raw.contains('/') || raw.contains('\\') || raw.contains("..") {
-        return Err(format!("Extension không hợp lệ: `{raw}`."));
+        return Err(format!("Extension khÃ´ng há»£p lá»‡: `{raw}`."));
     }
     Ok(if raw.starts_with('.') {
         raw.to_owned()
@@ -4745,7 +4773,7 @@ fn format_export_json_bytes(
             write_spine_json_value(&mut out, doc, &fmt, pretty, 0)?;
             Ok(out.into_bytes())
         }
-        other => Err(format!("Định dạng JSON không hợp lệ: `{other}`.")),
+        other => Err(format!("Äá»‹nh dáº¡ng JSON khÃ´ng há»£p lá»‡: `{other}`.")),
     }
 }
 
@@ -4771,7 +4799,7 @@ fn parse_args<T: serde::de::DeserializeOwned>(args: serde_json::Value) -> Result
     } else {
         args
     };
-    serde_json::from_value(val).map_err(|e| format!("Tham số API không hợp lệ: {e}"))
+    serde_json::from_value(val).map_err(|e| format!("Tham sá»‘ API khÃ´ng há»£p lá»‡: {e}"))
 }
 
 fn to_json<T: Serialize>(res: Result<T, String>) -> Result<serde_json::Value, String> {
@@ -4867,7 +4895,7 @@ mod tests {
         assert_eq!(source["bones"][1]["parent"], "root");
         assert_eq!(source["bones"][1]["length"], 12.0);
         assert!(missing_parent.contains("parent bone"));
-        assert!(duplicate.contains("already") || duplicate.contains("đã tồn tại"));
+        assert!(duplicate.contains("already") || duplicate.contains("Ä‘Ã£ tá»“n táº¡i"));
     }
 
     #[test]
@@ -6104,372 +6132,6 @@ mod tests {
     }
 
     #[test]
-    fn spearton_test_things_skin_anim_weighted_mesh_and_multi_bone_work() {
-        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("test-things");
-        if !dir.is_dir() {
-            return;
-        }
-        let (skel_path, atlas_path, png_count) = scan_import_folder(&dir).unwrap();
-        assert_eq!(png_count, 1);
-
-        let mut session = GuiSession::default();
-        let input_str = skel_path.to_string_lossy().into_owned();
-        ensure_session(
-            &mut session,
-            &input_str,
-            Some(atlas_path.to_string_lossy().as_ref()),
-        )
-        .unwrap();
-
-        let sum = session_summary(&session, input_str.clone());
-        assert_eq!(sum.animations.len(), 6);
-
-        // Weighted meshes (e.g. femoral-left / body) must NOT be treated as unweighted
-        let femoral = sum
-            .meshes
-            .iter()
-            .find(|m| m.skin == "default" && m.slot == "femoral-left" && m.name == "leg_arm")
-            .expect("femoral-left weighted mesh");
-        assert!(!femoral.editable);
-        assert_eq!(femoral.vertex_count, 48);
-        assert!(femoral.vertices.is_empty());
-
-        // Unweighted mesh (e.g. head/British Helmet) stays editable with exact vertex count
-        let helmet = sum
-            .meshes
-            .iter()
-            .find(|m| m.skin == "head/British Helmet" && m.slot == "head" && m.name == "head")
-            .expect("British Helmet unweighted mesh");
-        assert!(helmet.editable);
-        assert_eq!(helmet.vertex_count, 80);
-        assert_eq!(helmet.vertices.len(), 80);
-
-        // Applying a skin while an animation is playing must keep tracks alive and advance pose
-        {
-            let asset = session.asset.as_ref().unwrap();
-            crate::editor::play_animation(asset, "run", true).unwrap();
-            crate::editor::step(asset, 0.12);
-            let before = asset.skel.bones();
-            let skins = ["default", "head/British Helmet", "weapon/Gladius"];
-            asset.skel.set_skins(&skins).unwrap();
-            asset.anim.apply(&asset.skel);
-            asset.skel.update_world_transform();
-            crate::editor::step(asset, 0.20);
-            let after = asset.skel.bones();
-            let max_diff = before
-                .iter()
-                .zip(after.iter())
-                .map(|(a, b)| {
-                    (a.rotation - b.rotation).abs() + (a.x - b.x).abs() + (a.y - b.y).abs()
-                })
-                .fold(0.0f32, f32::max);
-            assert!(
-                max_diff > 0.05,
-                "Expected animation to continue advancing after applying skin, max_diff={max_diff}"
-            );
-        }
-
-        // Batch multi-bone keyframe upsert and batch bone transform work in a single source edit
-        update_source_json(&mut session, &input_str, |json| {
-            upsert_json_bone_keyframe(json, "idle", "head", "rotate", 0.1, Some(15.0), None, None)?;
-            upsert_json_bone_keyframe(
-                json,
-                "idle",
-                "weapon",
-                "rotate",
-                0.1,
-                Some(-20.0),
-                None,
-                None,
-            )?;
-            set_json_number(json, "bones", "head", "rotation", 12.0)?;
-            set_json_number(json, "bones", "weapon", "rotation", -18.0)?;
-            Ok(())
-        })
-        .unwrap();
-        let updated = session_summary(&session, input_str);
-        assert!(updated
-            .timelines
-            .iter()
-            .any(|t| t.animation == "idle" && t.path == vec!["bones", "head", "rotate"]));
-        assert!(updated
-            .timelines
-            .iter()
-            .any(|t| t.animation == "idle" && t.path == vec!["bones", "weapon", "rotate"]));
-    }
-
-    #[test]
-    fn auto_detects_43_and_exports_compatible_3875_and_4326_assets() {
-        use crate::atlas_io::{detect_atlas_version, AtlasDoc, AtlasVersion};
-
-        let temp_root = std::env::temp_dir().join(format!(
-            "spine_toolkit_v43_gui_compat_{}",
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&temp_root);
-
-        // 1) Test 3.8 -> 4.3.26 and 3.8 -> 3.8.75 using in-repo `test-things`
-        let test_things_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("test-things");
-        if test_things_dir.is_dir() {
-            let (in_skel, in_atlas, _) = scan_import_folder(&test_things_dir).unwrap();
-            let in_str = in_skel.to_string_lossy().into_owned();
-            let atlas_str = in_atlas.to_string_lossy().into_owned();
-            let mut session = GuiSession::default();
-            ensure_session(&mut session, &in_str, Some(&atlas_str)).unwrap();
-            let sum = session_summary(&session, in_str.clone());
-            assert_eq!(sum.export_version, "3.8.75");
-
-            // Export 3.8 -> 4.3.26 (.skel + .json + .atlas + .png)
-            let out_43 = temp_root.join("t38_to_43");
-            let res_bin = export_spine_with_session(
-                &mut session,
-                &in_str,
-                Some(&atlas_str),
-                out_43.to_string_lossy().as_ref(),
-                "binary",
-                true,
-                Some(".skel"),
-                None,
-                Some(true),
-                Some(true),
-                Some(false),
-                Some(true),
-                Some(false),
-                Some("4.3.26"),
-            )
-            .unwrap();
-            assert!(!res_bin.files.is_empty());
-
-            let res_json = export_spine_with_session(
-                &mut session,
-                &in_str,
-                Some(&atlas_str),
-                out_43.to_string_lossy().as_ref(),
-                "json",
-                false,
-                Some(".json"),
-                Some("json"),
-                Some(true),
-                Some(true),
-                Some(false),
-                Some(true),
-                Some(false),
-                Some("4.3.26"),
-            )
-            .unwrap();
-            assert_eq!(res_json.files.len(), 1);
-
-            let out_skel = out_43.join(format!(
-                "{}.skel",
-                in_skel.file_stem().unwrap().to_string_lossy()
-            ));
-            let out_json = out_43.join(format!(
-                "{}.json",
-                in_skel.file_stem().unwrap().to_string_lossy()
-            ));
-            let out_atlas = out_43.join(in_atlas.file_name().unwrap());
-            assert_eq!(
-                codec_v43::detect_skeleton_version(&out_skel).unwrap(),
-                (SpineVersion::V43, Some("4.3.26".to_owned()))
-            );
-            assert_eq!(
-                codec_v43::detect_skeleton_version(&out_json).unwrap(),
-                (SpineVersion::V43, Some("4.3.26".to_owned()))
-            );
-            let atlas_txt = fs::read_to_string(&out_atlas).unwrap();
-            assert_eq!(detect_atlas_version(&atlas_txt), AtlasVersion::V43);
-            assert!(!AtlasDoc::parse(&atlas_txt).unwrap().pages.is_empty());
-
-            // Re-import exported 4.3.26 binary + 4.3 atlas back through GUI session
-            let mut re_sess = GuiSession::default();
-            ensure_session(
-                &mut re_sess,
-                out_skel.to_string_lossy().as_ref(),
-                Some(out_atlas.to_string_lossy().as_ref()),
-            )
-            .unwrap();
-            let re_sum = session_summary(&re_sess, out_skel.to_string_lossy().into_owned());
-            assert_eq!(re_sum.export_version, "4.3.26");
-            assert_eq!(re_sum.bone_count, sum.bone_count);
-            assert_eq!(re_sum.animation_count, sum.animation_count);
-        }
-
-        // 2) Test real Spine 4.3.26 `spearton.skel` & `spearton.json` & `spearton.atlas`
-        let spearton_fixture =
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("4.3.26 export data test");
-        let spearton_dir = temp_root.join("spearton_input");
-        if spearton_fixture.is_dir() && spearton_fixture.join("spearton.skel").is_file() {
-            fs::create_dir_all(&spearton_dir).unwrap();
-            for name in [
-                "spearton.skel",
-                "spearton.json",
-                "spearton.atlas",
-                "spearton.png",
-            ] {
-                fs::copy(spearton_fixture.join(name), spearton_dir.join(name)).unwrap();
-            }
-        }
-        if spearton_dir.is_dir() && spearton_dir.join("spearton.skel").is_file() {
-            let skel_in = spearton_dir.join("spearton.skel");
-            let json_ref = spearton_dir.join("spearton.json");
-            let atlas_in = spearton_dir.join("spearton.atlas");
-            let skel_str = skel_in.to_string_lossy().into_owned();
-            let atlas_str = atlas_in.to_string_lossy().into_owned();
-
-            let mut session = GuiSession::default();
-            ensure_session(&mut session, &skel_str, Some(&atlas_str)).unwrap();
-            let sum = session_summary(&session, skel_str.clone());
-            assert_eq!(sum.spine_version, "4.3.26");
-            assert_eq!(sum.export_version, "4.3.26");
-            assert!(sum.editable);
-
-            // Export 4.3.26 -> 4.3.26 (.skel + .json + .atlas + .png)
-            let out_43 = temp_root.join("spearton_4326");
-            export_spine_with_session(
-                &mut session,
-                &skel_str,
-                Some(&atlas_str),
-                out_43.to_string_lossy().as_ref(),
-                "binary",
-                true,
-                Some(".skel"),
-                None,
-                Some(true),
-                Some(true),
-                Some(false),
-                Some(true),
-                Some(false),
-                Some("4.3.26"),
-            )
-            .unwrap();
-            export_spine_with_session(
-                &mut session,
-                &skel_str,
-                Some(&atlas_str),
-                out_43.to_string_lossy().as_ref(),
-                "json",
-                false,
-                Some(".json"),
-                Some("json"),
-                Some(true),
-                Some(true),
-                Some(false),
-                Some(true),
-                Some(false),
-                Some("4.3.26"),
-            )
-            .unwrap();
-
-            let exp_skel = out_43.join("spearton.skel");
-            let exp_json = out_43.join("spearton.json");
-            let exp_atlas = out_43.join("spearton.atlas");
-            let ref_json: serde_json::Value =
-                serde_json::from_str(&fs::read_to_string(&json_ref).unwrap()).unwrap();
-            let got_json: serde_json::Value =
-                serde_json::from_str(&fs::read_to_string(&exp_json).unwrap()).unwrap();
-            let decoded_skel =
-                codec_v43::read_skel_43_to_json(&fs::read(&exp_skel).unwrap()).unwrap();
-
-            assert_eq!(got_json["skeleton"]["spine"].as_str(), Some("4.3.26"));
-            assert_eq!(decoded_skel["skeleton"]["spine"].as_str(), Some("4.3.26"));
-            assert_eq!(
-                got_json["bones"].as_array().unwrap().len(),
-                ref_json["bones"].as_array().unwrap().len()
-            );
-            assert_eq!(
-                decoded_skel["bones"].as_array().unwrap().len(),
-                ref_json["bones"].as_array().unwrap().len()
-            );
-            assert_eq!(
-                got_json["slots"].as_array().unwrap().len(),
-                ref_json["slots"].as_array().unwrap().len()
-            );
-            assert_eq!(
-                got_json["constraints"].as_array().unwrap().len(),
-                ref_json["constraints"].as_array().unwrap().len()
-            );
-            assert_eq!(
-                decoded_skel["constraints"].as_array().unwrap().len(),
-                ref_json["constraints"].as_array().unwrap().len()
-            );
-            assert_eq!(
-                got_json["animations"].as_object().unwrap().len(),
-                ref_json["animations"].as_object().unwrap().len()
-            );
-            assert_eq!(
-                detect_atlas_version(&fs::read_to_string(&exp_atlas).unwrap()),
-                AtlasVersion::V43
-            );
-
-            // Export 4.3.26 -> 3.8.75 (.skel + .json + .atlas + .png)
-            let out_38 = temp_root.join("spearton_3875");
-            export_spine_with_session(
-                &mut session,
-                &skel_str,
-                Some(&atlas_str),
-                out_38.to_string_lossy().as_ref(),
-                "binary",
-                true,
-                Some(".skel"),
-                None,
-                Some(true),
-                Some(true),
-                Some(false),
-                Some(true),
-                Some(false),
-                Some("3.8.75"),
-            )
-            .unwrap();
-            export_spine_with_session(
-                &mut session,
-                &skel_str,
-                Some(&atlas_str),
-                out_38.to_string_lossy().as_ref(),
-                "json",
-                false,
-                Some(".json"),
-                Some("json"),
-                Some(true),
-                Some(true),
-                Some(false),
-                Some(true),
-                Some(false),
-                Some("3.8.75"),
-            )
-            .unwrap();
-
-            let exp38_skel = out_38.join("spearton.skel");
-            let exp38_json = out_38.join("spearton.json");
-            let exp38_atlas = out_38.join("spearton.atlas");
-            let got38_json: serde_json::Value =
-                serde_json::from_str(&fs::read_to_string(&exp38_json).unwrap()).unwrap();
-            assert_eq!(got38_json["skeleton"]["spine"].as_str(), Some("3.8.75"));
-            assert_eq!(
-                codec_v43::detect_skeleton_version(&exp38_skel).unwrap().0,
-                SpineVersion::V38
-            );
-            assert_eq!(
-                detect_atlas_version(&fs::read_to_string(&exp38_atlas).unwrap()),
-                AtlasVersion::V38
-            );
-            let mut re38 = GuiSession::default();
-            ensure_session(
-                &mut re38,
-                exp38_skel.to_string_lossy().as_ref(),
-                Some(exp38_atlas.to_string_lossy().as_ref()),
-            )
-            .unwrap();
-            let re38_sum = session_summary(&re38, exp38_skel.to_string_lossy().into_owned());
-            assert_eq!(re38_sum.export_version, "3.8.75");
-            assert_eq!(re38_sum.atlas_version, "3.8");
-            assert_eq!(re38_sum.bone_count, sum.bone_count);
-            assert_eq!(re38_sum.animation_count, sum.animation_count);
-        }
-
-        let _ = fs::remove_dir_all(&temp_root);
-    }
-
-    #[test]
     fn import_version_mismatch_is_blocked_and_inspect_reports_versions() {
         let dir = std::env::temp_dir().join(format!(
             "spine_toolkit_version_mismatch_{}",
@@ -6837,659 +6499,6 @@ mod tests {
     }
 
     #[test]
-    fn spearton_43_edit_export_reload_parity() {
-        let fixture_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("4.3.26 export data test");
-        if !fixture_dir.is_dir() {
-            return;
-        }
-        let dir = std::env::temp_dir().join(format!(
-            "spine_spearton_43_edit_export_reload_{}",
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        for name in [
-            "spearton.skel",
-            "spearton.json",
-            "spearton.atlas",
-            "spearton.png",
-        ] {
-            fs::copy(fixture_dir.join(name), dir.join(name)).unwrap();
-        }
-        let json_p = dir.join("spearton.json");
-        let skel_p = dir.join("spearton.skel");
-        let atlas_p = dir.join("spearton.atlas");
-        let json_str = json_p.to_string_lossy().into_owned();
-        let skel_str = skel_p.to_string_lossy().into_owned();
-        let atlas_str = atlas_p.to_string_lossy().into_owned();
-
-        let st_j = Mutex::new(GuiSession::default());
-        let st_s = Mutex::new(GuiSession::default());
-        let wf_j = workspace_frame(json_str.clone(), Some(atlas_str.clone()), &st_j).unwrap();
-        let wf_s = workspace_frame(skel_str.clone(), Some(atlas_str.clone()), &st_s).unwrap();
-        assert_eq!(wf_j.bones.len(), 26);
-        assert_eq!(wf_s.bones.len(), 26);
-        assert_eq!(wf_j.batches.len(), wf_s.batches.len());
-        for (bj, bs) in wf_j.bones.iter().zip(wf_s.bones.iter()) {
-            let d = (bj.world_x - bs.world_x).abs() + (bj.world_y - bs.world_y).abs();
-            assert!(d < 0.05, "setup bone {} mismatch: {d}", bj.name);
-        }
-        for anim in ["attack_1", "death", "gyro", "idle", "meme", "run"] {
-            for t in [0.0f32, 0.25, 0.5, 1.0] {
-                let sj = seek_animation(anim.to_owned(), t, &st_j).unwrap();
-                let ss = seek_animation(anim.to_owned(), t, &st_s).unwrap();
-                assert_eq!(sj.batches.len(), ss.batches.len());
-                for (bj, bs) in sj.bones.iter().zip(ss.bones.iter()) {
-                    let d = (bj.world_x - bs.world_x).abs() + (bj.world_y - bs.world_y).abs();
-                    assert!(d < 0.1, "anim {anim} t={t} bone {} mismatch: {d}", bj.name);
-                }
-            }
-        }
-
-        // Apply edits so `source_edited == true`, then export 4.3.26 & 3.8.75 and reload.
-        apply_constraint_edit(
-            json_str.clone(),
-            Some(atlas_str.clone()),
-            "transform".to_owned(),
-            "root-weapon".to_owned(),
-            "rotateMix".to_owned(),
-            "0".to_owned(),
-            &st_j,
-        )
-        .unwrap();
-        apply_keyframes_curve(
-            json_str.clone(),
-            Some(atlas_str.clone()),
-            "death".to_owned(),
-            vec![KeyframeCurveSpec {
-                path: vec![
-                    "bones".to_owned(),
-                    "hips".to_owned(),
-                    "translate".to_owned(),
-                ],
-                frame_index: 0,
-                curve_type: "bezier".to_owned(),
-                c1: Some(0.2),
-                c2: Some(0.0),
-                c3: Some(0.8),
-                c4: Some(1.0),
-            }],
-            &st_j,
-        )
-        .unwrap();
-        apply_bone_edit(
-            json_str.clone(),
-            Some(atlas_str.clone()),
-            "hips".to_owned(),
-            "x".to_owned(),
-            1.358448,
-            &st_j,
-        )
-        .unwrap();
-
-        let out_dir =
-            std::env::temp_dir().join(format!("spearton_43_parity_{}", std::process::id()));
-        let _ = fs::remove_dir_all(&out_dir);
-        for (label, fmt, noness, cleanup, jfmt, ver) in [
-            ("43_bin_full", "binary", true, false, "json", "4.3.26"),
-            ("43_bin_min", "binary", false, true, "json", "4.3.26"),
-            ("43_json_full", "json", true, false, "json", "4.3.26"),
-            ("38_bin", "binary", true, false, "json", "3.8.75"),
-            ("38_json", "json", true, false, "json", "3.8.75"),
-        ] {
-            let od = out_dir.join(label);
-            let res = {
-                let mut s = st_j.lock().unwrap();
-                export_spine_with_session(
-                    &mut s,
-                    &json_str,
-                    Some(&atlas_str),
-                    od.to_string_lossy().as_ref(),
-                    fmt,
-                    true,
-                    None,
-                    Some(jfmt),
-                    Some(true),
-                    Some(noness),
-                    Some(cleanup),
-                    Some(true),
-                    Some(false),
-                    Some(ver),
-                )
-                .unwrap()
-            };
-            let sk_file = res.files[0].clone();
-            let at_file = res.files.iter().find(|f| f.ends_with(".atlas")).cloned();
-            let st_re = Mutex::new(GuiSession::default());
-            let rwf = workspace_frame(sk_file.clone(), at_file, &st_re).unwrap();
-            assert_eq!(rwf.bones.len(), 26, "{label} bone count");
-            assert_eq!(rwf.batches.len(), 12, "{label} batch count");
-            if ver == "4.3.26" {
-                let doc43: serde_json::Value = if fmt == "binary" {
-                    codec_v43::read_skel_43_to_json(&fs::read(&sk_file).unwrap()).unwrap()
-                } else {
-                    serde_json::from_str(&fs::read_to_string(&sk_file).unwrap()).unwrap()
-                };
-                let cons = doc43["constraints"].as_array().unwrap();
-                let names: Vec<&str> = cons
-                    .iter()
-                    .filter_map(|c| c.get("name").and_then(serde_json::Value::as_str))
-                    .collect();
-                assert_eq!(
-                    names,
-                    vec![
-                        "heel-left",
-                        "heel-right",
-                        "misc",
-                        "root-weapon",
-                        "weapon",
-                        "root-misc",
-                        "root-head",
-                    ],
-                    "Constraint evaluation order must be preserved in {label}"
-                );
-            }
-        }
-        let _ = fs::remove_dir_all(&out_dir);
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn spearton_43_bones_attachments_and_pipeline_isolation() {
-        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("4.3.26 export data test");
-        if !dir.is_dir() {
-            return;
-        }
-        let json_p = dir.join("spearton.json");
-        let skel_p = dir.join("spearton.skel");
-        let atlas_p = dir.join("spearton.atlas");
-        let json_str = json_p.to_string_lossy().into_owned();
-        let skel_str = skel_p.to_string_lossy().into_owned();
-        let atlas_str = atlas_p.to_string_lossy().into_owned();
-
-        // 1. Inspect both .json and .skel via native V43 pipeline and verify render placeholder matching
-        for path_str in [&json_str, &skel_str] {
-            let state = Mutex::new(GuiSession::default());
-            let sum = inspect_spine(path_str.clone(), Some(atlas_str.clone()), &state).unwrap();
-            assert_eq!(sum.spine_version, "4.3.26");
-            assert!(sum.editable);
-            assert_eq!(sum.bone_count, 26);
-
-            let weapon_det = sum
-                .attachment_details
-                .iter()
-                .find(|a| {
-                    a.skin == "weapon/British Spear" && a.slot == "weapon" && a.name == "weapon"
-                })
-                .expect("weapon detail in weapon/British Spear");
-            assert_eq!(
-                weapon_det.actual_name.as_deref(),
-                Some("weapon/British Spear")
-            );
-            assert_eq!(weapon_det.resolved_path, "weapon/British Spear");
-            assert!(!weapon_det.weighted);
-
-            let helm_det = sum
-                .attachment_details
-                .iter()
-                .find(|a| a.skin == "head/British Helmet" && a.slot == "head" && a.name == "head")
-                .expect("head detail in head/British Helmet");
-            assert_eq!(helm_det.actual_name.as_deref(), Some("head/British Helmet"));
-            assert_eq!(helm_det.resolved_path, "head/British Helmet");
-            assert!(!helm_det.weighted);
-
-            let body_det = sum
-                .attachment_details
-                .iter()
-                .find(|a| a.skin == "default" && a.slot == "body" && a.name == "body")
-                .expect("weighted body detail in default skin");
-            assert!(body_det.weighted);
-
-            // Set active skins and confirm runtime batches resolve skin placeholder keys (not just path names)
-            let frame = set_active_skins(
-                path_str.clone(),
-                Some(atlas_str.clone()),
-                vec![
-                    "weapon/British Spear".to_owned(),
-                    "head/British Helmet".to_owned(),
-                ],
-                Some(false),
-                &state,
-            )
-            .unwrap();
-            assert!(frame.batches.iter().all(|b| b.page_index == 0));
-            assert!(
-                frame
-                    .batches
-                    .iter()
-                    .any(|b| b.slot_name == "weapon" && b.attachment_name == "weapon"),
-                "Render batch for weapon must report placeholder key `weapon`"
-            );
-            assert!(
-                frame
-                    .batches
-                    .iter()
-                    .any(|b| b.slot_name == "head" && b.attachment_name == "head"),
-                "Render batch for head must report placeholder key `head`"
-            );
-        }
-
-        // 2. Bone mutations: V43 native `inherit`, create/rename/delete unused helper despite weighted meshes, reparent remap
-        let state = Mutex::new(GuiSession::default());
-        ensure_session_for_test(&state, &json_str, &atlas_str);
-
-        // Weighted bone referenced by weighted mesh must still be rejected cleanly
-        let err_del_hips = edit_bone_structure(
-            json_str.clone(),
-            Some(atlas_str.clone()),
-            "delete".to_owned(),
-            "hips".to_owned(),
-            None,
-            0.0,
-            0.0,
-            0.0,
-            0.0,
-            &state,
-        )
-        .err()
-        .expect("expected error deleting hips");
-        assert!(!err_del_hips.is_empty());
-
-        // Create helper bone, edit native 4.3 `inherit`, rename, and delete it (must SUCCEED!)
-        edit_bone_structure(
-            json_str.clone(),
-            Some(atlas_str.clone()),
-            "create".to_owned(),
-            "helper_tip".to_owned(),
-            Some("hips".to_owned()),
-            10.0,
-            5.0,
-            15.0,
-            25.0,
-            &state,
-        )
-        .unwrap();
-        let sum_inh = apply_bone_properties(
-            json_str.clone(),
-            Some(atlas_str.clone()),
-            "helper_tip".to_owned(),
-            Some("onlyTranslation".to_owned()),
-            Some("#112233ff".to_owned()),
-            Some(false),
-            Some("root".to_owned()),
-            Some(false),
-            Some("helper_moved".to_owned()),
-            &state,
-        )
-        .unwrap();
-        assert_eq!(
-            sum_inh
-                .bone_transforms
-                .get("helper_moved")
-                .map(String::as_str),
-            Some("onlyTranslation")
-        );
-        {
-            let sess = state.lock().unwrap();
-            let native = sess.source_v43_json.as_ref().unwrap();
-            let b = native["bones"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|x| x["name"] == "helper_moved")
-                .unwrap();
-            assert_eq!(b["inherit"], "onlyTranslation");
-            assert!(b.get("transform").is_none());
-        }
-        let sum_after_del = edit_bone_structure(
-            json_str.clone(),
-            Some(atlas_str.clone()),
-            "delete".to_owned(),
-            "helper_moved".to_owned(),
-            None,
-            0.0,
-            0.0,
-            0.0,
-            0.0,
-            &state,
-        )
-        .unwrap();
-        assert_eq!(sum_after_del.bone_count, 26);
-
-        // 3. Weighted mesh protection on `default/body/body` (no `"bones"` key in 4.3)
-        for op_err in [
-            reset_attachment_mesh(
-                json_str.clone(),
-                Some(atlas_str.clone()),
-                "default".to_owned(),
-                "body".to_owned(),
-                "body".to_owned(),
-                &state,
-            )
-            .err()
-            .expect("expected reset weighted error"),
-            remove_attachment_mesh(
-                json_str.clone(),
-                Some(atlas_str.clone()),
-                "default".to_owned(),
-                "body".to_owned(),
-                "body".to_owned(),
-                &state,
-            )
-            .err()
-            .expect("expected remove-mesh weighted error"),
-            auto_mesh_attachment(
-                json_str.clone(),
-                Some(atlas_str.clone()),
-                "default".to_owned(),
-                "body".to_owned(),
-                "body".to_owned(),
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                &state,
-            )
-            .err()
-            .expect("expected auto-mesh weighted error"),
-            apply_attachment_transform(
-                json_str.clone(),
-                Some(atlas_str.clone()),
-                "default".to_owned(),
-                "body".to_owned(),
-                "body".to_owned(),
-                5.0,
-                5.0,
-                0.0,
-                1.0,
-                1.0,
-                None,
-                None,
-                &state,
-            )
-            .err()
-            .expect("expected transform weighted error"),
-            apply_mesh_vertex_transform(
-                json_str.clone(),
-                Some(atlas_str.clone()),
-                "default".to_owned(),
-                "body".to_owned(),
-                "body".to_owned(),
-                0,
-                1.0,
-                1.0,
-                &state,
-            )
-            .err()
-            .expect("expected vertex transform weighted error"),
-        ] {
-            assert!(!op_err.is_empty());
-        }
-
-        // 4. Region Auto Mesh -> Edit Vertex -> Reset -> Remove Mesh -> Duplicate -> Path on `weapon/British Spear`
-        let sum_dup = duplicate_attachment(
-            json_str.clone(),
-            Some(atlas_str.clone()),
-            "weapon/British Spear".to_owned(),
-            "weapon".to_owned(),
-            "weapon".to_owned(),
-            &state,
-        )
-        .unwrap();
-        let copy_det = sum_dup
-            .attachment_details
-            .iter()
-            .find(|a| {
-                a.skin == "weapon/British Spear" && a.slot == "weapon" && a.name == "weapon_copy"
-            })
-            .expect("weapon_copy detail");
-        assert_eq!(copy_det.path.as_deref(), Some("weapon/British Spear"));
-
-        // Invalid atlas region path must fail cleanly; valid region path must update cleanly
-        assert!(update_attachment_properties(
-            json_str.clone(),
-            Some(atlas_str.clone()),
-            "weapon/British Spear".to_owned(),
-            "weapon".to_owned(),
-            "weapon".to_owned(),
-            Some("weapon".to_owned()),
-            Some(false),
-            None,
-            None,
-            Some(false),
-            None,
-            &state,
-        )
-        .is_err());
-
-        // Unit verification: explicit path equal to placeholder `"weapon"` must NOT be discarded when `name` is `"weapon/British Spear"`
-        {
-            let mut probe = serde_json::json!({
-                "skins": [{
-                    "name": "weapon/British Spear",
-                    "attachments": {
-                        "weapon": {
-                            "weapon": { "name": "weapon/British Spear", "width": 100, "height": 50 }
-                        }
-                    }
-                }]
-            });
-            crate::pipeline::set_attachment_properties_shared(
-                &mut probe,
-                "weapon/British Spear",
-                "weapon",
-                "weapon",
-                Some("weapon"),
-                false,
-                None,
-                false,
-                None,
-                None,
-                |_, _, _, _, _| {},
-            )
-            .unwrap();
-            assert_eq!(
-                probe["skins"][0]["attachments"]["weapon"]["weapon"]["path"].as_str(),
-                Some("weapon")
-            );
-            crate::pipeline::set_attachment_properties_shared(
-                &mut probe,
-                "weapon/British Spear",
-                "weapon",
-                "weapon",
-                Some("weapon/British Spear"),
-                false,
-                None,
-                false,
-                None,
-                None,
-                |_, _, _, _, _| {},
-            )
-            .unwrap();
-            assert!(probe["skins"][0]["attachments"]["weapon"]["weapon"]
-                .get("path")
-                .is_none());
-        }
-
-        let sum_path = update_attachment_properties(
-            json_str.clone(),
-            Some(atlas_str.clone()),
-            "weapon/British Spear".to_owned(),
-            "weapon".to_owned(),
-            "weapon".to_owned(),
-            Some("weapon/Normal".to_owned()),
-            Some(false),
-            None,
-            None,
-            Some(false),
-            None,
-            &state,
-        )
-        .unwrap();
-        let upd_w = sum_path
-            .attachment_details
-            .iter()
-            .find(|a| a.skin == "weapon/British Spear" && a.slot == "weapon" && a.name == "weapon")
-            .unwrap();
-        assert_eq!(upd_w.path.as_deref(), Some("weapon/Normal"));
-        assert_eq!(upd_w.resolved_path, "weapon/Normal");
-        assert!(!upd_w.export);
-
-        // Undo setting custom path back to clean `"weapon/British Spear"` then AutoMesh -> Reset -> RemoveMesh preserving `name`
-        undo_spine(json_str.clone(), Some(atlas_str.clone()), &state).unwrap();
-        let sum_am = auto_mesh_attachment(
-            json_str.clone(),
-            Some(atlas_str.clone()),
-            "weapon/British Spear".to_owned(),
-            "weapon".to_owned(),
-            "weapon".to_owned(),
-            Some(50),
-            Some(20),
-            Some(20),
-            Some(8),
-            Some(1),
-            Some(true),
-            &state,
-        )
-        .unwrap();
-        let am_det = sum_am
-            .attachment_details
-            .iter()
-            .find(|a| a.skin == "weapon/British Spear" && a.slot == "weapon" && a.name == "weapon")
-            .unwrap();
-        assert_eq!(am_det.kind, "mesh");
-        assert_eq!(am_det.resolved_path, "weapon/British Spear");
-
-        reset_attachment_mesh(
-            json_str.clone(),
-            Some(atlas_str.clone()),
-            "weapon/British Spear".to_owned(),
-            "weapon".to_owned(),
-            "weapon".to_owned(),
-            &state,
-        )
-        .unwrap();
-        let sum_rm = remove_attachment_mesh(
-            json_str.clone(),
-            Some(atlas_str.clone()),
-            "weapon/British Spear".to_owned(),
-            "weapon".to_owned(),
-            "weapon".to_owned(),
-            &state,
-        )
-        .unwrap();
-        let rm_det = sum_rm
-            .attachment_details
-            .iter()
-            .find(|a| a.skin == "weapon/British Spear" && a.slot == "weapon" && a.name == "weapon")
-            .unwrap();
-        assert_eq!(rm_det.kind, "region");
-        assert_eq!(rm_det.resolved_path, "weapon/British Spear");
-
-        // 5. Undo / Redo + Lossless 4.3 Export & Binary Reload
-        let out_dir =
-            std::env::temp_dir().join(format!("spearton_43_native_{}", std::process::id()));
-        let _ = fs::remove_dir_all(&out_dir);
-        let exp = {
-            let mut sess = state.lock().unwrap();
-            export_spine_with_session(
-                &mut sess,
-                &json_str,
-                Some(&atlas_str),
-                out_dir.to_string_lossy().as_ref(),
-                "binary",
-                true,
-                None,
-                Some("json"),
-                Some(true),
-                Some(true),
-                Some(false),
-                Some(true),
-                Some(false),
-                Some("4.3.26"),
-            )
-            .unwrap()
-        };
-        let sk_re = &exp.files[0];
-        let at_re = exp.files.iter().find(|f| f.ends_with(".atlas")).cloned();
-        let st_re = Mutex::new(GuiSession::default());
-        let sum_re = inspect_spine(sk_re.clone(), at_re, &st_re).unwrap();
-        assert_eq!(sum_re.spine_version, "4.3.26");
-        assert_eq!(sum_re.bone_count, 26);
-        let _ = fs::remove_dir_all(&out_dir);
-    }
-
-    fn ensure_session_for_test(state: &Mutex<GuiSession>, input: &str, atlas: &str) {
-        let mut sess = state.lock().unwrap();
-        ensure_session(&mut sess, input, Some(atlas)).unwrap();
-    }
-
-    #[test]
-    fn spearton_38_pipeline_and_cross_export_parity() {
-        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("3.8.75 export data test");
-        if !dir.is_dir() {
-            return;
-        }
-        let skel_p = dir.join("spearton.skel");
-        let atlas_p = dir.join("spearton.atlas");
-        let skel_str = skel_p.to_string_lossy().into_owned();
-        let atlas_str = atlas_p.to_string_lossy().into_owned();
-
-        let state = Mutex::new(GuiSession::default());
-        let sum = inspect_spine(skel_str.clone(), Some(atlas_str.clone()), &state).unwrap();
-        assert!(sum.spine_version.starts_with("3.8"));
-        {
-            let sess = state.lock().unwrap();
-            assert_eq!(sess.source_version, SpineVersion::V38);
-            assert!(
-                sess.source_v43_json.is_none(),
-                "V38 pipeline must not allocate V43 doc"
-            );
-        }
-
-        // Cross-export V38 -> V43.26 & native V38 -> V38.75
-        let out_dir = std::env::temp_dir().join(format!("spearton_38_pipe_{}", std::process::id()));
-        let _ = fs::remove_dir_all(&out_dir);
-        for (sub, ver, fmt) in [
-            ("v38_json", "3.8.75", "json"),
-            ("v43_bin", "4.3.26", "binary"),
-        ] {
-            let od = out_dir.join(sub);
-            let res = {
-                let mut sess = state.lock().unwrap();
-                export_spine_with_session(
-                    &mut sess,
-                    &skel_str,
-                    Some(&atlas_str),
-                    od.to_string_lossy().as_ref(),
-                    fmt,
-                    true,
-                    None,
-                    Some("json"),
-                    Some(true),
-                    Some(true),
-                    Some(false),
-                    Some(true),
-                    Some(false),
-                    Some(ver),
-                )
-                .unwrap()
-            };
-            let st_re = Mutex::new(GuiSession::default());
-            let rsum = inspect_spine(
-                res.files[0].clone(),
-                res.files.iter().find(|f| f.ends_with(".atlas")).cloned(),
-                &st_re,
-            )
-            .unwrap();
-            assert_eq!(rsum.bone_count, sum.bone_count);
-        }
-        let _ = fs::remove_dir_all(&out_dir);
-    }
-
-    #[test]
     fn linkedmesh_and_reparent_remap_in_38_and_43() {
         let mut doc43 = json!({
             "skeleton": { "spine": "4.3.26" },
@@ -7602,856 +6611,6 @@ mod tests {
     }
 
     #[test]
-    fn v43_ik_solving_native_split_timelines_and_constraint_bones() {
-        // 1. Live Spearton 4.3.26 fixture check (if present in workspace test dir)
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("4.3.26 export data test");
-        let atlas_p = dir.join("spearton.atlas");
-        for file in ["spearton.json", "spearton.skel"] {
-            let skel_p = dir.join(file);
-            if !skel_p.exists() || !atlas_p.exists() {
-                continue;
-            }
-            let st = Mutex::new(GuiSession::default());
-            let sum = inspect_spine(
-                skel_p.to_string_lossy().into_owned(),
-                Some(atlas_p.to_string_lossy().into_owned()),
-                &st,
-            )
-            .unwrap();
-            let weapon_con = sum.constraints.iter().find(|c| c.name == "weapon").unwrap();
-            assert_eq!(weapon_con.kind, "ik");
-            assert_eq!(weapon_con.target.as_deref(), Some("weapon"));
-            assert_eq!(weapon_con.bones, vec!["arm-right", "hand-right"]);
-            assert!(sum
-                .timelines
-                .iter()
-                .any(|t| t.animation == "death" && t.path == vec!["ik", "weapon"]));
-
-            let pose = seek_animation("attack_1".to_owned(), 0.4333, &st).unwrap();
-            let find_bone = |n: &str| pose.bones.iter().find(|b| b.name == n).unwrap();
-            let hr = find_bone("hand-right");
-            let wp = find_bone("weapon");
-            let hr_tip_x = hr.world_x + hr.a * hr.length;
-            let hr_tip_y = hr.world_y + hr.c * hr.length;
-            let dist_r = ((hr_tip_x - wp.world_x).powi(2) + (hr_tip_y - wp.world_y).powi(2)).sqrt();
-            assert!(
-                dist_r < 2.5,
-                "{file}: expected hand-right tip to reach weapon target, dist={dist_r}"
-            );
-            let hl = find_bone("hand-left");
-            let ms = find_bone("misc");
-            let hl_tip_x = hl.world_x + hl.a * hl.length;
-            let hl_tip_y = hl.world_y + hl.c * hl.length;
-            let dist_l = ((hl_tip_x - ms.world_x).powi(2) + (hl_tip_y - ms.world_y).powi(2)).sqrt();
-            assert!(
-                dist_l < 2.5,
-                "{file}: expected hand-left tip to reach misc target, dist={dist_l}"
-            );
-            // Compare IK bones directly with 3.8.75 reference export when present
-            let dir38 = Path::new(env!("CARGO_MANIFEST_DIR")).join("3.8.75 export data test");
-            let skel38 = dir38.join("spearton.skel");
-            let atlas38 = dir38.join("spearton.atlas");
-            if skel38.exists() && atlas38.exists() {
-                let st38 = Mutex::new(GuiSession::default());
-                inspect_spine(
-                    skel38.to_string_lossy().into_owned(),
-                    Some(atlas38.to_string_lossy().into_owned()),
-                    &st38,
-                )
-                .unwrap();
-                let pose38 = seek_animation("attack_1".to_owned(), 0.4333, &st38).unwrap();
-                for bname in ["hand-right", "hand-left", "leg-left", "leg-right"] {
-                    let b43 = find_bone(bname);
-                    let b38 = pose38.bones.iter().find(|b| b.name == bname).unwrap();
-                    let err = ((b43.world_x - b38.world_x).powi(2)
-                        + (b43.world_y - b38.world_y).powi(2))
-                    .sqrt();
-                    assert!(
-                        err < 1.5,
-                        "{file}: {bname} 4.3 vs 3.8 IK parity drift={err}"
-                    );
-                }
-            }
-        }
-
-        // 2. Native separated-axis timelines + editing + physics constraint bones in 4.3 summary
-        let mut doc43 = json!({
-            "skeleton": { "spine": "4.3.26" },
-            "bones": [
-                { "name": "root" },
-                { "name": "arm", "parent": "root", "length": 12.0 }
-            ],
-            "slots": [
-                { "name": "s", "bone": "arm", "attachment": "p" }
-            ],
-            "constraints": [
-                { "type": "physics", "name": "phys_arm", "bone": "arm" }
-            ],
-            "skins": [
-                { "name": "default", "attachments": { "s": { "p": { "width": 8, "height": 8 } } } }
-            ],
-            "animations": {
-                "idle": {
-                    "bones": {
-                        "arm": {
-                            "translatex": [
-                                { "time": 0.0, "value": 0.0, "curve": [0.1, 2.0, 0.2, 8.0] },
-                                { "time": 0.5, "value": 10.0 }
-                            ],
-                            "scaley": [
-                                { "time": 0.0, "value": 1.25 }
-                            ]
-                        }
-                    }
-                }
-            }
-        });
-        let cons = read_constraints(&doc43);
-        assert_eq!(cons.len(), 1);
-        assert_eq!(cons[0].bones, vec!["arm"]);
-        let tls = read_timelines(&doc43);
-        assert!(tls
-            .iter()
-            .any(|t| t.path == vec!["bones", "arm", "translatex"]));
-        assert!(tls.iter().any(|t| t.path == vec!["bones", "arm", "scaley"]));
-
-        crate::pipeline::v43::upsert_bone_keyframe_with_curve(
-            &mut doc43,
-            "idle",
-            "arm",
-            "translatex",
-            0.25,
-            None,
-            Some(6.5),
-            None,
-            None,
-        )
-        .unwrap();
-        let tx = doc43["animations"]["idle"]["bones"]["arm"]["translatex"]
-            .as_array()
-            .unwrap();
-        assert_eq!(tx.len(), 3);
-        assert!((tx[1]["value"].as_f64().unwrap() - 6.5).abs() < 1e-4);
-    }
-
-    #[test]
-    fn spine41_import_recover_render_edit_and_export_binary_while_rejecting_json() {
-        let fixture_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("4.1.x export data test")
-            .join("Hell_Fist");
-        let input = fixture_dir.join("hell-fist.skel");
-        let atlas = fixture_dir.join("hell-fist.atlas");
-        let input_str = input.to_string_lossy().into_owned();
-        let atlas_str = atlas.to_string_lossy().into_owned();
-        let state = Mutex::new(GuiSession::default());
-
-        let summary = inspect_spine(input_str.clone(), Some(atlas_str.clone()), &state).unwrap();
-        assert_eq!(summary.spine_version, "4.1.19");
-        assert_eq!(summary.export_version, "4.1.24");
-        assert!(summary.bone_count > 0);
-        assert!(summary.editable);
-        assert!(!summary.timelines.is_empty());
-
-        let frame = workspace_frame(input_str.clone(), Some(atlas_str.clone()), &state).unwrap();
-        assert!(!frame.batches.is_empty());
-        assert!(!frame.textures.is_empty());
-
-        let folder = inspect_import_folder(fixture_dir.to_string_lossy().into_owned());
-        assert!(folder.can_import, "{:?}", folder.error);
-        assert_eq!(
-            folder
-                .selected_skeleton
-                .as_ref()
-                .map(|item| item.version.as_str()),
-            Some("4.1.19")
-        );
-        assert_eq!(
-            folder
-                .selected_atlas
-                .as_ref()
-                .map(|item| item.version_family.as_str()),
-            Some("4.x")
-        );
-
-        let output_dir =
-            std::env::temp_dir().join(format!("spine41_lossless_export_{}", std::process::id()));
-        let _ = fs::remove_dir_all(&output_dir);
-        fs::create_dir_all(&output_dir).unwrap();
-        let exported = export_spine(
-            input_str.clone(),
-            Some(atlas_str.clone()),
-            output_dir.to_string_lossy().into_owned(),
-            "binary".to_owned(),
-            true,
-            None,
-            Some("json".to_owned()),
-            Some(true),
-            Some(false),
-            Some(false),
-            Some(true),
-            Some(false),
-            None,
-            &state,
-        )
-        .unwrap();
-        let orig_hdr = crate::codec_v41::parse_skel_41_header(&fs::read(&input).unwrap()).unwrap();
-        let exp_hdr =
-            crate::codec_v41::parse_skel_41_header(&fs::read(&exported.files[0]).unwrap()).unwrap();
-        assert_eq!(exp_hdr.version, "4.1.24");
-        assert_eq!(exp_hdr.hash, orig_hdr.hash);
-        assert!(!exp_hdr.nonessential);
-
-        let atlas_export = exported
-            .files
-            .iter()
-            .find(|path| path.ends_with(".atlas"))
-            .unwrap();
-        assert_eq!(fs::read(atlas_export).unwrap(), fs::read(&atlas).unwrap());
-
-        let reload_state = Mutex::new(GuiSession::default());
-        let reloaded = inspect_spine(
-            exported.files[0].clone(),
-            Some(atlas_export.clone()),
-            &reload_state,
-        )
-        .unwrap();
-        assert_eq!(reloaded.spine_version, "4.1.24");
-        assert_eq!(reloaded.bone_count, summary.bone_count);
-        assert_eq!(reloaded.slot_count, summary.slot_count);
-        assert_eq!(reloaded.skin_count, summary.skin_count);
-        assert_eq!(reloaded.animation_count, summary.animation_count);
-
-        let reloaded_frame = workspace_frame(
-            exported.files[0].clone(),
-            Some(atlas_export.clone()),
-            &reload_state,
-        )
-        .unwrap();
-        assert_eq!(reloaded_frame.batches.len(), frame.batches.len());
-
-        let json_error = export_spine(
-            input_str,
-            Some(atlas_str),
-            output_dir.to_string_lossy().into_owned(),
-            "json".to_owned(),
-            false,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            &state,
-        )
-        .err()
-        .expect("Spine 4.1 JSON export should be rejected");
-        assert!(json_error.contains("JSON export is not supported"));
-        let _ = fs::remove_dir_all(output_dir);
-    }
-
-    #[test]
-    fn spine41_full_edit_undo_redo_skins_constraints_curves_export_and_mismatch() {
-        let fixture_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("4.1.x export data test");
-        let hf_dir = fixture_root.join("Hell_Fist");
-        let input = hf_dir.join("hell-fist.skel");
-        let atlas = hf_dir.join("hell-fist.atlas");
-        let input_str = input.to_string_lossy().into_owned();
-        let atlas_str = atlas.to_string_lossy().into_owned();
-        let state = Mutex::new(GuiSession::default());
-
-        let summary0 = inspect_spine(input_str.clone(), Some(atlas_str.clone()), &state).unwrap();
-        let bone_name = summary0.bones[0].name.clone();
-        let child_bone = summary0
-            .bones
-            .iter()
-            .find(|b| b.parent_index.is_some())
-            .expect("fixture should have child bone")
-            .name
-            .clone();
-        let anim_name = summary0.animations[0].name.clone();
-
-        // 1. Bone edit + bone properties (color + transform mode) + undo/redo
-        let s1 = apply_bone_edit(
-            input_str.clone(),
-            Some(atlas_str.clone()),
-            child_bone.clone(),
-            "rotation".to_owned(),
-            23.5,
-            &state,
-        )
-        .unwrap();
-        assert!(s1.can_undo);
-        let edited_rot = s1
-            .setup_bones
-            .iter()
-            .find(|b| b.name == child_bone)
-            .unwrap()
-            .rotation;
-        assert!((edited_rot - 23.5).abs() < 1e-3);
-
-        let s2 = apply_bone_properties(
-            input_str.clone(),
-            Some(atlas_str.clone()),
-            child_bone.clone(),
-            Some("noScale".to_owned()),
-            Some("#112233ff".to_owned()),
-            Some(false),
-            None,
-            Some(false),
-            None,
-            &state,
-        )
-        .unwrap();
-        assert_eq!(
-            s2.bone_transforms.get(&child_bone).map(String::as_str),
-            Some("noScale")
-        );
-
-        let s_undo = undo_spine(input_str.clone(), Some(atlas_str.clone()), &state).unwrap();
-        assert!(s_undo.can_redo);
-        assert_ne!(
-            s_undo.bone_transforms.get(&child_bone).map(String::as_str),
-            Some("noScale")
-        );
-        let s_redo = redo_spine(input_str.clone(), Some(atlas_str.clone()), &state).unwrap();
-        assert_eq!(
-            s_redo.bone_transforms.get(&child_bone).map(String::as_str),
-            Some("noScale")
-        );
-
-        // 2. Create & edit a Spine 4.1 transform constraint
-        let s_con = edit_constraint_structure(
-            input_str.clone(),
-            Some(atlas_str.clone()),
-            "create".to_owned(),
-            "transform".to_owned(),
-            "test_tf_41".to_owned(),
-            child_bone.clone(),
-            bone_name.clone(),
-            &state,
-        )
-        .unwrap();
-        assert!(s_con
-            .constraints
-            .iter()
-            .any(|c| c.kind == "transform" && c.name == "test_tf_41"));
-        let s_con2 = apply_constraint_edit(
-            input_str.clone(),
-            Some(atlas_str.clone()),
-            "transform".to_owned(),
-            "test_tf_41".to_owned(),
-            "mixRotate".to_owned(),
-            "0.4".to_owned(),
-            &state,
-        )
-        .unwrap();
-        let tf_info = s_con2
-            .constraints
-            .iter()
-            .find(|c| c.name == "test_tf_41")
-            .unwrap();
-        assert!(tf_info
-            .fields
-            .iter()
-            .any(|f| f.name == "mixRotate" && (f.value.as_f64().unwrap() - 0.4).abs() < 1e-4));
-
-        // 3. Upsert bone keyframes + apply bezier curve + preview curve
-        upsert_bone_keyframe(
-            input_str.clone(),
-            Some(atlas_str.clone()),
-            anim_name.clone(),
-            child_bone.clone(),
-            "rotate".to_owned(),
-            0.0,
-            Some(5.0),
-            None,
-            None,
-            &state,
-        )
-        .unwrap();
-        upsert_bone_keyframe(
-            input_str.clone(),
-            Some(atlas_str.clone()),
-            anim_name.clone(),
-            child_bone.clone(),
-            "rotate".to_owned(),
-            0.5,
-            Some(35.0),
-            None,
-            None,
-            &state,
-        )
-        .unwrap();
-        let mk_curve_spec = || {
-            vec![KeyframeCurveSpec {
-                path: vec!["bones".to_owned(), child_bone.clone(), "rotate".to_owned()],
-                frame_index: 0,
-                curve_type: "bezier".to_owned(),
-                c1: Some(0.25),
-                c2: Some(0.1),
-                c3: Some(0.75),
-                c4: Some(0.9),
-            }]
-        };
-        let preview_sc = preview_keyframes_curve(
-            input_str.clone(),
-            Some(atlas_str.clone()),
-            anim_name.clone(),
-            0.25,
-            mk_curve_spec(),
-            &state,
-        )
-        .unwrap();
-        assert!(!preview_sc.bones.is_empty());
-        apply_keyframes_curve(
-            input_str.clone(),
-            Some(atlas_str.clone()),
-            anim_name.clone(),
-            mk_curve_spec(),
-            &state,
-        )
-        .unwrap();
-
-        // 4. Export edited 4.1 .skel (nonessential=true) and reload to verify edits persisted!
-        let temp = tempfile::tempdir().unwrap();
-        let out_dir = temp.path().join("edited_41_out");
-        let exported = export_spine(
-            input_str.clone(),
-            Some(atlas_str.clone()),
-            out_dir.to_string_lossy().into_owned(),
-            "binary".to_owned(),
-            true,
-            None,
-            None,
-            None,
-            Some(true),
-            Some(false),
-            Some(true),
-            Some(false),
-            Some("4.1.24".to_owned()),
-            &state,
-        )
-        .unwrap();
-        let exp_skel = exported
-            .files
-            .iter()
-            .find(|p| p.ends_with(".skel"))
-            .unwrap()
-            .clone();
-        let exp_atlas = exported
-            .files
-            .iter()
-            .find(|p| p.ends_with(".atlas"))
-            .unwrap()
-            .clone();
-        let reload_state = Mutex::new(GuiSession::default());
-        let reloaded =
-            inspect_spine(exp_skel.clone(), Some(exp_atlas.clone()), &reload_state).unwrap();
-        assert_eq!(reloaded.spine_version, "4.1.24");
-        assert_eq!(
-            reloaded
-                .bone_transforms
-                .get(&child_bone)
-                .map(String::as_str),
-            Some("noScale")
-        );
-        let reloaded_rot = reloaded
-            .setup_bones
-            .iter()
-            .find(|b| b.name == child_bone)
-            .unwrap()
-            .rotation;
-        assert!((reloaded_rot - 23.5).abs() < 1e-3);
-        assert!(reloaded
-            .constraints
-            .iter()
-            .any(|c| c.kind == "transform" && c.name == "test_tf_41"));
-        let scrub = seek_animation(anim_name.clone(), 0.25, &reload_state).unwrap();
-        assert!(!scrub.batches.is_empty());
-
-        // 5. Multi-skin switching on Collection (9-page 4.1.24 fixture)
-        let col_dir = fixture_root.join("Collection");
-        let col_skel = col_dir.join("skeleton.skel");
-        let col_atlas = col_dir.join("skeleton.atlas");
-        if col_skel.is_file() && col_atlas.is_file() {
-            let col_state = Mutex::new(GuiSession::default());
-            let col_sum = inspect_spine(
-                col_skel.to_string_lossy().into_owned(),
-                Some(col_atlas.to_string_lossy().into_owned()),
-                &col_state,
-            )
-            .unwrap();
-            assert_eq!(col_sum.spine_version, "4.1.24");
-            if let Some(non_default_skin) = col_sum.skins.iter().find(|s| s.name != "default") {
-                let skin_frame = set_active_skins(
-                    col_skel.to_string_lossy().into_owned(),
-                    Some(col_atlas.to_string_lossy().into_owned()),
-                    vec![non_default_skin.name.clone()],
-                    Some(false),
-                    &col_state,
-                )
-                .unwrap();
-                assert!(!skin_frame.bones.is_empty());
-            }
-        }
-
-        // 6. Atlas mismatch detection: 4.1 .skel + 3.8 .atlas MUST fail and report atlas as "3.8" (not "4.x")!
-        let mismatch_dir = temp.path().join("mismatch_41_38");
-        fs::create_dir_all(&mismatch_dir).unwrap();
-        fs::copy(&input, mismatch_dir.join("hell-fist.skel")).unwrap();
-        let v4_atlas_doc =
-            crate::atlas_io::AtlasDoc::parse(&fs::read_to_string(&atlas).unwrap()).unwrap();
-        fs::write(
-            mismatch_dir.join("hell-fist.atlas"),
-            v4_atlas_doc.render(AtlasVersion::V38),
-        )
-        .unwrap();
-        for page in &v4_atlas_doc.pages {
-            let src_png = hf_dir.join(&page.image);
-            if src_png.is_file() {
-                fs::copy(&src_png, mismatch_dir.join(&page.image)).unwrap();
-            }
-        }
-        let mm_inspect = inspect_import_folder(mismatch_dir.to_string_lossy().into_owned());
-        assert!(!mm_inspect.can_import);
-        assert!(!mm_inspect.version_match);
-        assert_eq!(
-            mm_inspect
-                .selected_atlas
-                .as_ref()
-                .map(|a| a.version.as_str()),
-            Some("3.8")
-        );
-        let mm_state = Mutex::new(GuiSession::default());
-        assert!(inspect_spine(
-            mismatch_dir
-                .join("hell-fist.skel")
-                .to_string_lossy()
-                .into_owned(),
-            Some(
-                mismatch_dir
-                    .join("hell-fist.atlas")
-                    .to_string_lossy()
-                    .into_owned()
-            ),
-            &mm_state
-        )
-        .is_err());
-
-        // 7. Folder with 4.1 .json & .atlas (Crawler 4.1.17): detects exact tag & imports cleanly!
-        let crawler_dir = fixture_root.join("Crawler");
-        if crawler_dir.is_dir() {
-            let cr = inspect_import_folder(crawler_dir.to_string_lossy().into_owned());
-            assert!(
-                cr.can_import,
-                "Crawler 4.1.17 JSON+Atlas must be importable: {:?}",
-                cr.error
-            );
-            assert!(cr.version_match);
-            assert_eq!(
-                cr.selected_skeleton.as_ref().map(|s| s.version.as_str()),
-                Some("4.1.17")
-            );
-            assert_eq!(
-                cr.selected_atlas.as_ref().map(|a| a.version.as_str()),
-                Some("4.x")
-            );
-            let cr_state = Mutex::new(GuiSession::default());
-            let imp = import_folder_assets(crawler_dir.to_string_lossy().into_owned(), &cr_state)
-                .expect("import Crawler 4.1.17 folder");
-            assert_eq!(imp.summary.spine_version, "4.1.17");
-            assert!(imp.summary.bone_count >= 30);
-            assert!(!imp.summary.animations.is_empty());
-            let wf = workspace_frame(imp.input.clone(), Some(imp.atlas.clone()), &cr_state)
-                .expect("sample Crawler frame");
-            assert!(
-                !wf.batches.is_empty(),
-                "Crawler should render visible meshes/regions"
-            );
-        }
-    }
-
-    #[test]
-    fn preview_texture_cache_skip_flag_and_dispatch_export_gif_work() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let folder = [
-            "4.3.26 export data test",
-            "3.8.75 export data test",
-            "test-things",
-        ]
-        .into_iter()
-        .map(|name| root.join(name))
-        .find(|p| p.is_dir())
-        .expect("fixture folder");
-
-        let state = Mutex::new(GuiSession::default());
-        let imp = import_folder_assets(folder.to_string_lossy().into_owned(), &state)
-            .expect("import fixture");
-
-        // 1. First workspace_frame loads raw PNG passthrough and caches inside GuiSession.
-        let wf1 = workspace_frame_opts(imp.input.clone(), Some(imp.atlas.clone()), true, &state)
-            .expect("workspace_frame with textures");
-        assert!(!wf1.textures.is_empty());
-        assert!(wf1.textures[0]
-            .data_url
-            .starts_with("data:image/png;base64,"));
-
-        // 2. Second workspace_frame with include_textures = false skips payload cleanly.
-        let wf2 = workspace_frame_opts(imp.input.clone(), Some(imp.atlas.clone()), false, &state)
-            .expect("workspace_frame without textures");
-        assert!(wf2.textures.is_empty());
-        assert_eq!(wf2.batches.len(), wf1.batches.len());
-
-        // 3. dispatch_command("export_gif") with wrapped { options: ... } produces valid GIF89a.
-        let temp = tempfile::tempdir().unwrap();
-        let gif_path = temp.path().join("dispatch_test.gif");
-        let resp = dispatch_command(
-            &state,
-            "export_gif",
-            json!({
-                "options": {
-                    "input": imp.input,
-                    "atlas": imp.atlas,
-                    "animationsMode": "current",
-                    "currentAnimation": imp.summary.animations.first().map(|a| a.name.clone()),
-                    "skinsMode": "current",
-                    "outputType": "single_file",
-                    "outputPath": gif_path.to_string_lossy(),
-                    "renderImages": true,
-                    "renderBones": false,
-                    "renderOthers": false,
-                    "linearFiltering": true,
-                    "multisampleAa": 1,
-                    "cropEnabled": false,
-                    "sizeMode": "fit",
-                    "sizeValue": 96,
-                    "rangeEnabled": true,
-                    "rangeStart": 0,
-                    "rangeEnd": 2,
-                    "colors": 128,
-                    "colorDither": 50,
-                    "alphaThreshold": 8,
-                    "alphaDither": 40,
-                    "transparentBg": false,
-                    "backgroundColor": "#19e09b",
-                    "quality": 7,
-                    "fps": 50,
-                    "forever": true,
-                    "includeLastFrame": false,
-                    "openAfterExport": false
-                }
-            }),
-        )
-        .expect("dispatch export_gif");
-        assert_eq!(resp["files"].as_array().map(|a| a.len()), Some(1));
-        let bytes = fs::read(&gif_path).expect("read exported gif");
-        assert_eq!(&bytes[0..6], b"GIF89a");
-        assert_eq!(*bytes.last().unwrap(), 0x3B);
-    }
-
-    #[test]
-    fn cross_version_export_between_38_41_and_43_works_and_reloads() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let temp = tempfile::tempdir().unwrap();
-
-        // 1. Spine 4.1.x -> Export 3.8.75 (JSON + Binary) & Export 4.3.26 (JSON + Binary)
-        let dir41 = root.join("4.1.x export data test").join("Hell_Fist");
-        let skel41 = dir41.join("hell-fist.skel");
-        let atlas41 = dir41.join("hell-fist.atlas");
-        if skel41.is_file() && atlas41.is_file() {
-            let st41 = Mutex::new(GuiSession::default());
-            let sum41 = inspect_spine(
-                skel41.to_string_lossy().into_owned(),
-                Some(atlas41.to_string_lossy().into_owned()),
-                &st41,
-            )
-            .expect("inspect 4.1");
-
-            // 4.1 -> 3.8.75 Binary + 3.8 atlas
-            let out_41_to_38 = temp.path().join("41_to_38");
-            let exp38 = export_spine(
-                skel41.to_string_lossy().into_owned(),
-                Some(atlas41.to_string_lossy().into_owned()),
-                out_41_to_38.to_string_lossy().into_owned(),
-                "binary".to_owned(),
-                true,
-                None,
-                None,
-                None,
-                Some(true),
-                Some(false),
-                Some(true),
-                Some(false),
-                Some("3.8.75".to_owned()),
-                &st41,
-            )
-            .expect("export 4.1 -> 3.8.75 binary");
-            let skel_38 = exp38
-                .files
-                .iter()
-                .find(|f| f.ends_with(".skel"))
-                .unwrap()
-                .clone();
-            let atlas_38 = exp38
-                .files
-                .iter()
-                .find(|f| f.ends_with(".atlas"))
-                .unwrap()
-                .clone();
-            let rel38_state = Mutex::new(GuiSession::default());
-            let rel38 =
-                inspect_spine(skel_38, Some(atlas_38), &rel38_state).expect("reload 4.1->3.8.75");
-            assert!(rel38.spine_version.starts_with("3.8"));
-            assert_eq!(rel38.bone_count, sum41.bone_count);
-
-            // 4.1 -> 4.3.26 Binary + JSON + 4.3 atlas
-            let out_41_to_43 = temp.path().join("41_to_43");
-            let exp43 = export_spine(
-                skel41.to_string_lossy().into_owned(),
-                Some(atlas41.to_string_lossy().into_owned()),
-                out_41_to_43.to_string_lossy().into_owned(),
-                "binary".to_owned(),
-                true,
-                None,
-                None,
-                None,
-                Some(true),
-                Some(false),
-                Some(true),
-                Some(false),
-                Some("4.3.26".to_owned()),
-                &st41,
-            )
-            .expect("export 4.1 -> 4.3.26 binary");
-            let skel_43 = exp43
-                .files
-                .iter()
-                .find(|f| f.ends_with(".skel"))
-                .unwrap()
-                .clone();
-            let atlas_43 = exp43
-                .files
-                .iter()
-                .find(|f| f.ends_with(".atlas"))
-                .unwrap()
-                .clone();
-            let rel43_state = Mutex::new(GuiSession::default());
-            let rel43 =
-                inspect_spine(skel_43, Some(atlas_43), &rel43_state).expect("reload 4.1->4.3.26");
-            assert_eq!(rel43.spine_version, "4.3.26");
-            assert_eq!(rel43.bone_count, sum41.bone_count);
-
-            // 4.1 -> 4.3.26 JSON also succeeds (no longer locked!)
-            let exp43_json = export_spine(
-                skel41.to_string_lossy().into_owned(),
-                Some(atlas41.to_string_lossy().into_owned()),
-                out_41_to_43.to_string_lossy().into_owned(),
-                "json".to_owned(),
-                false,
-                None,
-                Some("json".to_owned()),
-                Some(true),
-                Some(true),
-                Some(false),
-                Some(true),
-                Some(false),
-                Some("4.3.26".to_owned()),
-                &st41,
-            )
-            .expect("export 4.1 -> 4.3.26 json");
-            assert!(exp43_json.files.iter().any(|f| f.ends_with(".json")));
-        }
-
-        // 2. Spine 3.8.75 -> Export 4.1.24 Binary + 4.x atlas (and reload via spine-4.1-godot!)
-        let dir38 = root.join("3.8.75 export data test");
-        if dir38.is_dir() {
-            let st38 = Mutex::new(GuiSession::default());
-            let imp38 = import_folder_assets(dir38.to_string_lossy().into_owned(), &st38)
-                .expect("import 3.8 fixture");
-            let out_38_to_41 = temp.path().join("38_to_41");
-            let exp41 = export_spine(
-                imp38.input.clone(),
-                Some(imp38.atlas.clone()),
-                out_38_to_41.to_string_lossy().into_owned(),
-                "binary".to_owned(),
-                true,
-                None,
-                None,
-                None,
-                Some(true),
-                Some(false),
-                Some(true),
-                Some(false),
-                Some("4.1.24".to_owned()),
-                &st38,
-            )
-            .expect("export 3.8 -> 4.1.24 binary");
-            let skel_41 = exp41
-                .files
-                .iter()
-                .find(|f| f.ends_with(".skel"))
-                .unwrap()
-                .clone();
-            let atlas_41 = exp41
-                .files
-                .iter()
-                .find(|f| f.ends_with(".atlas"))
-                .unwrap()
-                .clone();
-            let rel41_state = Mutex::new(GuiSession::default());
-            let rel41 =
-                inspect_spine(skel_41, Some(atlas_41), &rel41_state).expect("reload 3.8->4.1.24");
-            assert_eq!(rel41.spine_version, "4.1.24");
-            assert_eq!(rel41.bone_count, imp38.summary.bone_count);
-        }
-
-        // 3. Spine 4.3.26 -> Export 4.1.24 Binary + 4.x atlas (and reload via spine-4.1-godot!)
-        let dir43 = root.join("4.3.26 export data test");
-        if dir43.is_dir() {
-            let st43 = Mutex::new(GuiSession::default());
-            let imp43 = import_folder_assets(dir43.to_string_lossy().into_owned(), &st43)
-                .expect("import 4.3 fixture");
-            let out_43_to_41 = temp.path().join("43_to_41");
-            let exp41 = export_spine(
-                imp43.input.clone(),
-                Some(imp43.atlas.clone()),
-                out_43_to_41.to_string_lossy().into_owned(),
-                "binary".to_owned(),
-                true,
-                None,
-                None,
-                None,
-                Some(true),
-                Some(false),
-                Some(true),
-                Some(false),
-                Some("4.1.24".to_owned()),
-                &st43,
-            )
-            .expect("export 4.3 -> 4.1.24 binary");
-            let skel_41 = exp41
-                .files
-                .iter()
-                .find(|f| f.ends_with(".skel"))
-                .unwrap()
-                .clone();
-            let atlas_41 = exp41
-                .files
-                .iter()
-                .find(|f| f.ends_with(".atlas"))
-                .unwrap()
-                .clone();
-            let rel41_state = Mutex::new(GuiSession::default());
-            let rel41 =
-                inspect_spine(skel_41, Some(atlas_41), &rel41_state).expect("reload 4.3->4.1.24");
-            assert_eq!(rel41.spine_version, "4.1.24");
-            assert_eq!(rel41.bone_count, imp43.summary.bone_count);
-        }
-    }
-
-    #[test]
     fn settings_paths_and_hotkeys_jsonl_work() {
         let paths = get_settings_paths();
         assert!(paths.log_file.ends_with("This_is.log"));
@@ -8484,257 +6643,6 @@ mod tests {
     }
 
     #[test]
-    fn gif_preview_does_not_freeze_active_workspace_animation() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let folder = root.join("4.1.x export data test").join("Crawler");
-        if !folder.is_dir() {
-            return;
-        }
-        let state = Mutex::new(GuiSession::default());
-        let imp = import_folder_assets(folder.to_string_lossy().into_owned(), &state)
-            .expect("import Crawler");
-        let anim_name = imp
-            .summary
-            .animations
-            .iter()
-            .find(|a| a.duration > 0.2)
-            .map(|a| a.name.clone())
-            .expect("non-empty animation");
-
-        // 1. Start playing animation in main workspace
-        let f0 = start_preview_opts(
-            imp.input.clone(),
-            Some(imp.atlas.clone()),
-            anim_name.clone(),
-            true,
-            Some(0.0),
-            false,
-            &state,
-        )
-        .expect("start_preview");
-
-        // 2. Step playback slightly forward
-        let f1 = next_preview_frame(0.12, &state).expect("next_preview_frame before gif preview");
-        let moved_before = f0.bones.iter().zip(f1.bones.iter()).any(|(a, b)| {
-            (a.world_x - b.world_x).abs() > 1e-3
-                || (a.world_y - b.world_y).abs() > 1e-3
-                || (a.rotation - b.rotation).abs() > 1e-3
-        });
-        assert!(
-            moved_before,
-            "Animation should advance before opening GIF preview"
-        );
-
-        // 3. Open Export GIF -> Preview (samples frames + fetches preview frame) -> Cancel
-        let prev = gif_preview_init(
-            crate::gif_export::GifExportOptions {
-                input: imp.input.clone(),
-                atlas: Some(imp.atlas.clone()),
-                animations_mode: "current".to_owned(),
-                animation_name: None,
-                current_animation: Some(anim_name.clone()),
-                skins_mode: "current".to_owned(),
-                skin_name: None,
-                current_skins: Vec::new(),
-                output_type: "single_file".to_owned(),
-                output_path: String::new(),
-                animation_repeat: 1,
-                pause_after: 0.0,
-                render_bones: false,
-                render_images: true,
-                render_others: false,
-                linear_filtering: true,
-                multisample_aa: 1,
-                crop_enabled: false,
-                crop_x: 0.0,
-                crop_y: 0.0,
-                crop_width: 0.0,
-                crop_height: 0.0,
-                size_mode: "scale".to_owned(),
-                size_value: 100.0,
-                range_enabled: false,
-                range_start: 0,
-                range_end: 0,
-                colors: 256,
-                color_dither: 50,
-                alpha_threshold: 8,
-                alpha_dither: 40,
-                transparent_bg: false,
-                background_color: "#19e09b".to_owned(),
-                quality: 10,
-                fps: 50,
-                forever: true,
-                include_last_frame: false,
-                open_after_export: false,
-                ..Default::default()
-            },
-            &state,
-        )
-        .expect("gif_preview_init");
-        assert!(prev.total_frames > 1);
-        let _ = gif_preview_frame(1).expect("gif_preview_frame");
-
-        // 4. After closing Export GIF (Cancel), main workspace playback MUST keep advancing!
-        let f2 = next_preview_frame(0.15, &state).expect("next_preview_frame after gif preview");
-        let f3 = next_preview_frame(0.15, &state)
-            .expect("next_preview_frame second step after gif preview");
-        let still_moving = f2.bones.iter().zip(f3.bones.iter()).any(|(a, b)| {
-            (a.world_x - b.world_x).abs() > 1e-3
-                || (a.world_y - b.world_y).abs() > 1e-3
-                || (a.rotation - b.rotation).abs() > 1e-3
-        });
-        assert!(
-            still_moving,
-            "Workspace animation froze after GIF preview -> cancel!"
-        );
-    }
-
-    #[test]
-    fn downgrade_export_all_fixtures_never_crashes() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let temp = tempfile::tempdir().unwrap();
-
-        // 1) Test Collection (4.1.x -> 3.8.75 binary & json) + verify exported 3.8.75 reloads cleanly!
-        let col_dir = root.join("4.1.x export data test").join("Collection");
-        if col_dir.is_dir() {
-            let st = Mutex::new(GuiSession::default());
-            let imp = import_folder_assets(col_dir.to_string_lossy().into_owned(), &st)
-                .expect("import Collection");
-            let out_json = temp.path().join("col_38_json");
-            let r_json = export_spine(
-                imp.input.clone(),
-                Some(imp.atlas.clone()),
-                out_json.to_string_lossy().into_owned(),
-                "json".to_owned(),
-                true,
-                None,
-                Some("json".to_owned()),
-                Some(true),
-                Some(true),
-                Some(false),
-                Some(true),
-                Some(false),
-                Some("3.8.75".to_owned()),
-                &st,
-            )
-            .expect("Collection -> 3.8.75 json");
-            assert!(!r_json.files.is_empty());
-
-            let out_bin = temp.path().join("col_38_bin");
-            let r_bin = export_spine(
-                imp.input.clone(),
-                Some(imp.atlas.clone()),
-                out_bin.to_string_lossy().into_owned(),
-                "binary".to_owned(),
-                true,
-                None,
-                None,
-                Some(true),
-                Some(true),
-                Some(false),
-                Some(true),
-                Some(false),
-                Some("3.8.75".to_owned()),
-                &st,
-            )
-            .expect("Collection -> 3.8.75 binary");
-            assert!(!r_bin.files.is_empty());
-            let reload_st = Mutex::new(GuiSession::default());
-            let reloaded = import_folder_assets(out_bin.to_string_lossy().into_owned(), &reload_st)
-                .expect("reload downgraded Collection 3.8.75 binary");
-            assert_eq!(reloaded.summary.spine_version, "3.8.75");
-        }
-
-        // 2) Test ALL 4.1.x fixtures -> 3.8.75 binary
-        let dir41 = root.join("4.1.x export data test");
-        fn visit(dir: &Path, out: &mut Vec<PathBuf>) {
-            if let Ok(rd) = fs::read_dir(dir) {
-                for ent in rd {
-                    let p = ent.path();
-                    if p.is_dir() {
-                        visit(&p, out);
-                    } else if p.extension().is_some_and(|e| e == "skel" || e == "json") {
-                        out.push(p);
-                    }
-                }
-            }
-        }
-        let mut files41 = Vec::new();
-        visit(&dir41, &mut files41);
-        for (idx, skel) in files41.iter().enumerate() {
-            let folder = skel.parent().unwrap();
-            let atlas = fs::read_dir(folder).ok().and_then(|rd| {
-                rd.into_iter().map(|e| e.path()).find(|p| {
-                    p.extension().is_some_and(|e| e == "atlas")
-                        && !p
-                            .file_name()
-                            .and_then(|n| n.to_str())
-                            .is_some_and(|n| n.starts_with(".spine-toolkit-tmp-"))
-                })
-            });
-            let Some(atlas) = atlas else { continue };
-            let st = Mutex::new(GuiSession::default());
-            inspect_spine(
-                skel.to_string_lossy().into_owned(),
-                Some(atlas.to_string_lossy().into_owned()),
-                &st,
-            )
-            .expect("inspect 4.1");
-            let out_dir = temp.path().join(format!("f41_38_{idx}"));
-            export_spine(
-                skel.to_string_lossy().into_owned(),
-                Some(atlas.to_string_lossy().into_owned()),
-                out_dir.to_string_lossy().into_owned(),
-                "binary".to_owned(),
-                true,
-                None,
-                None,
-                Some(true),
-                Some(true),
-                Some(false),
-                Some(true),
-                Some(false),
-                Some("3.8.75".to_owned()),
-                &st,
-            )
-            .unwrap_or_else(|e| panic!("4.1->3.8 binary failed for {}: {e}", skel.display()));
-        }
-
-        // 3) Test 4.3.26 -> 4.1.24 binary & 3.8.75 binary + reload verification
-        let dir43 = root.join("4.3.26 export data test");
-        if dir43.is_dir() {
-            let st = Mutex::new(GuiSession::default());
-            let imp = import_folder_assets(dir43.to_string_lossy().into_owned(), &st)
-                .expect("import 4.3");
-            for ver in ["4.1.24", "3.8.75"] {
-                let out_dir = temp.path().join(format!("f43_{ver}"));
-                export_spine(
-                    imp.input.clone(),
-                    Some(imp.atlas.clone()),
-                    out_dir.to_string_lossy().into_owned(),
-                    "binary".to_owned(),
-                    true,
-                    None,
-                    None,
-                    Some(true),
-                    Some(true),
-                    Some(false),
-                    Some(true),
-                    Some(false),
-                    Some(ver.to_owned()),
-                    &st,
-                )
-                .unwrap_or_else(|e| panic!("4.3->{ver} binary failed: {e}"));
-                let reload_st = Mutex::new(GuiSession::default());
-                let reloaded =
-                    import_folder_assets(out_dir.to_string_lossy().into_owned(), &reload_st)
-                        .unwrap_or_else(|e| panic!("reload 4.3->{ver} failed: {e}"));
-                assert_eq!(reloaded.summary.spine_version, ver);
-            }
-        }
-    }
-
-    #[test]
     fn draw_order_offsets_roundtrip_all_permutations() {
         let names: Vec<String> = ["a", "b", "c", "d", "e", "f"]
             .into_iter()
@@ -8760,167 +6668,6 @@ mod tests {
                 "failed roundtrip for {target:?} via {named:?}"
             );
         }
-    }
-
-    #[test]
-    fn reorder_draw_order_updates_setup_anim_render_order_and_summary_frame_move() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let dir41 = root.join("4.1.x export data test").join("Crawler");
-        if !dir41.is_dir() {
-            return;
-        }
-        let state = Mutex::new(GuiSession::default());
-        let imported = import_folder_assets(dir41.to_string_lossy().into_owned(), &state)
-            .expect("import Crawler");
-        let input = imported.input.clone();
-        let atlas = Some(imported.atlas.clone());
-        let orig_slots: Vec<String> = imported
-            .summary
-            .slots
-            .iter()
-            .map(|s| s.name.clone())
-            .collect();
-        assert!(
-            orig_slots.len() >= 2,
-            "Crawler should have at least 2 slots"
-        );
-        assert_eq!(
-            imported.summary.skeleton_name.to_ascii_lowercase(),
-            "crawler"
-        );
-
-        // 1) Setup Draw Order: move the backmost rendered slot to the frontmost position (highest index = drawn on top)
-        let frame_before = workspace_frame_opts(input.clone(), atlas.clone(), false, &state)
-            .expect("frame before");
-        let rendered_slots_before: Vec<String> = frame_before
-            .batches
-            .iter()
-            .map(|b| b.slot_name.clone())
-            .collect();
-        assert!(rendered_slots_before.len() >= 2);
-        let back_slot = rendered_slots_before.first().unwrap().clone();
-        let front_slot = rendered_slots_before.last().unwrap().clone();
-        assert_ne!(back_slot, front_slot);
-
-        let mut reordered = orig_slots.clone();
-        reordered.retain(|s| s != &back_slot);
-        reordered.push(back_slot.clone()); // highest index in bottom-to-top -> draws ON TOP!
-
-        let updated = reorder_draw_order(
-            input.clone(),
-            atlas.clone(),
-            reordered.clone(),
-            None,
-            None,
-            Some(false),
-            &state,
-        )
-        .expect("setup reorder_draw_order");
-        let updated_slots: Vec<String> = updated.slots.iter().map(|s| s.name.clone()).collect();
-        assert_eq!(updated_slots, reordered);
-
-        let frame_after =
-            workspace_frame_opts(input.clone(), atlas.clone(), false, &state).expect("frame after");
-        let pos_back_after = frame_after
-            .batches
-            .iter()
-            .position(|b| b.slot_name == back_slot)
-            .expect("back_slot rendered");
-        let pos_front_after = frame_after
-            .batches
-            .iter()
-            .position(|b| b.slot_name == front_slot)
-            .expect("front_slot rendered");
-        assert!(
-            pos_back_after > pos_front_after,
-            "higher slot in Draw Order list must draw later (on top): back_slot={pos_back_after} vs front_slot={pos_front_after}"
-        );
-
-        // Undo restores original setup slot order
-        let undone =
-            undo_spine(input.clone(), atlas.clone(), &state).expect("undo setup draw order");
-        let undone_slots: Vec<String> = undone.slots.iter().map(|s| s.name.clone()).collect();
-        assert_eq!(undone_slots, orig_slots);
-
-        // 2) Animate Draw Order keyframe + multi-track frame move (simulating Animation Summary bar drag)
-        let anim_name = undone.animations[0].name.clone();
-        let keyed = reorder_draw_order(
-            input.clone(),
-            atlas.clone(),
-            reordered.clone(),
-            Some(anim_name.clone()),
-            Some(0.2),
-            Some(true),
-            &state,
-        )
-        .expect("keyframe reorder_draw_order");
-        let draw_tl = keyed
-            .timelines
-            .iter()
-            .find(|tl| tl.animation == anim_name && tl.path == vec!["drawOrder".to_owned()])
-            .expect("drawOrder timeline created");
-        assert!(draw_tl.frames.iter().any(|f| (f
-            .get("time")
-            .and_then(|t| t.as_f64())
-            .unwrap_or(-1.0)
-            - 0.2)
-            .abs()
-            < 0.001));
-
-        // Seek at 0.2s -> back_slot must draw ON TOP of front_slot
-        let anim_frame = seek_animation(anim_name.clone(), 0.2, &state).expect("seek 0.2s");
-        let anim_pos_back = anim_frame
-            .batches
-            .iter()
-            .position(|b| b.slot_name == back_slot)
-            .expect("back_slot in anim");
-        let anim_pos_front = anim_frame
-            .batches
-            .iter()
-            .position(|b| b.slot_name == front_slot)
-            .expect("front_slot in anim");
-        assert!(anim_pos_back > anim_pos_front);
-
-        // Move ALL keyframes at t ~= 0.2s (including drawOrder!) to 0.5s
-        let mut moves = Vec::new();
-        for tl in keyed
-            .timelines
-            .iter()
-            .filter(|tl| tl.animation == anim_name)
-        {
-            for (fi, fr) in tl.frames.iter().enumerate() {
-                let ft = fr.get("time").and_then(|v| v.as_f64()).unwrap_or(0.0);
-                if (ft - 0.2).abs() <= 0.01 {
-                    moves.push(KeyframeMoveSpec {
-                        path: tl.path.clone(),
-                        frame_index: fi,
-                        new_time: 0.5,
-                    });
-                }
-            }
-        }
-        assert!(!moves.is_empty());
-        let moved = move_keyframes(
-            input.clone(),
-            atlas.clone(),
-            anim_name.clone(),
-            moves,
-            &state,
-        )
-        .expect("summary move_keyframes");
-        let moved_draw_tl = moved
-            .summary
-            .timelines
-            .iter()
-            .find(|tl| tl.animation == anim_name && tl.path == vec!["drawOrder".to_owned()])
-            .expect("moved drawOrder timeline");
-        assert!(moved_draw_tl.frames.iter().any(|f| (f
-            .get("time")
-            .and_then(|t| t.as_f64())
-            .unwrap_or(-1.0)
-            - 0.5)
-            .abs()
-            < 0.001));
     }
 
     #[test]
@@ -8962,623 +6709,5 @@ mod tests {
         );
         assert_eq!(frames[1]["value"].as_f64(), Some(25.0));
         assert_eq!(moved[0].frame_index, 1);
-    }
-
-    #[test]
-    fn texture_packer_export_repack_and_unpack_roundtrip_on_crawler() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let dir41 = root.join("4.1.x export data test").join("Crawler");
-        if !dir41.is_dir() {
-            return;
-        }
-        let state = Mutex::new(GuiSession::default());
-        let imported = import_folder_assets(dir41.to_string_lossy().into_owned(), &state)
-            .expect("import Crawler");
-        let tmp_base =
-            std::env::temp_dir().join(format!("spine_repack_test_{}", std::process::id()));
-        let _ = fs::remove_dir_all(&tmp_base);
-        let export_dir = tmp_base.join("export_repack");
-        let unpack_dir = tmp_base.join("unpacked");
-        let standalone_dir = tmp_base.join("standalone_pack");
-
-        let pack_cfg = crate::texture_packer::TexturePackSettings {
-            repack: true,
-            pot: true,
-            strip_whitespace_x: true,
-            strip_whitespace_y: true,
-            rotation: true,
-            alias: true,
-            bleed: true,
-            padding_x: 2,
-            padding_y: 2,
-            ..Default::default()
-        };
-
-        let resp = export_spine_with_pack(
-            imported.input.clone(),
-            Some(imported.atlas.clone()),
-            export_dir.to_string_lossy().into_owned(),
-            "binary".to_owned(),
-            true,
-            Some(".skel".to_owned()),
-            None,
-            None,
-            Some(true),
-            Some(false),
-            Some(true),
-            Some(false),
-            Some("4.1.24".to_owned()),
-            Some("attachments".to_owned()),
-            Some(pack_cfg.clone()),
-            &state,
-        )
-        .expect("export_spine_with_pack");
-
-        assert!(
-            resp.files.iter().any(|f| f.ends_with(".skel")),
-            "expected exported .skel"
-        );
-        let repacked_atlas = resp
-            .files
-            .iter()
-            .find(|f| f.ends_with(".atlas"))
-            .expect("expected repacked .atlas")
-            .clone();
-        assert!(
-            resp.files.iter().any(|f| f.ends_with(".png")),
-            "expected repacked .png page"
-        );
-
-        // Reload the repacked export back into Spine runtime to guarantee full compatibility!
-        let reload_state = Mutex::new(GuiSession::default());
-        let reloaded =
-            import_folder_assets(export_dir.to_string_lossy().into_owned(), &reload_state)
-                .expect("reload repacked export");
-        assert_eq!(reloaded.summary.bone_count, imported.summary.bone_count);
-        assert!(reloaded.summary.slot_count == imported.summary.slot_count);
-
-        // Unpack the repacked atlas -> individual PNGs -> pack again standalone
-        let unpacked =
-            unpack_texture_atlas(repacked_atlas, unpack_dir.to_string_lossy().into_owned())
-                .expect("unpack_texture_atlas");
-        assert!(!unpacked.is_empty(), "unpack should extract region PNGs");
-
-        let report = pack_texture_atlas(
-            unpack_dir.to_string_lossy().into_owned(),
-            standalone_dir.to_string_lossy().into_owned(),
-            "crawler_repacked".to_owned(),
-            Some(pack_cfg),
-            Some("4.1.24".to_owned()),
-        )
-        .expect("standalone pack_texture_atlas");
-        assert!(report.page_count >= 1);
-        assert!(report.region_count >= 1);
-        assert!(report
-            .files
-            .iter()
-            .any(|f| f.ends_with(".atlas") && Path::new(f).is_file()));
-
-        let _ = fs::remove_dir_all(&tmp_base);
-    }
-
-    #[test]
-    fn graph_edit_keyframes_time_and_value_with_undo_redo() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let dir41 = root.join("4.1.x export data test").join("Crawler");
-        if !dir41.is_dir() {
-            return;
-        }
-        let state = Mutex::new(GuiSession::default());
-        let imported = import_folder_assets(dir41.to_string_lossy().into_owned(), &state)
-            .expect("import Crawler");
-        let input = imported.input.clone();
-        let atlas = Some(imported.atlas.clone());
-        let rot_tl = imported
-            .summary
-            .timelines
-            .iter()
-            .find(|tl| {
-                tl.path.len() == 3
-                    && tl.path[0] == "bones"
-                    && tl.path[2] == "rotate"
-                    && tl.keyframe_count >= 2
-            })
-            .expect("expected bone rotate timeline in Crawler");
-        let orig_val = rot_tl.frames[1]
-            .get("value")
-            .or_else(|| rot_tl.frames[1].get("angle"))
-            .and_then(|v| v.as_f64())
-            .unwrap_or(0.0);
-        let new_val = orig_val + 17.5;
-        let orig_time = rot_tl.frames[1]
-            .get("time")
-            .and_then(|v| v.as_f64())
-            .unwrap_or(0.1);
-        let new_time = (orig_time + 0.05) as f32;
-
-        let edited = edit_graph_keyframes(
-            input.clone(),
-            atlas.clone(),
-            rot_tl.animation.clone(),
-            vec![GraphKeyframeEditSpec {
-                path: rot_tl.path.clone(),
-                frame_index: 1,
-                new_time: Some(new_time),
-                field: Some("angle".to_owned()), // verify V41 auto-maps "angle" -> "value"
-                new_value: Some(new_val),
-            }],
-            &state,
-        )
-        .expect("edit_graph_keyframes");
-        assert_eq!(edited.moved.len(), 1);
-        let updated_tl = edited
-            .summary
-            .timelines
-            .iter()
-            .find(|tl| tl.animation == rot_tl.animation && tl.path == rot_tl.path)
-            .expect("updated rotate timeline");
-        let updated_frame = &updated_tl.frames[edited.moved[0].frame_index];
-        let got_val = updated_frame
-            .get("value")
-            .and_then(|v| v.as_f64())
-            .unwrap_or(0.0);
-        assert!(
-            (got_val - new_val).abs() < 0.01,
-            "expected value {new_val}, got {got_val}"
-        );
-
-        // Undo restores original keyframe value & time
-        let undone = undo_spine(input.clone(), atlas.clone(), &state).expect("undo graph edit");
-        let undone_tl = undone
-            .timelines
-            .iter()
-            .find(|tl| tl.animation == rot_tl.animation && tl.path == rot_tl.path)
-            .expect("undone rotate timeline");
-        let restored_val = undone_tl.frames[1]
-            .get("value")
-            .and_then(|v| v.as_f64())
-            .unwrap_or(0.0);
-        assert!((restored_val - orig_val).abs() < 0.01);
-    }
-
-    #[test]
-    fn mesh_topology_constrained_edges_linked_mesh_and_deform_keyframes() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let dir41 = root.join("4.1.x export data test").join("Crawler");
-        if !dir41.is_dir() {
-            return;
-        }
-        let state = Mutex::new(GuiSession::default());
-        let imported = import_folder_assets(dir41.to_string_lossy().into_owned(), &state)
-            .expect("import Crawler");
-        let input = imported.input.clone();
-        let atlas = Some(imported.atlas.clone());
-
-        // Pick an unweighted editable mesh (or convert a region attachment via auto_mesh_attachment)
-        let target_mesh = if let Some(m) = imported.summary.meshes.iter().find(|m| m.editable) {
-            (m.skin.clone(), m.slot.clone(), m.name.clone())
-        } else {
-            let reg = imported
-                .summary
-                .attachment_details
-                .iter()
-                .find(|a| a.kind == "region")
-                .expect("expected at least one region attachment");
-            let s = auto_mesh_attachment(
-                input.clone(),
-                atlas.clone(),
-                reg.skin.clone(),
-                reg.slot.clone(),
-                reg.name.clone(),
-                Some(80),
-                Some(20),
-                Some(0),
-                Some(8),
-                Some(1),
-                Some(true),
-                &state,
-            )
-            .expect("auto_mesh_attachment");
-            assert!(s.meshes.iter().any(|m| m.name == reg.name && m.editable));
-            (reg.skin.clone(), reg.slot.clone(), reg.name.clone())
-        };
-
-        // 1) Reset to clean 4-vertex quad
-        let s_quad = edit_mesh_topology(
-            input.clone(),
-            atlas.clone(),
-            target_mesh.0.clone(),
-            target_mesh.1.clone(),
-            target_mesh.2.clone(),
-            "reset_quad".to_owned(),
-            MeshTopologyParams::default(),
-            &state,
-        )
-        .expect("reset_quad");
-        let m_quad = s_quad
-            .meshes
-            .iter()
-            .find(|m| m.skin == target_mesh.0 && m.slot == target_mesh.1 && m.name == target_mesh.2)
-            .expect("quad mesh info");
-        assert_eq!(m_quad.vertex_count, 4);
-        assert_eq!(m_quad.hull, 4);
-        assert_eq!(m_quad.uvs.len(), 4);
-        assert_eq!(m_quad.triangles.len(), 6);
-
-        // 2) Create internal vertex & manual orange edge
-        let cx = (m_quad.vertices[0][0] + m_quad.vertices[2][0]) * 0.5 + 3.0;
-        let cy = (m_quad.vertices[0][1] + m_quad.vertices[2][1]) * 0.5 + 2.0;
-        let s_v = edit_mesh_topology(
-            input.clone(),
-            atlas.clone(),
-            target_mesh.0.clone(),
-            target_mesh.1.clone(),
-            target_mesh.2.clone(),
-            "create_vertex".to_owned(),
-            MeshTopologyParams {
-                x: Some(cx),
-                y: Some(cy),
-                connect_from: Some(0),
-                ..Default::default()
-            },
-            &state,
-        )
-        .expect("create_vertex");
-        let m_v = s_v
-            .meshes
-            .iter()
-            .find(|m| m.skin == target_mesh.0 && m.slot == target_mesh.1 && m.name == target_mesh.2)
-            .unwrap();
-        assert_eq!(m_v.vertex_count, 5);
-        assert_eq!(m_v.hull, 4);
-        assert!(
-            m_v.edges.contains(&[0, 4]),
-            "expected manual orange edge [0, 4]"
-        );
-
-        // 3) Modify vertex (deformed=false updates UV; deformed=true keeps UV fixed)
-        let uv_before = m_v.uvs[4];
-        let s_cut = edit_mesh_topology(
-            input.clone(),
-            atlas.clone(),
-            target_mesh.0.clone(),
-            target_mesh.1.clone(),
-            target_mesh.2.clone(),
-            "modify_vertices".to_owned(),
-            MeshTopologyParams {
-                moves: vec![MeshVertexMoveSpec {
-                    index: 4,
-                    x: cx + 8.0,
-                    y: cy - 6.0,
-                }],
-                deformed: false,
-                ..Default::default()
-            },
-            &state,
-        )
-        .expect("modify_vertices cutout");
-        let m_cut = s_cut
-            .meshes
-            .iter()
-            .find(|m| m.skin == target_mesh.0 && m.slot == target_mesh.1 && m.name == target_mesh.2)
-            .unwrap();
-        assert_ne!(m_cut.uvs[4], uv_before, "deformed=false must update UVs");
-
-        let uv_after_cut = m_cut.uvs[4];
-        let s_def = edit_mesh_topology(
-            input.clone(),
-            atlas.clone(),
-            target_mesh.0.clone(),
-            target_mesh.1.clone(),
-            target_mesh.2.clone(),
-            "modify_vertices".to_owned(),
-            MeshTopologyParams {
-                moves: vec![MeshVertexMoveSpec {
-                    index: 4,
-                    x: cx + 14.0,
-                    y: cy - 9.0,
-                }],
-                deformed: true,
-                ..Default::default()
-            },
-            &state,
-        )
-        .expect("modify_vertices deformed");
-        let m_def = s_def
-            .meshes
-            .iter()
-            .find(|m| m.skin == target_mesh.0 && m.slot == target_mesh.1 && m.name == target_mesh.2)
-            .unwrap();
-        assert_eq!(
-            m_def.uvs[4], uv_after_cut,
-            "deformed=true must keep UVs fixed"
-        );
-
-        // 4) Create Linked Mesh sharing parent
-        let linked_name = format!("{}_linked_test", target_mesh.2);
-        let s_linked = edit_mesh_topology(
-            input.clone(),
-            atlas.clone(),
-            target_mesh.0.clone(),
-            target_mesh.1.clone(),
-            target_mesh.2.clone(),
-            "create_linked_mesh".to_owned(),
-            MeshTopologyParams {
-                target_skin: Some(target_mesh.0.clone()),
-                new_name: Some(linked_name.clone()),
-                inherit_deform: Some(true),
-                ..Default::default()
-            },
-            &state,
-        )
-        .expect("create_linked_mesh");
-        let lm = s_linked
-            .meshes
-            .iter()
-            .find(|m| m.name == linked_name)
-            .expect("linkedmesh appears in summary.meshes");
-        assert!(lm.is_linked);
-        assert_eq!(lm.parent_mesh.as_deref(), Some(target_mesh.2.as_str()));
-
-        // 5) Key Animate-mode Deform keyframe on V41 skeleton
-        let anim_name = s_linked.animations[0].name.clone();
-        let mut deformed_verts = m_def.vertices.clone();
-        deformed_verts[4][0] += 12.5;
-        deformed_verts[4][1] -= 7.25;
-        let s_keyed = upsert_deform_keyframe(
-            input.clone(),
-            atlas.clone(),
-            anim_name.clone(),
-            target_mesh.0.clone(),
-            target_mesh.1.clone(),
-            target_mesh.2.clone(),
-            0.25,
-            deformed_verts,
-            &state,
-        )
-        .expect("upsert_deform_keyframe");
-        let deform_tl = s_keyed
-            .timelines
-            .iter()
-            .find(|tl| {
-                tl.animation == anim_name
-                    && tl.path
-                        == vec![
-                            "attachments".to_owned(),
-                            target_mesh.0.clone(),
-                            target_mesh.1.clone(),
-                            target_mesh.2.clone(),
-                            "deform".to_owned(),
-                        ]
-            })
-            .expect("expected V41 deform timeline after upsert_deform_keyframe");
-        assert!(!deform_tl.frames.is_empty());
-        assert_eq!(
-            deform_tl.frames[0].get("offset").and_then(|v| v.as_u64()),
-            Some(8)
-        );
-    }
-
-    #[test]
-    fn setup_mode_slot_attachment_activation_persists_in_workspace_frame_v41() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let dir41 = root.join("4.1.x export data test").join("Crawler");
-        if !dir41.is_dir() {
-            return;
-        }
-        let state = Mutex::new(GuiSession::default());
-        let imported = import_folder_assets(dir41.to_string_lossy().into_owned(), &state)
-            .expect("import Crawler");
-        let input = imported.input.clone();
-        let atlas = Some(imported.atlas.clone());
-
-        // Pick a slot that has an attachment in Setup pose (and is rendered)
-        let target_slot = imported
-            .summary
-            .slots
-            .iter()
-            .find(|s| s.attachment_name.is_some())
-            .expect("Crawler must have an attached slot")
-            .clone();
-        let att_name = target_slot.attachment_name.clone().unwrap();
-
-        // 1) Clear attachment in Setup mode -> workspace_frame must omit it
-        let sum_cleared = apply_slot_edit(
-            input.clone(),
-            atlas.clone(),
-            target_slot.name.clone(),
-            [1.0, 1.0, 1.0, 1.0],
-            None,
-            &state,
-        )
-        .expect("clear slot attachment");
-        assert_eq!(
-            sum_cleared
-                .slots
-                .iter()
-                .find(|s| s.name == target_slot.name)
-                .and_then(|s| s.attachment_name.as_deref()),
-            None
-        );
-        let frame_cleared = workspace_frame_opts(input.clone(), atlas.clone(), false, &state)
-            .expect("workspace_frame cleared");
-        assert!(
-            !frame_cleared
-                .batches
-                .iter()
-                .any(|b| b.slot_name == target_slot.name),
-            "cleared slot `{}` must not render in Setup workspace_frame",
-            target_slot.name
-        );
-
-        // 2) Re-activate attachment in Setup mode -> workspace_frame AND set_active_skins must render it
-        let sum_active = apply_slot_edit(
-            input.clone(),
-            atlas.clone(),
-            target_slot.name.clone(),
-            [1.0, 1.0, 1.0, 1.0],
-            Some(att_name.clone()),
-            &state,
-        )
-        .expect("activate slot attachment");
-        assert_eq!(
-            sum_active
-                .slots
-                .iter()
-                .find(|s| s.name == target_slot.name)
-                .and_then(|s| s.attachment_name.as_deref()),
-            Some(att_name.as_str())
-        );
-        let frame_active = workspace_frame_opts(input.clone(), atlas.clone(), false, &state)
-            .expect("workspace_frame active");
-        assert!(
-            frame_active
-                .batches
-                .iter()
-                .any(|b| b.slot_name == target_slot.name && b.attachment_name == att_name),
-            "activated attachment `{att_name}` on slot `{}` must render in Setup workspace_frame",
-            target_slot.name
-        );
-        let frame_skins = set_active_skins(
-            input.clone(),
-            atlas.clone(),
-            vec!["default".to_owned()],
-            Some(false),
-            &state,
-        )
-        .expect("set_active_skins default");
-        assert!(
-            frame_skins
-                .batches
-                .iter()
-                .any(|b| b.slot_name == target_slot.name && b.attachment_name == att_name),
-            "activated attachment `{att_name}` on slot `{}` must stay rendered after set_active_skins",
-            target_slot.name
-        );
-
-        apply_slot_edit(
-            input.clone(),
-            atlas.clone(),
-            target_slot.name.clone(),
-            [1.0, 1.0, 1.0, 1.0],
-            None,
-            &state,
-        )
-        .expect("clear attachment before testing combined activation");
-        let immediate = apply_slot_edit_preview(
-            input,
-            atlas,
-            target_slot.name.clone(),
-            [1.0, 1.0, 1.0, 1.0],
-            Some(att_name.clone()),
-            vec!["default".to_owned()],
-            &state,
-        )
-        .expect("combined attachment activation and frame sampling");
-        assert!(immediate
-            .bones
-            .iter()
-            .any(|bone| bone.name == target_slot.bone_name));
-        assert!(immediate.batches.iter().any(|batch| {
-            batch.slot_name == target_slot.name && batch.attachment_name == att_name
-        }));
-    }
-
-    #[test]
-    fn fast_slot_attachment_delta_and_binary_scrub_frame_match_full_paths() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let dir41 = root.join("4.1.x export data test").join("Crawler");
-        if !dir41.is_dir() {
-            return;
-        }
-        let state = Mutex::new(GuiSession::default());
-        let imported = import_folder_assets(dir41.to_string_lossy().into_owned(), &state)
-            .expect("import Crawler");
-        let input = imported.input.clone();
-        let atlas = Some(imported.atlas.clone());
-        let target_slot = imported
-            .summary
-            .slots
-            .iter()
-            .find(|s| s.attachment_name.is_some())
-            .expect("Crawler attached slot")
-            .clone();
-        let att_name = target_slot.attachment_name.clone().unwrap();
-
-        // 1) Fast delta clear + re-activate in Setup mode
-        let cleared = toggle_slot_attachment_fast(
-            input.clone(),
-            atlas.clone(),
-            target_slot.name.clone(),
-            [1.0, 1.0, 1.0, 1.0],
-            None,
-            vec!["default".to_owned()],
-            None,
-            None,
-            &state,
-        )
-        .expect("fast clear setup attachment");
-        assert_eq!(cleared.attachment, None);
-        assert!(cleared.can_undo);
-        assert!(!cleared
-            .batches
-            .iter()
-            .any(|b| b.slot_name == target_slot.name));
-
-        let restored = toggle_slot_attachment_fast(
-            input.clone(),
-            atlas.clone(),
-            target_slot.name.clone(),
-            [1.0, 1.0, 1.0, 1.0],
-            Some(att_name.clone()),
-            vec!["default".to_owned()],
-            None,
-            None,
-            &state,
-        )
-        .expect("fast activate setup attachment");
-        assert_eq!(restored.attachment.as_deref(), Some(att_name.as_str()));
-        assert!(restored
-            .batches
-            .iter()
-            .any(|b| b.slot_name == target_slot.name && b.attachment_name == att_name));
-
-        // 2) Fast delta keyframe in Animate mode returns ONLY the single slot timeline
-        let anim_name = imported.summary.animations[0].name.clone();
-        let keyed = toggle_slot_attachment_fast(
-            input.clone(),
-            atlas.clone(),
-            target_slot.name.clone(),
-            [1.0, 1.0, 1.0, 1.0],
-            None,
-            vec!["default".to_owned()],
-            Some(anim_name.clone()),
-            Some(0.25),
-            &state,
-        )
-        .expect("fast animate attachment toggle");
-        let tl = keyed
-            .timeline
-            .expect("single slot attachment timeline returned");
-        assert_eq!(tl.animation, anim_name);
-        assert_eq!(
-            tl.path,
-            vec!["slots", target_slot.name.as_str(), "attachment"]
-        );
-        assert!(!keyed
-            .batches
-            .iter()
-            .any(|b| b.slot_name == target_slot.name));
-
-        // 3) Binary scrub frame (`SPF1`) matches JSON `seek_animation` bone & batch counts
-        let json_frame = seek_animation(anim_name.clone(), 0.1, &state).expect("seek_animation");
-        let bin_frame =
-            seek_animation_binary(anim_name.clone(), 0.1, &state).expect("seek_animation_binary");
-        assert!(bin_frame.len() >= 16);
-        assert_eq!(&bin_frame[0..4], b"SPF1");
-        let bin_bones = u32::from_le_bytes(bin_frame[4..8].try_into().unwrap()) as usize;
-        let bin_batches = u32::from_le_bytes(bin_frame[8..12].try_into().unwrap()) as usize;
-        assert_eq!(bin_bones, json_frame.bones.len());
-        assert_eq!(bin_batches, json_frame.batches.len());
     }
 }

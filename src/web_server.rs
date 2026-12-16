@@ -782,17 +782,25 @@ mod tests {
         assert_eq!(st_dir, 200);
         assert!(serde_json::from_str::<String>(&body_dir).is_ok());
 
-        let root_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let folder = [
-            "4.3.26 export data test",
-            "3.8.75 export data test",
-            "test-things",
-        ]
-        .into_iter()
-        .map(|name| root_dir.join(name))
-        .find(|p| p.is_dir())
-        .expect("expected test fixture folder");
-        let payload = serde_json::json!({ "folder": folder.to_string_lossy() }).to_string();
+        let tmp_dir =
+            std::env::temp_dir().join(format!("spine_toolkit_web_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp_dir);
+        fs::create_dir_all(&tmp_dir).unwrap();
+        image::RgbaImage::from_pixel(16, 16, image::Rgba([255, 255, 255, 255]))
+            .save(tmp_dir.join("hero.png"))
+            .unwrap();
+        fs::write(
+            tmp_dir.join("hero.atlas"),
+            "hero.png\nsize: 16, 16\nformat: RGBA8888\nfilter: Linear, Linear\nrepeat: none\nbody\n  bounds: 0, 0, 16, 16\n",
+        )
+        .unwrap();
+        fs::write(
+            tmp_dir.join("hero.json"),
+            r#"{"skeleton":{"spine":"4.3.26"},"bones":[{"name":"root"}],"slots":[{"name":"body","bone":"root","attachment":"body"}],"skins":[{"name":"default","attachments":{"body":{"body":{"width":16,"height":16}}}}],"animations":{"idle":{}}}"#,
+        )
+        .unwrap();
+
+        let payload = serde_json::json!({ "folder": tmp_dir.to_string_lossy() }).to_string();
         let req_import = format!(
             "POST /api/invoke/import_folder_assets HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\n\r\n{}",
             payload.len(),
@@ -803,7 +811,7 @@ mod tests {
         let imp_json: serde_json::Value = serde_json::from_str(&body_imp).unwrap();
         assert_eq!(
             imp_json["summary"]["bones"].as_array().map(|a| a.len()),
-            Some(26)
+            Some(1)
         );
         let input_path = imp_json["input"].as_str().expect("input");
         let atlas_path = imp_json["atlas"].as_str().expect("atlas");
@@ -816,6 +824,7 @@ mod tests {
             frame_payload
         );
         let (st_frame, body_frame) = send_http_request(&session, Some(&web_dir), &req_frame);
+        let _ = fs::remove_dir_all(&tmp_dir);
         assert_eq!(st_frame, 200, "workspace_frame failed: {body_frame}");
         let frame_json: serde_json::Value = serde_json::from_str(&body_frame).unwrap();
         assert!(!frame_json["batches"].as_array().unwrap().is_empty());

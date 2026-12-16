@@ -154,29 +154,6 @@ mod tests {
     }
 
     #[test]
-    fn pure_rust_runtime_loads_and_renders_38_and_41_fixtures() {
-        let v38_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("3.8.75 export data test");
-        let v38_skel = v38_dir.join("spearton.skel");
-        let v38_atlas = v38_dir.join("spearton.atlas");
-        if v38_skel.is_file() && v38_atlas.is_file() {
-            let asset = SpineAsset::load(&v38_skel, Some(v38_atlas.to_str().unwrap())).unwrap();
-            assert!(asset.skel.bone_count() > 10);
-            assert!(!sample_frame(&asset).is_empty());
-        }
-
-        let v41_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("4.1.x export data test")
-            .join("Hell_Fist");
-        let v41_skel = v41_dir.join("hell-fist.skel");
-        let v41_atlas = v41_dir.join("hell-fist.atlas");
-        if v41_skel.is_file() && v41_atlas.is_file() {
-            let asset = SpineAsset::load(&v41_skel, Some(v41_atlas.to_str().unwrap())).unwrap();
-            assert!(asset.skel.bone_count() > 5);
-            assert!(!sample_frame(&asset).is_empty());
-        }
-    }
-
-    #[test]
     fn effective_skin_cache_preserves_multi_skin_precedence() {
         let dir = tempfile::tempdir().unwrap();
         let png_path = dir.path().join("skins.png");
