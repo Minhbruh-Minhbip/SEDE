@@ -10,7 +10,7 @@ pub fn apply_bone_edit(
     state: &Mutex<GuiSession>,
 ) -> Result<SpineSummary, String> {
     if !value.is_finite() {
-        return Err("Giá trị bone phải là số hữu hạn.".to_owned());
+        return Err("Bone value must be a finite number.".to_owned());
     }
     let mut session = state
         .lock()
@@ -20,7 +20,7 @@ pub fn apply_bone_edit(
         property.as_str(),
         "length" | "x" | "y" | "rotation" | "scale_x" | "scale_y" | "shear_x" | "shear_y"
     ) {
-        return Err(format!("Thuộc tính bone không được hỗ trợ: {property}"));
+        return Err(format!("Unsupported bone property: {property}"));
     }
     update_source_json(&mut session, &input, |json| {
         set_json_number(json, "bones", &bone, &property, value)
@@ -44,7 +44,7 @@ pub fn apply_bone_transform(
         .into_iter()
         .all(f32::is_finite)
     {
-        return Err("Bone transform phải chứa các giá trị hữu hạn.".to_owned());
+        return Err("Bone transform must contain finite values.".to_owned());
     }
     let mut session = state
         .lock()
@@ -67,14 +67,14 @@ pub fn apply_bone_transforms(
     state: &Mutex<GuiSession>,
 ) -> Result<SpineSummary, String> {
     if transforms.is_empty() {
-        return Err("Chưa có bone nào để cập nhật Transform.".to_owned());
+        return Err("No bones selected to update Transform.".to_owned());
     }
     for t in &transforms {
         if ![t.x, t.y, t.rotation, t.scale_x, t.scale_y]
             .into_iter()
             .all(f32::is_finite)
         {
-            return Err("Bone transform phải chứa các giá trị hữu hạn.".to_owned());
+            return Err("Bone transform must contain finite values.".to_owned());
         }
     }
     let mut session = state
@@ -178,7 +178,7 @@ pub fn update_attachment_properties(
                         if let Some(asset) = session.asset.as_ref() {
                             if asset.data.find_region(p).is_none() {
                                 return Err(format!(
-                                    "Không tìm thấy region `{p}` trong atlas cho attachment `{attachment}`."
+                                    "Region `{p}` not found in atlas for attachment `{attachment}`."
                                 ));
                             }
                         }
@@ -229,22 +229,22 @@ pub fn reset_attachment_mesh(
     ensure_session(&mut session, &input, atlas.as_deref())?;
     let (img_w, img_h) = {
         let json = session.active_native_doc().ok_or_else(|| {
-            "File .skel đang ở chế độ chỉ xem; chỉnh sửa cần file .json.".to_owned()
+            "The .skel file is in view-only mode; editing requires a .json file.".to_owned()
         })?;
         let att_val = get_json_attachment(json, &skin, &slot, &attachment)?;
         let att_obj = att_val
             .as_object()
-            .ok_or_else(|| "Attachment không phải object hợp lệ.".to_owned())?;
+            .ok_or_else(|| "Attachment is not a valid object.".to_owned())?;
         if crate::pipeline::is_linked_mesh_obj(att_obj) {
             return Err(format!(
-                "Không thể Reset linkedmesh `{attachment}`; hãy chỉnh sửa mesh gốc."
+                "Cannot reset linkedmesh `{attachment}`; edit the parent mesh instead."
             ));
         }
         if att_obj.get("type").and_then(serde_json::Value::as_str) == Some("mesh")
             && crate::auto_mesh::is_weighted_mesh_obj(att_obj)
         {
             return Err(format!(
-                "Không thể Reset weighted mesh `{attachment}` vì mesh đang gắn trọng số bone."
+                "Cannot reset weighted mesh `{attachment}` because it has bone weights."
             ));
         }
         let region_key = crate::pipeline::effective_region_name(&attachment, att_obj);
@@ -354,7 +354,7 @@ pub fn preview_bone_transform(
         .into_iter()
         .all(f32::is_finite)
     {
-        return Err("Bone transform phải chứa các giá trị hữu hạn.".to_owned());
+        return Err("Bone transform must contain finite values.".to_owned());
     }
     let mut session = state
         .lock()
@@ -394,7 +394,7 @@ pub fn preview_pose_bone_transform(
         .into_iter()
         .all(f32::is_finite)
     {
-        return Err("Bone transform phải chứa các giá trị hữu hạn.".to_owned());
+        return Err("Bone transform must contain finite values.".to_owned());
     }
     let mut session = state
         .lock()
@@ -437,14 +437,14 @@ pub fn preview_pose_bone_transforms(
     state: &Mutex<GuiSession>,
 ) -> Result<ScrubFrame, String> {
     if transforms.is_empty() {
-        return Err("Chưa có bone nào để preview Transform.".to_owned());
+        return Err("No bones selected to preview Transform.".to_owned());
     }
     for t in &transforms {
         if ![t.x, t.y, t.rotation, t.scale_x, t.scale_y]
             .into_iter()
             .all(f32::is_finite)
         {
-            return Err("Bone transform phải chứa các giá trị hữu hạn.".to_owned());
+            return Err("Bone transform must contain finite values.".to_owned());
         }
     }
     let mut session = state
@@ -502,7 +502,7 @@ pub fn edit_bone_structure(
     state: &Mutex<GuiSession>,
 ) -> Result<SpineSummary, String> {
     if ![x, y, rotation, length].into_iter().all(f32::is_finite) {
-        return Err("Giá trị bone phải là số hữu hạn.".to_owned());
+        return Err("Bone value must be a finite number.".to_owned());
     }
     let mut session = state
         .lock()
@@ -515,7 +515,7 @@ pub fn edit_bone_structure(
             SpineVersion::V41 => crate::pipeline::v41::delete_bone(doc, &name),
             SpineVersion::V43 => crate::pipeline::v43::delete_bone(doc, &name),
         },
-        _ => Err(format!("Thao tác bone không hỗ trợ: {operation}")),
+        _ => Err(format!("Unsupported bone operation: {operation}")),
     })?;
     Ok(session_summary(&session, input))
 }
@@ -550,7 +550,7 @@ pub fn edit_constraint_structure(
             SpineVersion::V41 => crate::pipeline::v41::delete_constraint(doc, &kind, &name),
             SpineVersion::V43 => crate::pipeline::v43::delete_constraint(doc, &kind, &name),
         },
-        _ => Err(format!("Thao tác constraint không hỗ trợ: {operation}")),
+        _ => Err(format!("Unsupported constraint operation: {operation}")),
     })?;
     Ok(session_summary(&session, input))
 }
@@ -904,7 +904,7 @@ pub fn apply_mesh_vertex_edit(
     state: &Mutex<GuiSession>,
 ) -> Result<SpineSummary, String> {
     if !value.is_finite() {
-        return Err("Giá trị vertex phải là số hữu hạn.".to_owned());
+        return Err("Vertex value must be a finite number.".to_owned());
     }
     let mut session = state
         .lock()
@@ -929,7 +929,7 @@ pub fn apply_mesh_vertex_transform(
     state: &Mutex<GuiSession>,
 ) -> Result<SpineSummary, String> {
     if !x.is_finite() || !y.is_finite() {
-        return Err("Mesh vertex phải chứa các giá trị hữu hạn.".to_owned());
+        return Err("Mesh vertices must contain finite values.".to_owned());
     }
     let mut session = state
         .lock()
@@ -963,7 +963,7 @@ pub fn apply_attachment_transform(
         || pivot_x.is_some_and(|v| !v.is_finite())
         || pivot_y.is_some_and(|v| !v.is_finite())
     {
-        return Err("Attachment transform phải chứa các giá trị hữu hạn.".to_owned());
+        return Err("Attachment transform must contain finite values.".to_owned());
     }
     let mut session = state
         .lock()
@@ -1039,7 +1039,7 @@ pub fn apply_keyframes_curve(
     state: &Mutex<GuiSession>,
 ) -> Result<SpineSummary, String> {
     if items.is_empty() {
-        return Err("Chưa có keyframe nào để cập nhật curve.".to_owned());
+        return Err("No keyframes selected to update curve.".to_owned());
     }
     let mut session = state
         .lock()
@@ -1062,10 +1062,10 @@ pub fn preview_keyframes_curve(
     state: &Mutex<GuiSession>,
 ) -> Result<ScrubFrame, String> {
     if !time.is_finite() {
-        return Err("Thời gian frame phải là số hữu hạn.".to_owned());
+        return Err("Frame time must be a finite number.".to_owned());
     }
     if items.is_empty() {
-        return Err("Chưa có keyframe nào để preview curve.".to_owned());
+        return Err("No keyframes selected to preview curve.".to_owned());
     }
     let mut session = state
         .lock()
@@ -1075,10 +1075,9 @@ pub fn preview_keyframes_curve(
         .atlas
         .as_deref()
         .ok_or_else(|| "Please select a .atlas file.".to_owned())?;
-    let mut temp_doc = session
-        .active_native_doc()
-        .cloned()
-        .ok_or_else(|| "File .skel đang ở chế độ chỉ xem; chỉnh sửa cần file .json.".to_owned())?;
+    let mut temp_doc = session.active_native_doc().cloned().ok_or_else(|| {
+        "The .skel file is in view-only mode; editing requires a .json file.".to_owned()
+    })?;
     let asset = match session.source_version {
         SpineVersion::V38 => {
             set_json_keyframes_curve(&mut temp_doc, &animation, &items)?;
@@ -1151,7 +1150,7 @@ pub fn upsert_bone_keyframes(
     state: &Mutex<GuiSession>,
 ) -> Result<SpineSummary, String> {
     if items.is_empty() {
-        return Err("Chưa có keyframe nào để lưu.".to_owned());
+        return Err("No keyframes selected to save.".to_owned());
     }
     for item in &items {
         if !item.time.is_finite() || item.time < 0.0 {
@@ -1321,24 +1320,22 @@ pub fn auto_mesh_attachment(
     };
     let (region, page_path, old_att) = {
         let json = session.active_native_doc().ok_or_else(|| {
-            "File .skel đang ở chế độ chỉ xem; chỉnh sửa cần file .json.".to_owned()
+            "The .skel file is in view-only mode; editing requires a .json file.".to_owned()
         })?;
         let att_val = get_json_attachment(json, &skin, &slot, &attachment)?;
         let att_obj = att_val
             .as_object()
-            .ok_or_else(|| "Attachment không hợp lệ.".to_owned())?;
+            .ok_or_else(|| "Invalid attachment.".to_owned())?;
         let region_key = crate::pipeline::validate_auto_mesh_target(att_obj, &attachment)?;
         let asset = session.asset.as_ref().expect("session was loaded");
         let region = asset.data.find_region(&region_key).ok_or_else(|| {
-            format!(
-                "Không tìm thấy region `{region_key}` trong atlas cho attachment `{attachment}`."
-            )
+            format!("Region `{region_key}` not found in atlas for attachment `{attachment}`.")
         })?;
         let page_paths = asset.data.atlas_page_paths();
         let page_path = page_paths
             .get(region.page_index)
             .cloned()
-            .ok_or_else(|| format!("Không tìm thấy trang PNG atlas #{}.", region.page_index))?;
+            .ok_or_else(|| format!("Atlas PNG page #{} not found.", region.page_index))?;
         (region, page_path, att_val.clone())
     };
 
@@ -1372,12 +1369,12 @@ pub fn remove_attachment_mesh(
     ensure_session(&mut session, &input, atlas.as_deref())?;
     let (img_w, img_h) = {
         let json = session.active_native_doc().ok_or_else(|| {
-            "File .skel đang ở chế độ chỉ xem; chỉnh sửa cần file .json.".to_owned()
+            "The .skel file is in view-only mode; editing requires a .json file.".to_owned()
         })?;
         let att_val = get_json_attachment(json, &skin, &slot, &attachment)?;
         let att_obj = att_val
             .as_object()
-            .ok_or_else(|| "Attachment không phải object hợp lệ.".to_owned())?;
+            .ok_or_else(|| "Attachment is not a valid object.".to_owned())?;
         let dependents =
             crate::pipeline::find_dependent_linked_meshes(json, &skin, &slot, &attachment);
         if !dependents.is_empty() {
@@ -1386,7 +1383,7 @@ pub fn remove_attachment_mesh(
                 .map(|(sk, sl, ak)| format!("{sk}/{sl}/{ak}"))
                 .collect();
             return Err(format!(
-                "Không thể Xóa Mesh `{attachment}` vì đang được linkedmesh tham chiếu: {}.",
+                "Cannot remove mesh `{attachment}` because it is referenced by linkedmesh: {}.",
                 names.join(", ")
             ));
         }

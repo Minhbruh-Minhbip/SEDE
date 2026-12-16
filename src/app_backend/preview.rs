@@ -23,7 +23,7 @@ pub fn start_preview_opts(
 ) -> Result<PreviewFrame, String> {
     let t = start_time.unwrap_or(0.0);
     if !t.is_finite() {
-        return Err("Thời gian bắt đầu phát không hợp lệ.".to_owned());
+        return Err("Invalid playback start time.".to_owned());
     }
     let mut session = state
         .lock()
@@ -152,7 +152,7 @@ pub fn seek_animation(
     state: &Mutex<GuiSession>,
 ) -> Result<ScrubFrame, String> {
     if !time.is_finite() {
-        return Err("Thời gian frame phải là số hữu hạn.".to_owned());
+        return Err("Frame time must be a finite number.".to_owned());
     }
     let mut session = state
         .lock()
@@ -256,7 +256,7 @@ pub fn seek_animation_binary(
     state: &Mutex<GuiSession>,
 ) -> Result<Vec<u8>, String> {
     if !time.is_finite() {
-        return Err("Thời gian frame phải là số hữu hạn.".to_owned());
+        return Err("Frame time must be a finite number.".to_owned());
     }
     let mut session = state
         .lock()

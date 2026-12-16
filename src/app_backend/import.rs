@@ -60,7 +60,7 @@ fn collect_import_candidates(
         return Ok(());
     }
     let entries =
-        fs::read_dir(dir).map_err(|e| format!("Không thể đọc thư mục {}: {e}", dir.display()))?;
+        fs::read_dir(dir).map_err(|e| format!("Failed to read folder {}: {e}", dir.display()))?;
     for entry in entries {
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().into_owned();
@@ -382,16 +382,16 @@ pub fn inspect_import_folder(folder: String) -> FolderInspectResult {
 pub(crate) fn scan_import_folder(folder: &Path) -> Result<(PathBuf, PathBuf, usize), String> {
     let inspect = inspect_folder_path(folder);
     if !inspect.can_import {
-        return Err(inspect.error.unwrap_or_else(|| {
-            "Không tìm thấy cặp skeleton và atlas hợp lệ trong thư mục.".to_owned()
-        }));
+        return Err(inspect
+            .error
+            .unwrap_or_else(|| "No valid skeleton and atlas pair found in folder.".to_owned()));
     }
     let chosen_skel = inspect
         .selected_skeleton
-        .ok_or_else(|| "Không tìm thấy file .skel/.json hợp lệ trong thư mục.".to_owned())?;
+        .ok_or_else(|| "No valid .skel/.json file found in folder.".to_owned())?;
     let chosen_atlas = inspect
         .selected_atlas
-        .ok_or_else(|| "Không tìm thấy file .atlas hợp lệ trong thư mục.".to_owned())?;
+        .ok_or_else(|| "No valid .atlas file found in folder.".to_owned())?;
     Ok((
         PathBuf::from(chosen_skel.path),
         PathBuf::from(chosen_atlas.path),

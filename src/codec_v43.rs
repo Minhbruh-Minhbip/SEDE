@@ -38,7 +38,7 @@ impl SpineVersion {
         } else if t.starts_with("3.8") || t == "3" || t == "v38" || t == "v3.8" {
             Ok(SpineVersion::V38)
         } else {
-            bail!("Phiên bản export không hợp lệ: `{raw}`. Chọn `3.8.75`, `4.1.24` hoặc `4.3.26`.")
+            bail!("Invalid export version: `{raw}`. Choose `3.8.75`, `4.1.24`, or `4.3.26`.")
         }
     }
 }

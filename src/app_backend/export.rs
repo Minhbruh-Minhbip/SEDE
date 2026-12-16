@@ -187,7 +187,7 @@ fn export_spine_with_session_pack(
         return Err("Please select an export folder.".to_owned());
     }
     fs::create_dir_all(&output_path)
-        .map_err(|error| format!("Không thể tạo thư mục export: {error}"))?;
+        .map_err(|error| format!("Failed to create export folder: {error}"))?;
 
     ensure_session(session, input, atlas)?;
     let format = ExportFormat::from_str(format).map_err(|error| error.to_string())?;
@@ -210,11 +210,11 @@ fn export_spine_with_session_pack(
     let stem = input_path
         .file_stem()
         .and_then(|s| s.to_str())
-        .ok_or_else(|| "Không xác định được tên file skeleton.".to_owned())?;
+        .ok_or_else(|| "Could not determine skeleton file name.".to_owned())?;
     let skel_out = output_path.join(format!("{stem}{ext}"));
     let skel_out_str = skel_out
         .to_str()
-        .ok_or_else(|| "Đường dẫn output không phải UTF-8.".to_owned())?;
+        .ok_or_else(|| "Output path is not valid UTF-8.".to_owned())?;
 
     let mut export_warnings = Vec::new();
     let mut written: Vec<PathBuf> = Vec::new();
@@ -238,16 +238,16 @@ fn export_spine_with_session_pack(
                 let asset = session
                     .asset
                     .as_ref()
-                    .ok_or_else(|| "Chưa nạp dữ liệu Spine 4.1 để export.".to_owned())?;
+                    .ok_or_else(|| "No Spine 4.1 data loaded for export.".to_owned())?;
                 asset
                     .data
                     .export_binary_v41(skel_out_str, noness_v41, Some(target_version.export_str()))
                     .map_err(|error| error.to_string())?;
             } else {
                 let doc41 = build_v41_export_doc(session, target_version)?;
-                let atlas_src = atlas_path
-                    .as_ref()
-                    .ok_or_else(|| "Phải có file .atlas khi xuất binary Spine 4.1.".to_owned())?;
+                let atlas_src = atlas_path.as_ref().ok_or_else(|| {
+                    "An .atlas file is required when exporting Spine 4.1 binary.".to_owned()
+                })?;
                 let mut prepared =
                     prepare_export_json(&doc41, noness_v41, anim_cleanup, &mut export_warnings);
                 set_skeleton_spine_version(&mut prepared, target_version.export_str());
@@ -255,7 +255,7 @@ fn export_spine_with_session_pack(
                     prepare_atlas_for_version(atlas_src, AtlasVersion::V43)?;
                 let effective_atlas_str = effective_atlas
                     .to_str()
-                    .ok_or_else(|| "Đường dẫn .atlas không phải UTF-8.".to_owned())?;
+                    .ok_or_else(|| "The .atlas path is not valid UTF-8.".to_owned())?;
                 let tmp_asset = SpineAsset::load_internal_json_v41(
                     effective_atlas_str,
                     &prepared,
@@ -277,7 +277,7 @@ fn export_spine_with_session_pack(
                 ExportFormat::Json => {
                     let bytes = format_export_json_bytes(&prepared, &jfmt, pretty)?;
                     fs::write(&skel_out, bytes).map_err(|error| {
-                        format!("Không thể ghi file vào {}: {error}", skel_out.display())
+                        format!("Failed to write file to {}: {error}", skel_out.display())
                     })?;
                     written.push(skel_out.clone());
                 }
@@ -285,7 +285,7 @@ fn export_spine_with_session_pack(
                     let bytes = codec_v43::write_json_to_skel_43(&prepared, noness)
                         .map_err(|error| error.to_string())?;
                     fs::write(&skel_out, bytes).map_err(|error| {
-                        format!("Không thể ghi file vào {}: {error}", skel_out.display())
+                        format!("Failed to write file to {}: {error}", skel_out.display())
                     })?;
                     written.push(skel_out.clone());
                 }
@@ -301,19 +301,19 @@ fn export_spine_with_session_pack(
                     ExportFormat::Json => {
                         let bytes = format_export_json_bytes(&prepared, &jfmt, pretty)?;
                         fs::write(&skel_out, bytes).map_err(|error| {
-                            format!("Không thể ghi file vào {}: {error}", skel_out.display())
+                            format!("Failed to write file to {}: {error}", skel_out.display())
                         })?;
                         written.push(skel_out.clone());
                     }
                     ExportFormat::Binary => {
-                        let atlas_src = atlas_path
-                            .as_ref()
-                            .ok_or_else(|| "Phải có file .atlas khi xuất binary.".to_owned())?;
+                        let atlas_src = atlas_path.as_ref().ok_or_else(|| {
+                            "An .atlas file is required when exporting binary.".to_owned()
+                        })?;
                         let (effective_atlas, _tmp_atlas_guard) =
                             prepare_atlas_for_version(atlas_src, AtlasVersion::V38)?;
                         let effective_atlas_str = effective_atlas
                             .to_str()
-                            .ok_or_else(|| "Đường dẫn .atlas không phải UTF-8.".to_owned())?;
+                            .ok_or_else(|| "The .atlas path is not valid UTF-8.".to_owned())?;
                         let tmp_asset =
                             SpineAsset::load_json_value_v38(effective_atlas_str, &prepared)
                                 .map_err(|e| format!("{e:#}"))?;
@@ -552,17 +552,13 @@ fn prepare_atlas_for_version(
     target_atlas: AtlasVersion,
 ) -> Result<(PathBuf, TempFileGuard), String> {
     let text = fs::read_to_string(atlas_src)
-        .map_err(|e| format!("Không thể đọc file atlas `{}`: {e}", atlas_src.display()))?;
+        .map_err(|e| format!("Failed to read atlas file `{}`: {e}", atlas_src.display()))?;
     let detected = crate::atlas_io::detect_atlas_version(&text);
     if detected == target_atlas {
         return Ok((atlas_src.to_path_buf(), TempFileGuard(None)));
     }
-    let doc = crate::atlas_io::AtlasDoc::parse(&text).map_err(|e| {
-        format!(
-            "Không thể phân tích file atlas `{}`: {e}",
-            atlas_src.display()
-        )
-    })?;
+    let doc = crate::atlas_io::AtlasDoc::parse(&text)
+        .map_err(|e| format!("Failed to parse atlas file `{}`: {e}", atlas_src.display()))?;
     let rendered = doc.render(target_atlas);
     let tmp_dir = atlas_src
         .parent()
@@ -579,7 +575,7 @@ fn prepare_atlas_for_version(
     }
     fs::write(&tmp_atlas, rendered).map_err(|e| {
         format!(
-            "Không thể tạo file .atlas tạm `{}` khi chuyển đổi phiên bản: {e}",
+            "Failed to create temporary .atlas file `{}` during version conversion: {e}",
             tmp_atlas.display()
         )
     })?;
@@ -623,7 +619,7 @@ fn build_v41_export_doc(
     let asset = session
         .asset
         .as_ref()
-        .ok_or_else(|| "Chưa nạp dữ liệu Spine để export.".to_owned())?;
+        .ok_or_else(|| "No Spine data loaded for export.".to_owned())?;
     let v38 = export_runtime_asset_v38_json(asset)?;
     Ok(crate::codec_v41::convert_38_to_41(
         &v38,
@@ -660,7 +656,7 @@ fn build_v43_export_doc(
     let asset = session
         .asset
         .as_ref()
-        .ok_or_else(|| "Chưa nạp dữ liệu Spine để export.".to_owned())?;
+        .ok_or_else(|| "No Spine data loaded for export.".to_owned())?;
     let v38 = export_runtime_asset_v38_json(asset)?;
     Ok(codec_v43::convert_38_to_43(
         &v38,
@@ -671,16 +667,16 @@ fn build_v43_export_doc(
 pub fn save_export_preset(path: String, content: String) -> Result<(), String> {
     let target = PathBuf::from(path.trim());
     if let Some(parent) = target.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("Không thể tạo thư mục preset: {e}"))?;
+        fs::create_dir_all(parent).map_err(|e| format!("Failed to create preset folder: {e}"))?;
     }
     fs::write(&target, content.as_bytes())
-        .map_err(|e| format!("Không thể lưu preset vào {}: {e}", target.display()))
+        .map_err(|e| format!("Failed to save preset to {}: {e}", target.display()))
 }
 
 pub fn load_export_preset(path: String) -> Result<String, String> {
     let target = PathBuf::from(path.trim());
     fs::read_to_string(&target)
-        .map_err(|e| format!("Không thể đọc preset từ {}: {e}", target.display()))
+        .map_err(|e| format!("Failed to read preset from {}: {e}", target.display()))
 }
 
 pub fn export_gif(

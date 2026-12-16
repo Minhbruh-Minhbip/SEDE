@@ -168,7 +168,7 @@ pub fn set_constraint(
     parsed_value: Value,
 ) -> Result<(), String> {
     if !matches!(kind, "ik" | "transform" | "path") {
-        return Err(format!("Loại constraint không hỗ trợ: {kind}"));
+        return Err(format!("Unsupported constraint type: {kind}"));
     }
     let items = json
         .get_mut(kind)
@@ -177,10 +177,10 @@ pub fn set_constraint(
     let item = items
         .iter_mut()
         .find(|c| c.get("name").and_then(Value::as_str) == Some(name))
-        .ok_or_else(|| format!("Không tìm thấy constraint `{name}` ({kind})."))?;
+        .ok_or_else(|| format!("Constraint `{name}` ({kind}) not found."))?;
     let obj = item
         .as_object_mut()
-        .ok_or_else(|| format!("Constraint `{name}` không hợp lệ."))?;
+        .ok_or_else(|| format!("Invalid constraint `{name}`."))?;
 
     match kind {
         "ik" => {
@@ -189,7 +189,7 @@ pub fn set_constraint(
                 "target" | "mix" | "softness" | "bendPositive" | "compress" | "stretch" | "uniform"
             ) {
                 return Err(format!(
-                    "Thuộc tính `{property}` không hợp lệ cho constraint {kind}."
+                    "Invalid property `{property}` for {kind} constraint."
                 ));
             }
             obj.insert(property.to_owned(), parsed_value);
@@ -235,7 +235,7 @@ pub fn set_constraint(
             }
             _ => {
                 return Err(format!(
-                    "Thuộc tính `{property}` không hợp lệ cho constraint {kind}."
+                    "Invalid property `{property}` for {kind} constraint."
                 ));
             }
         },
@@ -256,7 +256,7 @@ pub fn set_constraint(
             }
             _ => {
                 return Err(format!(
-                    "Thuộc tính `{property}` không hợp lệ cho constraint {kind}."
+                    "Invalid property `{property}` for {kind} constraint."
                 ));
             }
         },
@@ -273,10 +273,10 @@ pub fn create_constraint(
     target: &str,
 ) -> Result<(), String> {
     if name.trim().is_empty() {
-        return Err("Tên constraint không được để trống.".to_owned());
+        return Err("Constraint name cannot be empty.".to_owned());
     }
     if !matches!(kind, "ik" | "transform" | "path") {
-        return Err(format!("Loại constraint không hỗ trợ: {kind}"));
+        return Err(format!("Unsupported constraint type: {kind}"));
     }
     let bones = json
         .get("bones")
@@ -286,7 +286,7 @@ pub fn create_constraint(
         .iter()
         .any(|item| item.get("name").and_then(Value::as_str) == Some(bone))
     {
-        return Err(format!("Không tìm thấy bone `{bone}`."));
+        return Err(format!("Bone `{bone}` not found."));
     }
     if kind == "path" {
         let slot_exists = json
@@ -299,14 +299,14 @@ pub fn create_constraint(
             });
         if !slot_exists || !has_path_attachment(json, target) {
             return Err(format!(
-                "Path constraint cần target là slot có path attachment: `{target}`."
+                "Path constraint requires target to be a slot with a path attachment: `{target}`."
             ));
         }
     } else if !bones
         .iter()
         .any(|item| item.get("name").and_then(Value::as_str) == Some(target))
     {
-        return Err(format!("Không tìm thấy target bone `{target}`."));
+        return Err(format!("Target bone `{target}` not found."));
     }
 
     if let Some(existing) = json.get(kind).and_then(Value::as_array) {
@@ -314,7 +314,7 @@ pub fn create_constraint(
             .iter()
             .any(|item| item.get("name").and_then(Value::as_str) == Some(name.trim()))
         {
-            return Err(format!("Constraint `{}` đã tồn tại.", name.trim()));
+            return Err(format!("Constraint `{}` already exists.", name.trim()));
         }
     }
 
@@ -353,19 +353,19 @@ pub fn create_constraint(
 
     let root = json
         .as_object_mut()
-        .ok_or_else(|| "Root JSON không phải object.".to_owned())?;
+        .ok_or_else(|| "Root JSON is not an object.".to_owned())?;
     let arr = root
         .entry(kind.to_owned())
         .or_insert_with(|| Value::Array(Vec::new()))
         .as_array_mut()
-        .ok_or_else(|| format!("Mục `{kind}` trong JSON không phải array."))?;
+        .ok_or_else(|| format!("JSON `{kind}` field is not an array."))?;
     arr.push(entry);
     Ok(())
 }
 
 pub fn delete_constraint(json: &mut Value, kind: &str, name: &str) -> Result<(), String> {
     if !matches!(kind, "ik" | "transform" | "path") {
-        return Err(format!("Loại constraint không hỗ trợ: {kind}"));
+        return Err(format!("Unsupported constraint type: {kind}"));
     }
     let items = json
         .get_mut(kind)
@@ -374,7 +374,7 @@ pub fn delete_constraint(json: &mut Value, kind: &str, name: &str) -> Result<(),
     let len_before = items.len();
     items.retain(|item| item.get("name").and_then(Value::as_str) != Some(name));
     if items.len() == len_before {
-        return Err(format!("Không tìm thấy constraint `{name}`."));
+        return Err(format!("Constraint `{name}` not found."));
     }
     prune_constraint_refs(json, kind, &[name.to_owned()]);
     Ok(())

@@ -201,10 +201,10 @@ pub fn extract_region_alpha_from_page(
     region: &AtlasRegionInfo,
 ) -> Result<(u32, u32, Vec<u8>), String> {
     let img = image::open(page_path)
-        .map_err(|e| format!("Không thể mở trang PNG atlas `{page_path}`: {e}"))?;
+        .map_err(|e| format!("Failed to open PNG atlas page `{page_path}`: {e}"))?;
     let (page_w, page_h) = img.dimensions();
     if page_w == 0 || page_h == 0 {
-        return Err("Ảnh PNG atlas có kích thước bằng 0.".to_owned());
+        return Err("Atlas PNG image has zero dimensions.".to_owned());
     }
     let rgba = img.to_rgba8();
 
@@ -882,15 +882,15 @@ pub fn mesh_to_region_attachment(
 ) -> Result<Value, String> {
     let old_obj = old_att
         .as_object()
-        .ok_or_else(|| "Attachment không phải JSON object hợp lệ.".to_owned())?;
+        .ok_or_else(|| "Attachment is not a valid JSON object.".to_owned())?;
     if old_obj.get("type").and_then(Value::as_str) == Some("linkedmesh") {
         return Err(format!(
-            "Không thể Xóa Mesh cho linkedmesh `{attachment_key}`; hãy chỉnh sửa mesh gốc."
+            "Cannot remove mesh for linkedmesh `{attachment_key}`; edit the parent mesh instead."
         ));
     }
     if is_weighted_mesh_obj(old_obj) {
         return Err(format!(
-            "Không thể chuyển weighted mesh `{attachment_key}` thành Region trực tiếp vì mesh đang gắn trọng số bone."
+            "Cannot convert weighted mesh `{attachment_key}` directly to Region because it has bone weights."
         ));
     }
     let tf = extract_transform(Some(old_att), Some(img_w), Some(img_h));

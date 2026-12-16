@@ -213,10 +213,10 @@ pub fn set_constraint(
             c.get("name").and_then(Value::as_str) == Some(name)
                 && c.get("type").and_then(Value::as_str) == Some(kind)
         })
-        .ok_or_else(|| format!("Không tìm thấy constraint `{name}` ({kind})."))?;
+        .ok_or_else(|| format!("Constraint `{name}` ({kind}) not found."))?;
     let obj = item
         .as_object_mut()
-        .ok_or_else(|| format!("Constraint `{name}` không hợp lệ."))?;
+        .ok_or_else(|| format!("Invalid constraint `{name}`."))?;
 
     match kind {
         "ik" => {
@@ -225,7 +225,7 @@ pub fn set_constraint(
                 "target" | "mix" | "softness" | "bendPositive" | "compress" | "stretch" | "uniform"
             ) {
                 return Err(format!(
-                    "Thuộc tính `{property}` không hợp lệ cho constraint {kind}."
+                    "Invalid property `{property}` for {kind} constraint."
                 ));
             }
             obj.insert(property.to_owned(), parsed_value);
@@ -255,7 +255,7 @@ pub fn set_constraint(
             }
             _ => {
                 return Err(format!(
-                    "Thuộc tính `{property}` không hợp lệ cho constraint {kind}."
+                    "Invalid property `{property}` for {kind} constraint."
                 ));
             }
         },
@@ -273,11 +273,11 @@ pub fn set_constraint(
             }
             _ => {
                 return Err(format!(
-                    "Thuộc tính `{property}` không hợp lệ cho constraint {kind}."
+                    "Invalid property `{property}` for {kind} constraint."
                 ));
             }
         },
-        _ => return Err(format!("Loại constraint không hỗ trợ: {kind}")),
+        _ => return Err(format!("Unsupported constraint type: {kind}")),
     }
     Ok(())
 }
@@ -300,7 +300,7 @@ pub fn create_constraint(
     target: &str,
 ) -> Result<(), String> {
     if name.trim().is_empty() {
-        return Err("Tên constraint không được để trống.".to_owned());
+        return Err("Constraint name cannot be empty.".to_owned());
     }
     let bones = json
         .get("bones")
@@ -310,7 +310,7 @@ pub fn create_constraint(
         .iter()
         .any(|item| item.get("name").and_then(Value::as_str) == Some(bone))
     {
-        return Err(format!("Không tìm thấy bone `{bone}`."));
+        return Err(format!("Bone `{bone}` not found."));
     }
     if kind == "path" {
         let slot_exists = json
@@ -323,14 +323,14 @@ pub fn create_constraint(
             });
         if !slot_exists || !has_path_attachment(json, target) {
             return Err(format!(
-                "Path constraint cần target là slot có path attachment: `{target}`."
+                "Path constraint requires target to be a slot with a path attachment: `{target}`."
             ));
         }
     } else if !bones
         .iter()
         .any(|item| item.get("name").and_then(Value::as_str) == Some(target))
     {
-        return Err(format!("Không tìm thấy target bone `{target}`."));
+        return Err(format!("Target bone `{target}` not found."));
     }
 
     if let Some(existing) = json.get("constraints").and_then(Value::as_array) {
@@ -338,7 +338,7 @@ pub fn create_constraint(
             .iter()
             .any(|item| item.get("name").and_then(Value::as_str) == Some(name))
         {
-            return Err(format!("Constraint `{name}` đã tồn tại."));
+            return Err(format!("Constraint `{name}` already exists."));
         }
     }
 
@@ -375,17 +375,17 @@ pub fn create_constraint(
             "mixX": 1.0,
             "mixY": 1.0
         }),
-        _ => return Err(format!("Loại constraint không hỗ trợ: {kind}")),
+        _ => return Err(format!("Unsupported constraint type: {kind}")),
     };
 
     let root = json
         .as_object_mut()
-        .ok_or_else(|| "Root JSON không phải object.".to_owned())?;
+        .ok_or_else(|| "Root JSON is not an object.".to_owned())?;
     let cons = root
         .entry("constraints".to_owned())
         .or_insert_with(|| Value::Array(Vec::new()))
         .as_array_mut()
-        .ok_or_else(|| "Mục `constraints` trong JSON không phải array.".to_owned())?;
+        .ok_or_else(|| "JSON `constraints` field is not an array.".to_owned())?;
     cons.push(entry);
     Ok(())
 }
@@ -401,7 +401,7 @@ pub fn delete_constraint(json: &mut Value, kind: &str, name: &str) -> Result<(),
             && item.get("type").and_then(Value::as_str) == Some(kind))
     });
     if cons.len() == len_before {
-        return Err(format!("Không tìm thấy constraint `{name}`."));
+        return Err(format!("Constraint `{name}` not found."));
     }
     Ok(())
 }
@@ -489,7 +489,7 @@ pub fn write_43_curve_to_frame(
     let v1 = timeline_dims_and_vals(prop, &frames[frame_index + 1]);
     let obj = frames[frame_index]
         .as_object_mut()
-        .ok_or_else(|| "Keyframe không phải object hợp lệ.".to_owned())?;
+        .ok_or_else(|| "Keyframe is not a valid object.".to_owned())?;
     obj.remove("curve");
     obj.remove("c2");
     obj.remove("c3");
@@ -506,7 +506,7 @@ pub fn write_43_curve_to_frame(
             let x2 = c3.unwrap_or(0.75);
             let y2 = c4.unwrap_or(1.0);
             if ![x1, y1, x2, y2].into_iter().all(f64::is_finite) {
-                return Err("Thông số Bezier phải là số hữu hạn.".to_owned());
+                return Err("Bezier parameters must be finite numbers.".to_owned());
             }
             let norm = json!([
                 round_curve_coord(x1.clamp(0.0, 1.0)),
@@ -519,7 +519,7 @@ pub fn write_43_curve_to_frame(
             }
             Ok(())
         }
-        other => Err(format!("Loại curve không hợp lệ: `{other}`.")),
+        other => Err(format!("Invalid curve type: `{other}`.")),
     }
 }
 
@@ -531,41 +531,37 @@ pub fn set_keyframes_curve(
     let item_count = items.len();
     for item in items {
         if item.path.is_empty() {
-            return Err("Thiếu đường dẫn timeline để cập nhật curve.".to_owned());
+            return Err("Missing timeline path to update curve.".to_owned());
         }
         let anim = json
             .get_mut("animations")
             .and_then(|a| a.get_mut(animation))
-            .ok_or_else(|| format!("Không tìm thấy animation `{animation}`."))?;
+            .ok_or_else(|| format!("Animation `{animation}` not found."))?;
         let Some(real_path) = resolve_43_timeline_path(anim, &item.path) else {
-            return Err(format!(
-                "Không tìm thấy timeline `{}`.",
-                item.path.join(" / ")
-            ));
+            return Err(format!("Timeline `{}` not found.", item.path.join(" / ")));
         };
         let mut node = &mut *anim;
         for segment in &real_path {
             node = node
                 .get_mut(segment)
-                .ok_or_else(|| format!("Không tìm thấy timeline `{}`.", item.path.join(" / ")))?;
+                .ok_or_else(|| format!("Timeline `{}` not found.", item.path.join(" / ")))?;
         }
         let frames = node.as_array_mut().ok_or_else(|| {
             format!(
-                "Timeline `{}` không phải mảng keyframe.",
+                "Timeline `{}` is not a keyframe array.",
                 item.path.join(" / ")
             )
         })?;
         if item.frame_index >= frames.len() {
             return Err(format!(
-                "Keyframe index {} không tồn tại.",
+                "Keyframe index {} does not exist.",
                 item.frame_index
             ));
         }
         if item.frame_index + 1 >= frames.len() {
             if item_count == 1 {
                 return Err(
-                    "Keyframe cuối cùng không có đoạn chuyển tiếp phía sau để chỉnh curve."
-                        .to_owned(),
+                    "The last keyframe has no following transition to edit its curve.".to_owned(),
                 );
             }
             continue;
@@ -610,65 +606,65 @@ pub fn upsert_bone_keyframe_with_curve(
             | "shearx"
             | "sheary"
     ) {
-        return Err(format!("Thuộc tính timeline bone không hỗ trợ: {property}"));
+        return Err(format!("Unsupported bone timeline property: {property}"));
     }
     if !time.is_finite() || time < 0.0 {
-        return Err("Thời gian keyframe không hợp lệ.".to_owned());
+        return Err("Invalid keyframe time.".to_owned());
     }
     let anim = json
         .get_mut("animations")
         .and_then(|animations| animations.get_mut(animation))
         .and_then(Value::as_object_mut)
-        .ok_or_else(|| format!("Không tìm thấy animation `{animation}`."))?;
+        .ok_or_else(|| format!("Animation `{animation}` not found."))?;
     let bones_map = anim
         .entry("bones".to_owned())
         .or_insert_with(|| json!({}))
         .as_object_mut()
-        .ok_or_else(|| "Mục `bones` trong animation không phải object.".to_owned())?;
+        .ok_or_else(|| "Animation `bones` field is not an object.".to_owned())?;
     let bone_map = bones_map
         .entry(bone.to_owned())
         .or_insert_with(|| json!({}))
         .as_object_mut()
-        .ok_or_else(|| format!("Timeline của bone `{bone}` không phải object."))?;
+        .ok_or_else(|| format!("Timeline for bone `{bone}` is not an object."))?;
     let frames = bone_map
         .entry(property.to_owned())
         .or_insert_with(|| json!([]))
         .as_array_mut()
-        .ok_or_else(|| format!("Timeline `{property}` của bone `{bone}` không phải array."))?;
+        .ok_or_else(|| format!("Timeline `{property}` for bone `{bone}` is not an array."))?;
 
     let target_time = round_time(time);
     let mut fields: Vec<(&'static str, f64)> = Vec::new();
     match property {
         "rotate" => {
-            let val = angle.ok_or_else(|| "Thiếu giá trị góc xoay.".to_owned())?;
+            let val = angle.ok_or_else(|| "Missing rotation angle value.".to_owned())?;
             if !val.is_finite() {
-                return Err("Góc xoay phải là số hữu hạn.".to_owned());
+                return Err("Rotation angle must be a finite number.".to_owned());
             }
             fields.push(("value", round_val(val)));
         }
         "translatex" | "scalex" | "shearx" => {
             let val = x
                 .or(angle)
-                .ok_or_else(|| "Thiếu giá trị trục X.".to_owned())?;
+                .ok_or_else(|| "Missing X-axis value.".to_owned())?;
             if !val.is_finite() {
-                return Err("Giá trị trục X phải là số hữu hạn.".to_owned());
+                return Err("X-axis value must be a finite number.".to_owned());
             }
             fields.push(("value", round_val(val)));
         }
         "translatey" | "scaley" | "sheary" => {
             let val = y
                 .or(angle)
-                .ok_or_else(|| "Thiếu giá trị trục Y.".to_owned())?;
+                .ok_or_else(|| "Missing Y-axis value.".to_owned())?;
             if !val.is_finite() {
-                return Err("Giá trị trục Y phải là số hữu hạn.".to_owned());
+                return Err("Y-axis value must be a finite number.".to_owned());
             }
             fields.push(("value", round_val(val)));
         }
         "translate" | "scale" | "shear" => {
-            let xv = x.ok_or_else(|| "Thiếu giá trị X.".to_owned())?;
-            let yv = y.ok_or_else(|| "Thiếu giá trị Y.".to_owned())?;
+            let xv = x.ok_or_else(|| "Missing X value.".to_owned())?;
+            let yv = y.ok_or_else(|| "Missing Y value.".to_owned())?;
             if !xv.is_finite() || !yv.is_finite() {
-                return Err("Giá trị X/Y phải là số hữu hạn.".to_owned());
+                return Err("X/Y values must be finite numbers.".to_owned());
             }
             fields.push(("x", round_val(xv)));
             fields.push(("y", round_val(yv)));
@@ -683,7 +679,7 @@ pub fn upsert_bone_keyframe_with_curve(
     {
         let obj = existing
             .as_object_mut()
-            .ok_or_else(|| "Keyframe không phải object hợp lệ.".to_owned())?;
+            .ok_or_else(|| "Keyframe is not a valid object.".to_owned())?;
         obj.remove("angle");
         obj.insert("time".to_owned(), Value::from(target_time));
         for (k, v) in fields {
@@ -731,20 +727,20 @@ pub fn delete_keyframes(
     items: &[crate::app_backend::KeyframeDeleteSpec],
 ) -> Result<(), String> {
     if items.is_empty() {
-        return Err("Chưa chọn keyframe để xóa.".to_owned());
+        return Err("No keyframe selected to delete.".to_owned());
     }
     let anim = json
         .get_mut("animations")
         .and_then(|animations| animations.get_mut(animation))
-        .ok_or_else(|| format!("Không tìm thấy animation `{animation}`."))?;
+        .ok_or_else(|| format!("Animation `{animation}` not found."))?;
 
     let mut by_path: BTreeMap<Vec<String>, Vec<usize>> = BTreeMap::new();
     for item in items {
         if item.path.is_empty() {
-            return Err("Đường dẫn timeline không hợp lệ.".to_owned());
+            return Err("Invalid timeline path.".to_owned());
         }
         let real_path = resolve_43_timeline_path(anim, &item.path)
-            .ok_or_else(|| format!("Không tìm thấy timeline path `{}`.", item.path.join(" / ")))?;
+            .ok_or_else(|| format!("Timeline path `{}` not found.", item.path.join(" / ")))?;
         by_path.entry(real_path).or_default().push(item.frame_index);
     }
 
@@ -754,16 +750,16 @@ pub fn delete_keyframes(
         {
             let mut node = &mut *anim;
             for segment in &path {
-                node = node.get_mut(segment).ok_or_else(|| {
-                    format!("Không tìm thấy timeline path `{}`.", path.join(" / "))
-                })?;
+                node = node
+                    .get_mut(segment)
+                    .ok_or_else(|| format!("Timeline path `{}` not found.", path.join(" / ")))?;
             }
             let frames = node
                 .as_array_mut()
-                .ok_or_else(|| "Timeline không phải danh sách keyframe hợp lệ.".to_owned())?;
+                .ok_or_else(|| "Timeline is not a valid keyframe list.".to_owned())?;
             for &frame_index in &indices {
                 if frame_index >= frames.len() {
-                    return Err(format!("Keyframe index {frame_index} không tồn tại."));
+                    return Err(format!("Keyframe index {frame_index} does not exist."));
                 }
             }
             for frame_index in indices {
@@ -796,23 +792,23 @@ pub fn move_keyframes(
     moves: &[crate::app_backend::KeyframeMoveSpec],
 ) -> Result<Vec<crate::app_backend::MovedKeyframeRef>, String> {
     if moves.is_empty() {
-        return Err("Không có keyframe nào để di chuyển.".to_owned());
+        return Err("No keyframes to move.".to_owned());
     }
     let anim = json
         .get_mut("animations")
         .and_then(|animations| animations.get_mut(animation))
-        .ok_or_else(|| format!("Không tìm thấy animation `{animation}`."))?;
+        .ok_or_else(|| format!("Animation `{animation}` not found."))?;
 
     let mut by_path: BTreeMap<(Vec<String>, Vec<String>), BTreeMap<usize, f64>> = BTreeMap::new();
     for m in moves {
         if m.path.is_empty() {
-            return Err("Đường dẫn timeline không hợp lệ.".to_owned());
+            return Err("Invalid timeline path.".to_owned());
         }
         if !m.new_time.is_finite() || m.new_time < 0.0 {
-            return Err("Thời gian keyframe phải >= 0 và hữu hạn.".to_owned());
+            return Err("Keyframe time must be >= 0 and finite.".to_owned());
         }
         let real_path = resolve_43_timeline_path(anim, &m.path)
-            .ok_or_else(|| format!("Không tìm thấy timeline path `{}`.", m.path.join(" / ")))?;
+            .ok_or_else(|| format!("Timeline path `{}` not found.", m.path.join(" / ")))?;
         by_path
             .entry((m.path.clone(), real_path))
             .or_default()
@@ -823,16 +819,16 @@ pub fn move_keyframes(
     for ((ui_path, real_path), index_map) in by_path {
         let mut node = &mut *anim;
         for segment in &real_path {
-            node = node.get_mut(segment).ok_or_else(|| {
-                format!("Không tìm thấy timeline path `{}`.", ui_path.join(" / "))
-            })?;
+            node = node
+                .get_mut(segment)
+                .ok_or_else(|| format!("Timeline path `{}` not found.", ui_path.join(" / ")))?;
         }
         let frames = node
             .as_array_mut()
-            .ok_or_else(|| "Timeline không phải danh sách keyframe hợp lệ.".to_owned())?;
+            .ok_or_else(|| "Timeline is not a valid keyframe list.".to_owned())?;
         for &idx in index_map.keys() {
             if idx >= frames.len() {
-                return Err(format!("Keyframe index {idx} không tồn tại."));
+                return Err(format!("Keyframe index {idx} does not exist."));
             }
         }
         let mut extracted: Vec<(usize, f64, Value)> = Vec::with_capacity(index_map.len());
@@ -887,27 +883,27 @@ pub fn set_keyframe(
     parsed_value: Value,
 ) -> Result<(), String> {
     if property.is_empty() || path.is_empty() {
-        return Err("Hãy chọn timeline và thuộc tính keyframe.".to_owned());
+        return Err("Please select a timeline and keyframe property.".to_owned());
     }
     let anim = json
         .get_mut("animations")
         .and_then(|a| a.get_mut(animation))
-        .ok_or_else(|| format!("Không tìm thấy animation `{animation}`."))?;
+        .ok_or_else(|| format!("Animation `{animation}` not found."))?;
     let real_path = resolve_43_timeline_path(anim, path)
-        .ok_or_else(|| format!("Không tìm thấy timeline path `{}`.", path.join(" / ")))?;
+        .ok_or_else(|| format!("Timeline path `{}` not found.", path.join(" / ")))?;
     let mut node = &mut *anim;
     for segment in &real_path {
         node = node
             .get_mut(segment)
-            .ok_or_else(|| format!("Không tìm thấy timeline path `{}`.", path.join(" / ")))?;
+            .ok_or_else(|| format!("Timeline path `{}` not found.", path.join(" / ")))?;
     }
     let frame = node
         .as_array_mut()
         .and_then(|frames| frames.get_mut(frame_index))
-        .ok_or_else(|| format!("Keyframe index {frame_index} không tồn tại."))?;
+        .ok_or_else(|| format!("Keyframe index {frame_index} does not exist."))?;
     let obj = frame
         .as_object_mut()
-        .ok_or_else(|| "Keyframe không phải object hợp lệ.".to_owned())?;
+        .ok_or_else(|| "Keyframe is not a valid object.".to_owned())?;
     let is_rotate = real_path.last().map(String::as_str) == Some("rotate");
     let target_key = if is_rotate && property == "angle" && !obj.contains_key("angle") {
         "value"

@@ -174,7 +174,7 @@ pub fn ensure_hotkeys_file_at(path: &Path) -> Result<PathBuf, String> {
             }
         }
         fs::write(path, DEFAULT_HOTKEYS_JSONL)
-            .map_err(|e| format!("KhÃ´ng thá»ƒ táº¡o file hotkeys `{}`: {e}", path.display()))?;
+            .map_err(|e| format!("Failed to create hotkeys file `{}`: {e}", path.display()))?;
     }
     Ok(path.to_path_buf())
 }
@@ -271,7 +271,7 @@ pub fn get_settings_paths() -> SettingsPathsInfo {
 pub fn load_hotkeys() -> Result<Vec<HotkeyEntry>, String> {
     let path = ensure_hotkeys_file_at(&app_hotkeys_path())?;
     let text = fs::read_to_string(&path)
-        .map_err(|e| format!("KhÃ´ng thá»ƒ Ä‘á»c file hotkeys `{}`: {e}", path.display()))?;
+        .map_err(|e| format!("Failed to read hotkeys file `{}`: {e}", path.display()))?;
     let parsed = parse_hotkeys_jsonl(&text);
     if parsed.is_empty() {
         Ok(parse_hotkeys_jsonl(DEFAULT_HOTKEYS_JSONL))
@@ -303,12 +303,8 @@ pub fn open_settings_file(kind: String) -> Result<String, String> {
     match kind.trim().to_ascii_lowercase().as_str() {
         "backups" => {
             let dir = app_backups_dir();
-            fs::create_dir_all(&dir).map_err(|e| {
-                format!(
-                    "KhÃ´ng thá»ƒ táº¡o thÆ° má»¥c backups `{}`: {e}",
-                    dir.display()
-                )
-            })?;
+            fs::create_dir_all(&dir)
+                .map_err(|e| format!("Failed to create backups folder `{}`: {e}", dir.display()))?;
             open_folder_in_explorer(&dir);
             append_app_log("INFO", &format!("Opened backups folder: {}", dir.display()));
             Ok(dir.to_string_lossy().into_owned())
@@ -327,9 +323,7 @@ pub fn open_settings_file(kind: String) -> Result<String, String> {
             open_text_file_in_editor(&path);
             Ok(path.to_string_lossy().into_owned())
         }
-        other => Err(format!(
-            "Loáº¡i file Settings khÃ´ng há»£p lá»‡: `{other}`."
-        )),
+        other => Err(format!("Invalid Settings file type: `{other}`.")),
     }
 }
 
@@ -2005,7 +1999,7 @@ fn ensure_session(
 ) -> Result<(), String> {
     let input_path = PathBuf::from(input);
     if !fs::is_file(&input_path) {
-        return Err(format!("KhÃ´ng tÃ¬m tháº¥y file Spine: {input}"));
+        return Err(format!("Spine file not found: {input}"));
     }
     let atlas_path = atlas
         .filter(|path| !path.trim().is_empty())
@@ -2018,7 +2012,7 @@ fn ensure_session(
             .is_some_and(|ext| ext.eq_ignore_ascii_case("atlas"))
     {
         return Err(format!(
-            "File .atlas khÃ´ng há»£p lá»‡ hoáº·c khÃ´ng tá»“n táº¡i: {}",
+            "Invalid or missing .atlas file: {}",
             atlas_path.display()
         ));
     }
@@ -2034,7 +2028,7 @@ fn ensure_session(
         codec_v43::detect_skeleton_version(&input_path).map_err(|e| e.to_string())?;
     let atlas_text = fs::read_to_string(&atlas_path).map_err(|error| {
         format!(
-            "KhÃ´ng thá»ƒ Ä‘á»c file .atlas {}: {error}",
+            "Failed to read .atlas file {}: {error}",
             atlas_path.display()
         )
     })?;
@@ -2070,7 +2064,7 @@ fn ensure_session(
             let asset = load_asset(&input_path, atlas_key.as_deref())?;
             let raw_v41 = asset.data.to_internal_json_v41().map_err(|error| {
                 format!(
-                    "KhÃ´ng thá»ƒ phá»¥c há»“i cáº¥u trÃºc Spine 4.1 {}: {error:#}",
+                    "Failed to recover Spine 4.1 structure {}: {error:#}",
                     if is_json { ".json" } else { ".skel" }
                 )
             })?;
@@ -2082,18 +2076,12 @@ fn ensure_session(
             let raw_v43: serde_json::Value = if is_json {
                 let content = fs::read_to_string(&input_path).map_err(|error| error.to_string())?;
                 serde_json::from_str(&content).map_err(|error| {
-                    format!(
-                        "JSON nguá»“n 4.3 khÃ´ng há»£p lá»‡ {}: {error}",
-                        input_path.display()
-                    )
+                    format!("Invalid 4.3 source JSON {}: {error}", input_path.display())
                 })?
             } else {
                 let bytes = fs::read(&input_path).map_err(|error| error.to_string())?;
                 codec_v43::read_skel_43_to_json(&bytes).map_err(|error| {
-                    format!(
-                        "File .skel 4.3 khÃ´ng há»£p lá»‡ {}: {error}",
-                        input_path.display()
-                    )
+                    format!("Invalid 4.3 .skel file {}: {error}", input_path.display())
                 })?
             };
             let v38_preview = codec_v43::convert_43_to_38(&raw_v43);
@@ -2110,10 +2098,7 @@ fn ensure_session(
                 let content = fs::read_to_string(&input_path).map_err(|error| error.to_string())?;
                 let trimmed = content.strip_prefix('\u{feff}').unwrap_or(&content);
                 let parsed: serde_json::Value = serde_json::from_str(trimmed).map_err(|error| {
-                    format!(
-                        "JSON nguá»“n khÃ´ng há»£p lá»‡ {}: {error}",
-                        input_path.display()
-                    )
+                    format!("Invalid source JSON {}: {error}", input_path.display())
                 })?;
                 let atlas_str = atlas_key
                     .as_deref()
@@ -2124,9 +2109,7 @@ fn ensure_session(
                     SpineVersion::V38,
                     raw_version.clone(),
                 )
-                .map_err(|error| {
-                    format!("KhÃ´ng thá»ƒ táº£i {}: {error:#}", input_path.display())
-                })?;
+                .map_err(|error| format!("Failed to load {}: {error:#}", input_path.display()))?;
                 let colors = crate::pipeline::extract_json_bone_colors(&parsed);
                 (asset, Some(parsed), None, false, None, colors)
             } else {
@@ -2208,8 +2191,7 @@ fn apply_raw_json(
 }
 
 fn read_texture_file_as_browser_bytes(path: &str) -> Result<Vec<u8>, String> {
-    let raw =
-        fs::read(path).map_err(|error| format!("KhÃ´ng thá»ƒ má»Ÿ texture {path}: {error}"))?;
+    let raw = fs::read(path).map_err(|error| format!("Failed to open texture {path}: {error}"))?;
     let is_native = (raw.len() >= 8
         && raw[0..8] == [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A])
         || (raw.len() >= 3 && raw[0..3] == [0xFF, 0xD8, 0xFF])
@@ -2218,7 +2200,7 @@ fn read_texture_file_as_browser_bytes(path: &str) -> Result<Vec<u8>, String> {
         return Ok(raw);
     }
     let image = image::load_from_memory(&raw)
-        .map_err(|error| format!("KhÃ´ng thá»ƒ giáº£i mÃ£ texture {path}: {error}"))?;
+        .map_err(|error| format!("Failed to decode texture {path}: {error}"))?;
     let mut encoded = Cursor::new(Vec::new());
     image
         .write_to(&mut encoded, image::ImageFormat::Png)
@@ -2250,8 +2232,7 @@ pub fn read_preview_texture_bytes(
 }
 
 fn encode_texture_file_to_data_url(path: &str) -> Result<PreviewTexture, String> {
-    let raw =
-        fs::read(path).map_err(|error| format!("KhÃ´ng thá»ƒ má»Ÿ texture {path}: {error}"))?;
+    let raw = fs::read(path).map_err(|error| format!("Failed to open texture {path}: {error}"))?;
     // Fast path: pass through browser-native formats (PNG/JPEG/WebP) directly without
     // full CPU image decode + zlib PNG re-compression.
     let mime = if raw.len() >= 8 && raw[0..8] == [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A] {
@@ -2274,7 +2255,7 @@ fn encode_texture_file_to_data_url(path: &str) -> Result<PreviewTexture, String>
     }
 
     let image = image::load_from_memory(&raw)
-        .map_err(|error| format!("KhÃ´ng thá»ƒ giáº£i mÃ£ texture {path}: {error}"))?;
+        .map_err(|error| format!("Failed to decode texture {path}: {error}"))?;
     let mut encoded = Cursor::new(Vec::new());
     image
         .write_to(&mut encoded, image::ImageFormat::Png)
@@ -2334,9 +2315,8 @@ fn load_asset_from_json_value(
     active_skins: &[String],
 ) -> Result<SpineAsset, String> {
     // Load directly from in-memory JSON string via C++ SkeletonJson::readSkeletonData (zero temp disk files).
-    let asset = SpineAsset::load_json_value_v38(atlas, json).map_err(|error| {
-        format!("KhÃ´ng thá»ƒ náº¡p dá»¯ liá»‡u JSON Spine vÃ o runtime: {error:#}")
-    })?;
+    let asset = SpineAsset::load_json_value_v38(atlas, json)
+        .map_err(|error| format!("Failed to load Spine JSON data into runtime: {error:#}"))?;
     if !active_skins.is_empty() {
         let skin_refs: Vec<&str> = active_skins.iter().map(|s| s.as_str()).collect();
         let _ = asset.skel.set_skins(&skin_refs);
@@ -2350,11 +2330,8 @@ fn load_asset_v41_from_internal_json(
     active_skins: &[String],
     raw_spine_version: Option<String>,
 ) -> Result<SpineAsset, String> {
-    let asset = SpineAsset::load_internal_json_v41(atlas, v41_json, raw_spine_version).map_err(
-        |error| {
-            format!("KhÃ´ng thá»ƒ náº¡p láº¡i dá»¯ liá»‡u Spine 4.1 sau chá»‰nh sá»­a: {error:#}")
-        },
-    )?;
+    let asset = SpineAsset::load_internal_json_v41(atlas, v41_json, raw_spine_version)
+        .map_err(|error| format!("Failed to reload Spine 4.1 data after edit: {error:#}"))?;
     if !active_skins.is_empty() {
         let skin_refs: Vec<&str> = active_skins.iter().map(|s| s.as_str()).collect();
         let _ = asset.skel.set_skins(&skin_refs);
@@ -2373,7 +2350,7 @@ fn update_versioned_json(
         .ok_or_else(|| "Please select a .atlas file.".to_owned())?;
     let ver = session.source_version;
     let mut next_doc = session.active_native_doc().cloned().ok_or_else(|| {
-        "File .skel Ä‘ang á»Ÿ cháº¿ Ä‘á»™ chá»‰ xem; chá»‰nh sá»­a cáº§n file .json.".to_owned()
+        "The .skel file is in view-only mode; editing requires a .json file.".to_owned()
     })?;
     edit(ver, &mut next_doc)?;
     let (asset, runtime_38, next_v41, next_v43, colors) = match ver {
@@ -2467,7 +2444,7 @@ fn require_json_source(session: &GuiSession) -> Result<(), String> {
     if session.active_native_doc().is_some() {
         Ok(())
     } else {
-        Err("File .skel Ä‘ang á»Ÿ cháº¿ Ä‘á»™ chá»‰ xem; chá»‰nh sá»­a cáº§n file .json.".to_owned())
+        Err("The .skel file is in view-only mode; editing requires a .json file.".to_owned())
     }
 }
 
@@ -2514,24 +2491,24 @@ fn set_json_constraint(
             "rotateMode",
             "offsetRotation",
         ][..],
-        _ => return Err(format!("Loáº¡i constraint khÃ´ng há»— trá»£: {kind}")),
+        _ => return Err(format!("Unsupported constraint type: {kind}")),
     };
     if !allowed.contains(&property) {
         return Err(format!(
-            "Thuá»™c tÃ­nh `{property}` khÃ´ng há»£p lá»‡ cho constraint {kind}."
+            "Invalid property `{property}` for {kind} constraint."
         ));
     }
     let parsed = parse_edit_value(value)?;
     let items = json
         .get_mut(kind)
         .and_then(serde_json::Value::as_array_mut)
-        .ok_or_else(|| format!("JSON khÃ´ng cÃ³ danh sÃ¡ch constraint `{kind}`."))?;
+        .ok_or_else(|| format!("JSON does not contain constraint list `{kind}`."))?;
     let item = items
         .iter_mut()
         .find(|item| item.get("name").and_then(serde_json::Value::as_str) == Some(name))
-        .ok_or_else(|| format!("KhÃ´ng tÃ¬m tháº¥y constraint `{name}`."))?;
+        .ok_or_else(|| format!("Constraint `{name}` not found."))?;
     item.as_object_mut()
-        .ok_or_else(|| format!("Constraint `{name}` khÃ´ng há»£p lá»‡."))?
+        .ok_or_else(|| format!("Invalid constraint `{name}`."))?
         .insert(property.to_owned(), parsed);
     Ok(())
 }
@@ -2542,19 +2519,19 @@ fn find_skin_attachments_mut<'a>(
 ) -> Result<&'a mut serde_json::Value, String> {
     let skins = json
         .get_mut("skins")
-        .ok_or_else(|| "JSON khÃ´ng cÃ³ danh sÃ¡ch skins.".to_owned())?;
+        .ok_or_else(|| "JSON does not contain a `skins` list.".to_owned())?;
     let skin = if skins.is_array() {
         skins
             .as_array_mut()
             .expect("checked skins is array")
             .iter_mut()
             .find(|skin| skin.get("name").and_then(serde_json::Value::as_str) == Some(skin_name))
-            .ok_or_else(|| format!("KhÃ´ng tÃ¬m tháº¥y skin `{skin_name}`."))?
+            .ok_or_else(|| format!("Skin `{skin_name}` not found."))?
     } else {
         skins
             .as_object_mut()
             .and_then(|skins| skins.get_mut(skin_name))
-            .ok_or_else(|| format!("KhÃ´ng tÃ¬m tháº¥y skin `{skin_name}`."))?
+            .ok_or_else(|| format!("Skin `{skin_name}` not found."))?
     };
     if skin.get("attachments").is_some() {
         Ok(skin
@@ -2571,17 +2548,17 @@ fn find_skin_attachments<'a>(
 ) -> Result<&'a serde_json::Value, String> {
     let skins = json
         .get("skins")
-        .ok_or_else(|| "JSON khÃ´ng cÃ³ danh sÃ¡ch skins.".to_owned())?;
+        .ok_or_else(|| "JSON does not contain a `skins` list.".to_owned())?;
     let skin = if let Some(skins) = skins.as_array() {
         skins
             .iter()
             .find(|skin| skin.get("name").and_then(serde_json::Value::as_str) == Some(skin_name))
-            .ok_or_else(|| format!("KhÃ´ng tÃ¬m tháº¥y skin `{skin_name}`."))?
+            .ok_or_else(|| format!("Skin `{skin_name}` not found."))?
     } else {
         skins
             .as_object()
             .and_then(|skins| skins.get(skin_name))
-            .ok_or_else(|| format!("KhÃ´ng tÃ¬m tháº¥y skin `{skin_name}`."))?
+            .ok_or_else(|| format!("Skin `{skin_name}` not found."))?
     };
     Ok(skin.get("attachments").unwrap_or(skin))
 }
@@ -2596,11 +2573,9 @@ fn get_json_attachment<'a>(
     let slot = attachment_map
         .get(slot_name)
         .and_then(serde_json::Value::as_object)
-        .ok_or_else(|| {
-            format!("KhÃ´ng tÃ¬m tháº¥y slot `{slot_name}` trong skin `{skin_name}`.")
-        })?;
+        .ok_or_else(|| format!("Slot `{slot_name}` not found in skin `{skin_name}`."))?;
     slot.get(attachment_name)
-        .ok_or_else(|| format!("KhÃ´ng tÃ¬m tháº¥y attachment `{attachment_name}`."))
+        .ok_or_else(|| format!("Attachment `{attachment_name}` not found."))
 }
 
 fn get_json_attachment_mut<'a>(
@@ -2613,11 +2588,9 @@ fn get_json_attachment_mut<'a>(
     let slot = attachment_map
         .get_mut(slot_name)
         .and_then(serde_json::Value::as_object_mut)
-        .ok_or_else(|| {
-            format!("KhÃ´ng tÃ¬m tháº¥y slot `{slot_name}` trong skin `{skin_name}`.")
-        })?;
+        .ok_or_else(|| format!("Slot `{slot_name}` not found in skin `{skin_name}`."))?;
     slot.get_mut(attachment_name)
-        .ok_or_else(|| format!("KhÃ´ng tÃ¬m tháº¥y attachment `{attachment_name}`."))
+        .ok_or_else(|| format!("Attachment `{attachment_name}` not found."))
 }
 
 fn prune_deform_timelines_for_version(
@@ -2737,7 +2710,7 @@ fn remove_json_attachment_mesh_for_version(
         || att_type == "linkedmesh"
         || (old_att.get("uvs").is_some() && old_att.get("triangles").is_some());
     if !has_mesh_data {
-        return Err("Attachment nÃ y hiá»‡n Ä‘Ã£ lÃ  region (chÆ°a cÃ³ mesh).".to_owned());
+        return Err("This attachment is already a region (no mesh).".to_owned());
     }
     let dependents =
         crate::pipeline::find_dependent_linked_meshes(json, skin_name, slot_name, attachment_name);
@@ -2747,7 +2720,7 @@ fn remove_json_attachment_mesh_for_version(
             .map(|(sk, sl, ak)| format!("{sk}/{sl}/{ak}"))
             .collect();
         return Err(format!(
-            "KhÃ´ng thá»ƒ XÃ³a Mesh `{attachment_name}` vÃ¬ Ä‘ang Ä‘Æ°á»£c linkedmesh tham chiáº¿u: {}.",
+            "Cannot remove mesh `{attachment_name}` because it is referenced by linkedmesh: {}.",
             names.join(", ")
         ));
     }
@@ -2793,18 +2766,18 @@ fn set_json_mesh_vertex(
         .is_some_and(crate::auto_mesh::is_weighted_mesh_obj)
     {
         return Err(
-            "Weighted mesh hiá»‡n á»Ÿ cháº¿ Ä‘á»™ chá»‰ xem; chá»‰ unweighted mesh há»— trá»£ chá»‰nh vertex."
+            "Weighted mesh is in view-only mode; only unweighted meshes support vertex editing."
                 .to_owned(),
         );
     }
     let vertices = attachment
         .get_mut("vertices")
         .and_then(serde_json::Value::as_array_mut)
-        .ok_or_else(|| "Mesh khÃ´ng cÃ³ máº£ng vertices há»£p lá»‡.".to_owned())?;
+        .ok_or_else(|| "Mesh does not have a valid vertices array.".to_owned())?;
     let last_index = vertices.len().saturating_sub(1);
     let vertex = vertices
         .get_mut(component_index)
-        .ok_or_else(|| format!("Vertex component index vÆ°á»£t pháº¡m vi (0â€“{last_index})."))?;
+        .ok_or_else(|| format!("Vertex component index out of range (0-{last_index})."))?;
     *vertex = serde_json::Value::from(value);
     Ok(())
 }
@@ -2824,24 +2797,24 @@ fn set_json_mesh_vertex_pair(
         .is_some_and(crate::auto_mesh::is_weighted_mesh_obj)
     {
         return Err(
-            "Weighted mesh hiá»‡n á»Ÿ cháº¿ Ä‘á»™ chá»‰ xem; chá»‰ unweighted mesh há»— trá»£ chá»‰nh vertex."
+            "Weighted mesh is in view-only mode; only unweighted meshes support vertex editing."
                 .to_owned(),
         );
     }
     let vertices = attachment
         .get_mut("vertices")
         .and_then(serde_json::Value::as_array_mut)
-        .ok_or_else(|| "Mesh khÃ´ng cÃ³ máº£ng vertices há»£p lá»‡.".to_owned())?;
+        .ok_or_else(|| "Mesh does not have a valid vertices array.".to_owned())?;
     let component_index = vertex_index
         .checked_mul(2)
-        .ok_or_else(|| "Vertex index quÃ¡ lá»›n.".to_owned())?;
+        .ok_or_else(|| "Vertex index is too large.".to_owned())?;
     let x_component = vertices
         .get_mut(component_index)
-        .ok_or_else(|| format!("Vertex index {vertex_index} náº±m ngoÃ i pháº¡m vi mesh."))?;
+        .ok_or_else(|| format!("Vertex index {vertex_index} is out of mesh range."))?;
     *x_component = serde_json::Value::from(x);
     let y_component = vertices
         .get_mut(component_index + 1)
-        .ok_or_else(|| format!("Vertex index {vertex_index} khÃ´ng cÃ³ cáº·p X/Y há»£p lá»‡."))?;
+        .ok_or_else(|| format!("Vertex index {vertex_index} does not have a valid X/Y pair."))?;
     *y_component = serde_json::Value::from(y);
     Ok(())
 }
@@ -2863,7 +2836,7 @@ fn transform_json_attachment(
     let attachment = get_json_attachment_mut(json, skin_name, slot_name, attachment_name)?;
     let obj = attachment
         .as_object_mut()
-        .ok_or_else(|| "Attachment khÃ´ng pháº£i object há»£p lá»‡.".to_owned())?;
+        .ok_or_else(|| "Attachment is not a valid object.".to_owned())?;
     let att_type = obj
         .get("type")
         .and_then(serde_json::Value::as_str)
@@ -2918,9 +2891,7 @@ fn transform_json_attachment(
 
     if att_type == "mesh" || att_type == "boundingbox" {
         if obj.contains_key("bones") {
-            return Err(
-                "Weighted mesh hiá»‡n khÃ´ng há»— trá»£ Transform trá»±c tiáº¿p.".to_owned(),
-            );
+            return Err("Weighted mesh does not support direct Transform.".to_owned());
         }
         let uvs_len = obj
             .get("uvs")
@@ -2929,11 +2900,9 @@ fn transform_json_attachment(
         let verts = obj
             .get("vertices")
             .and_then(serde_json::Value::as_array)
-            .ok_or_else(|| "Attachment mesh khÃ´ng cÃ³ máº£ng vertices há»£p lá»‡.".to_owned())?;
+            .ok_or_else(|| "Mesh attachment does not have a valid vertices array.".to_owned())?;
         if (att_type == "mesh" && uvs_len > 0 && verts.len() != uvs_len) || verts.len() % 2 != 0 {
-            return Err(
-                "Weighted mesh hiá»‡n khÃ´ng há»— trá»£ Transform trá»±c tiáº¿p.".to_owned(),
-            );
+            return Err("Weighted mesh does not support direct Transform.".to_owned());
         }
         let pairs: Vec<(f64, f64)> = verts
             .as_chunks::<2>()
@@ -2942,9 +2911,7 @@ fn transform_json_attachment(
             .filter_map(|p| Some((p[0].as_f64()?, p[1].as_f64()?)))
             .collect();
         if pairs.len() * 2 != verts.len() || pairs.is_empty() {
-            return Err(
-                "Attachment mesh khÃ´ng cÃ³ dá»¯ liá»‡u tá»a Ä‘á»™ há»£p lá»‡.".to_owned(),
-            );
+            return Err("Mesh attachment does not have valid coordinate data.".to_owned());
         }
         let (cx, cy) = pivot.unwrap_or_else(|| {
             let mut min_x = f64::INFINITY;
@@ -2998,20 +2965,20 @@ fn create_json_bone(
 ) -> Result<(), String> {
     let name = name.trim();
     if name.is_empty() {
-        return Err("TÃªn bone má»›i khÃ´ng Ä‘Æ°á»£c Ä‘á»ƒ trá»‘ng.".to_owned());
+        return Err("New bone name cannot be empty.".to_owned());
     }
     if length <= 0.0 {
-        return Err("Length cá»§a bone má»›i pháº£i lá»›n hÆ¡n 0.".to_owned());
+        return Err("New bone length must be greater than 0.".to_owned());
     }
     let bones = json
         .get_mut("bones")
         .and_then(serde_json::Value::as_array_mut)
-        .ok_or_else(|| "JSON khÃ´ng cÃ³ danh sÃ¡ch bones.".to_owned())?;
+        .ok_or_else(|| "JSON does not contain a `bones` list.".to_owned())?;
     if bones
         .iter()
         .any(|bone| bone.get("name").and_then(serde_json::Value::as_str) == Some(name))
     {
-        return Err(format!("Bone `{name}` Ä‘Ã£ tá»“n táº¡i."));
+        return Err(format!("Bone `{name}` already exists."));
     }
     let mut bone = serde_json::Map::new();
     bone.insert(
@@ -3023,7 +2990,7 @@ fn create_json_bone(
             .iter()
             .any(|bone| bone.get("name").and_then(serde_json::Value::as_str) == Some(parent))
         {
-            return Err(format!("KhÃ´ng tÃ¬m tháº¥y parent bone `{parent}`."));
+            return Err(format!("Parent bone `{parent}` not found."));
         }
         bone.insert(
             "parent".to_owned(),
@@ -3051,17 +3018,17 @@ fn create_json_constraint(
     target: &str,
 ) -> Result<(), String> {
     if name.trim().is_empty() {
-        return Err("TÃªn constraint khÃ´ng Ä‘Æ°á»£c Ä‘á»ƒ trá»‘ng.".to_owned());
+        return Err("Constraint name cannot be empty.".to_owned());
     }
     let bones = json
         .get("bones")
         .and_then(serde_json::Value::as_array)
-        .ok_or_else(|| "JSON khÃ´ng cÃ³ danh sÃ¡ch bones.".to_owned())?;
+        .ok_or_else(|| "JSON does not contain a `bones` list.".to_owned())?;
     if !bones
         .iter()
         .any(|item| item.get("name").and_then(serde_json::Value::as_str) == Some(bone))
     {
-        return Err(format!("KhÃ´ng tÃ¬m tháº¥y bone `{bone}`."));
+        return Err(format!("Bone `{bone}` not found."));
     }
     if kind == "path" {
         if !json
@@ -3075,33 +3042,33 @@ fn create_json_constraint(
             || !has_path_attachment(json, target)
         {
             return Err(format!(
-                "Path constraint cáº§n target lÃ  slot cÃ³ path attachment: `{target}`."
+                "Path constraint requires target to be a slot with a path attachment: `{target}`."
             ));
         }
     } else if !bones
         .iter()
         .any(|item| item.get("name").and_then(serde_json::Value::as_str) == Some(target))
     {
-        return Err(format!("KhÃ´ng tÃ¬m tháº¥y target bone `{target}`."));
+        return Err(format!("Target bone `{target}` not found."));
     }
     if kind != "path" && bone == target {
-        return Err("Bone bá»‹ rÃ ng buá»™c vÃ  target pháº£i khÃ¡c nhau.".to_owned());
+        return Err("Constrained bone and target must be different.".to_owned());
     }
     let entries = json
         .as_object_mut()
-        .ok_or_else(|| "JSON root pháº£i lÃ  object.".to_owned())?
+        .ok_or_else(|| "JSON root must be an object.".to_owned())?
         .entry(kind)
         .or_insert_with(|| serde_json::Value::Array(Vec::new()))
         .as_array_mut()
-        .ok_or_else(|| format!("Danh sÃ¡ch constraint `{kind}` khÃ´ng há»£p lá»‡."))?;
+        .ok_or_else(|| format!("Invalid constraint list `{kind}`."))?;
     if !matches!(kind, "ik" | "transform" | "path") {
-        return Err(format!("Loáº¡i constraint khÃ´ng há»— trá»£: {kind}"));
+        return Err(format!("Unsupported constraint type: {kind}"));
     }
     if entries
         .iter()
         .any(|item| item.get("name").and_then(serde_json::Value::as_str) == Some(name))
     {
-        return Err(format!("Constraint `{name}` Ä‘Ã£ tá»“n táº¡i."));
+        return Err(format!("Constraint `{name}` already exists."));
     }
     let order = entries.len() as u64;
     let constraint = match kind {
@@ -3148,7 +3115,7 @@ fn create_json_constraint(
             "rotateMix": 1.0,
             "translateMix": 1.0
         }),
-        _ => return Err(format!("Loáº¡i constraint khÃ´ng há»— trá»£: {kind}")),
+        _ => return Err(format!("Unsupported constraint type: {kind}")),
     };
     entries.push(constraint);
     Ok(())
@@ -3162,11 +3129,11 @@ fn delete_json_constraint(
     let entries = json
         .get_mut(kind)
         .and_then(serde_json::Value::as_array_mut)
-        .ok_or_else(|| format!("JSON khÃ´ng cÃ³ danh sÃ¡ch constraint `{kind}`."))?;
+        .ok_or_else(|| format!("JSON does not contain constraint list `{kind}`."))?;
     let index = entries
         .iter()
         .position(|item| item.get("name").and_then(serde_json::Value::as_str) == Some(name))
-        .ok_or_else(|| format!("KhÃ´ng tÃ¬m tháº¥y constraint `{name}`."))?;
+        .ok_or_else(|| format!("Constraint `{name}` not found."))?;
     entries.remove(index);
     Ok(())
 }
@@ -3202,27 +3169,27 @@ fn set_json_keyframe(
     value: &str,
 ) -> Result<(), String> {
     if property.is_empty() || path.is_empty() {
-        return Err("HÃ£y chá»n timeline vÃ  thuá»™c tÃ­nh keyframe.".to_owned());
+        return Err("Please select a timeline and keyframe property.".to_owned());
     }
     let mut node = json
         .get_mut("animations")
         .and_then(|animations| animations.get_mut(animation))
-        .ok_or_else(|| format!("KhÃ´ng tÃ¬m tháº¥y animation `{animation}`."))?;
+        .ok_or_else(|| format!("Animation `{animation}` not found."))?;
     for segment in path {
         node = node
             .get_mut(segment)
-            .ok_or_else(|| format!("KhÃ´ng tÃ¬m tháº¥y timeline path `{}`.", path.join(" / ")))?;
+            .ok_or_else(|| format!("Timeline path `{}` not found.", path.join(" / ")))?;
     }
     let frame = node
         .as_array_mut()
         .and_then(|frames| frames.get_mut(frame_index))
-        .ok_or_else(|| format!("Keyframe index {frame_index} khÃ´ng tá»“n táº¡i."))?;
+        .ok_or_else(|| format!("Keyframe index {frame_index} does not exist."))?;
     let object = frame
         .as_object_mut()
-        .ok_or_else(|| "Keyframe khÃ´ng pháº£i object há»£p lá»‡.".to_owned())?;
+        .ok_or_else(|| "Keyframe is not a valid object.".to_owned())?;
     if !object.contains_key(property) {
         return Err(format!(
-            "Keyframe khÃ´ng cÃ³ thuá»™c tÃ­nh `{property}`; chá»‰ sá»­a trÆ°á»ng hiá»‡n cÃ³ Ä‘á»ƒ báº£o toÃ n cáº¥u trÃºc timeline."
+            "Keyframe does not have property `{property}`; only existing fields can be edited to preserve timeline structure."
         ));
     }
     object.insert(property.to_owned(), parse_edit_value(value)?);
@@ -3257,7 +3224,7 @@ fn write_38_curve_to_frame(
             let x2 = c3.unwrap_or(0.75);
             let y2 = c4.unwrap_or(1.0);
             if ![x1, y1, x2, y2].into_iter().all(f64::is_finite) {
-                return Err("ThÃ´ng sá»‘ Bezier pháº£i lÃ  sá»‘ há»¯u háº¡n.".to_owned());
+                return Err("Bezier parameters must be finite numbers.".to_owned());
             }
             let x1 = round_curve_coord(x1.clamp(0.0, 1.0));
             let y1 = round_curve_coord(y1.clamp(-10.0, 10.0));
@@ -3269,7 +3236,7 @@ fn write_38_curve_to_frame(
             object.insert("c4".to_owned(), serde_json::Value::from(y2));
             Ok(())
         }
-        other => Err(format!("Loáº¡i curve khÃ´ng há»£p lá»‡: `{other}`.")),
+        other => Err(format!("Invalid curve type: `{other}`.")),
     }
 }
 
@@ -3280,36 +3247,35 @@ fn set_json_keyframes_curve(
 ) -> Result<(), String> {
     for item in items {
         if item.path.is_empty() {
-            return Err("Thiáº¿u Ä‘Æ°á»ng dáº«n timeline Ä‘á»ƒ cáº­p nháº­t curve.".to_owned());
+            return Err("Missing timeline path to update curve.".to_owned());
         }
         let mut node = json
             .get_mut("animations")
             .and_then(|animations| animations.get_mut(animation))
-            .ok_or_else(|| format!("KhÃ´ng tÃ¬m tháº¥y animation `{animation}`."))?;
+            .ok_or_else(|| format!("Animation `{animation}` not found."))?;
         for segment in &item.path {
-            node = node.get_mut(segment).ok_or_else(|| {
-                format!("KhÃ´ng tÃ¬m tháº¥y timeline `{}`.", item.path.join(" / "))
-            })?;
+            node = node
+                .get_mut(segment)
+                .ok_or_else(|| format!("Timeline `{}` not found.", item.path.join(" / ")))?;
         }
         let frames = node.as_array_mut().ok_or_else(|| {
             format!(
-                "Timeline `{}` khÃ´ng pháº£i máº£ng keyframe.",
+                "Timeline `{}` is not a keyframe array.",
                 item.path.join(" / ")
             )
         })?;
         let frame_count = frames.len();
         let frame = frames
             .get_mut(item.frame_index)
-            .ok_or_else(|| format!("Keyframe index {} khÃ´ng tá»“n táº¡i.", item.frame_index))?;
+            .ok_or_else(|| format!("Keyframe index {} does not exist.", item.frame_index))?;
         let object = frame
             .as_object_mut()
-            .ok_or_else(|| "Keyframe khÃ´ng pháº£i object há»£p lá»‡.".to_owned())?;
-        // Keyframe cuá»‘i cÃ¹ng khÃ´ng cÃ³ Ä‘oáº¡n chuyá»ƒn tiáº¿p phÃ­a sau; bá» qua náº¿u náº±m trong chá»n nhiá»u key
+            .ok_or_else(|| "Keyframe is not a valid object.".to_owned())?;
+        // The last keyframe has no following transition; skip if part of a multi-key selection
         if item.frame_index + 1 >= frame_count {
             if items.len() == 1 {
                 return Err(
-                    "Keyframe cuá»‘i cÃ¹ng khÃ´ng cÃ³ Ä‘oáº¡n chuyá»ƒn tiáº¿p phÃ­a sau Ä‘á»ƒ chá»‰nh curve."
-                        .to_owned(),
+                    "The last keyframe has no following transition to edit its curve.".to_owned(),
                 );
             }
             continue;
@@ -3361,52 +3327,50 @@ fn upsert_json_bone_keyframe_with_curve(
     default_curve: Option<&DefaultKeyframeCurveSpec>,
 ) -> Result<(), String> {
     if !matches!(property, "rotate" | "translate" | "scale" | "shear") {
-        return Err(format!(
-            "Thuá»™c tÃ­nh timeline bone khÃ´ng há»— trá»£: {property}"
-        ));
+        return Err(format!("Unsupported bone timeline property: {property}"));
     }
     if !time.is_finite() || time < 0.0 {
-        return Err("Thá»i gian keyframe khÃ´ng há»£p lá»‡.".to_owned());
+        return Err("Invalid keyframe time.".to_owned());
     }
     let anim = json
         .get_mut("animations")
         .and_then(|animations| animations.get_mut(animation))
         .and_then(serde_json::Value::as_object_mut)
-        .ok_or_else(|| format!("KhÃ´ng tÃ¬m tháº¥y animation `{animation}`."))?;
+        .ok_or_else(|| format!("Animation `{animation}` not found."))?;
     let bones_entry = anim
         .entry("bones".to_owned())
         .or_insert_with(|| serde_json::json!({}));
     let bones_map = bones_entry
         .as_object_mut()
-        .ok_or_else(|| "Má»¥c `bones` trong animation khÃ´ng pháº£i object.".to_owned())?;
+        .ok_or_else(|| "Animation `bones` field is not an object.".to_owned())?;
     let bone_entry = bones_map
         .entry(bone.to_owned())
         .or_insert_with(|| serde_json::json!({}));
     let bone_map = bone_entry
         .as_object_mut()
-        .ok_or_else(|| format!("Timeline cá»§a bone `{bone}` khÃ´ng pháº£i object."))?;
+        .ok_or_else(|| format!("Timeline for bone `{bone}` is not an object."))?;
     let track_entry = bone_map
         .entry(property.to_owned())
         .or_insert_with(|| serde_json::json!([]));
     let frames = track_entry
         .as_array_mut()
-        .ok_or_else(|| format!("Timeline `{property}` cá»§a bone `{bone}` khÃ´ng pháº£i array."))?;
+        .ok_or_else(|| format!("Timeline `{property}` for bone `{bone}` is not an array."))?;
 
     let target_time = round_key_time(time);
     let mut fields: Vec<(&'static str, f64)> = Vec::new();
     match property {
         "rotate" => {
-            let val = angle.ok_or_else(|| "Thiáº¿u giÃ¡ trá»‹ gÃ³c xoay.".to_owned())?;
+            let val = angle.ok_or_else(|| "Missing rotation angle value.".to_owned())?;
             if !val.is_finite() {
-                return Err("GÃ³c xoay pháº£i lÃ  sá»‘ há»¯u háº¡n.".to_owned());
+                return Err("Rotation angle must be a finite number.".to_owned());
             }
             fields.push(("angle", round_key_val(val)));
         }
         "translate" | "scale" | "shear" => {
-            let xv = x.ok_or_else(|| "Thiáº¿u giÃ¡ trá»‹ X.".to_owned())?;
-            let yv = y.ok_or_else(|| "Thiáº¿u giÃ¡ trá»‹ Y.".to_owned())?;
+            let xv = x.ok_or_else(|| "Missing X value.".to_owned())?;
+            let yv = y.ok_or_else(|| "Missing Y value.".to_owned())?;
             if !xv.is_finite() || !yv.is_finite() {
-                return Err("GiÃ¡ trá»‹ X/Y pháº£i lÃ  sá»‘ há»¯u háº¡n.".to_owned());
+                return Err("X/Y values must be finite numbers.".to_owned());
             }
             fields.push(("x", round_key_val(xv)));
             fields.push(("y", round_key_val(yv)));
@@ -3420,7 +3384,7 @@ fn upsert_json_bone_keyframe_with_curve(
     {
         let obj = existing
             .as_object_mut()
-            .ok_or_else(|| "Keyframe khÃ´ng pháº£i object há»£p lá»‡.".to_owned())?;
+            .ok_or_else(|| "Keyframe is not a valid object.".to_owned())?;
         obj.insert("time".to_owned(), serde_json::Value::from(target_time));
         for (k, v) in fields {
             obj.insert(k.to_owned(), serde_json::Value::from(v));
@@ -3486,13 +3450,13 @@ fn delete_json_keyframes(
     let anim = json
         .get_mut("animations")
         .and_then(|animations| animations.get_mut(animation))
-        .ok_or_else(|| format!("KhÃ´ng tÃ¬m tháº¥y animation `{animation}`."))?;
+        .ok_or_else(|| format!("Animation `{animation}` not found."))?;
 
     let mut by_path: std::collections::BTreeMap<Vec<String>, Vec<usize>> =
         std::collections::BTreeMap::new();
     for item in items {
         if item.path.is_empty() {
-            return Err("ÄÆ°á»ng dáº«n timeline khÃ´ng há»£p lá»‡.".to_owned());
+            return Err("Invalid timeline path.".to_owned());
         }
         by_path
             .entry(item.path.clone())
@@ -3506,16 +3470,16 @@ fn delete_json_keyframes(
         {
             let mut node = &mut *anim;
             for segment in &path {
-                node = node.get_mut(segment).ok_or_else(|| {
-                    format!("KhÃ´ng tÃ¬m tháº¥y timeline path `{}`.", path.join(" / "))
-                })?;
+                node = node
+                    .get_mut(segment)
+                    .ok_or_else(|| format!("Timeline path `{}` not found.", path.join(" / ")))?;
             }
-            let frames = node.as_array_mut().ok_or_else(|| {
-                "Timeline khÃ´ng pháº£i danh sÃ¡ch keyframe há»£p lá»‡.".to_owned()
-            })?;
+            let frames = node
+                .as_array_mut()
+                .ok_or_else(|| "Timeline is not a valid keyframe list.".to_owned())?;
             for &frame_index in &indices {
                 if frame_index >= frames.len() {
-                    return Err(format!("Keyframe index {frame_index} khÃ´ng tá»“n táº¡i."));
+                    return Err(format!("Keyframe index {frame_index} does not exist."));
                 }
             }
             for frame_index in indices {
@@ -3554,7 +3518,7 @@ fn move_json_keyframes(
     let anim = json
         .get_mut("animations")
         .and_then(|animations| animations.get_mut(animation))
-        .ok_or_else(|| format!("KhÃ´ng tÃ¬m tháº¥y animation `{animation}`."))?;
+        .ok_or_else(|| format!("Animation `{animation}` not found."))?;
 
     let mut by_path: std::collections::BTreeMap<
         Vec<String>,
@@ -3562,7 +3526,7 @@ fn move_json_keyframes(
     > = std::collections::BTreeMap::new();
     for m in moves {
         if m.path.is_empty() {
-            return Err("ÄÆ°á»ng dáº«n timeline khÃ´ng há»£p lá»‡.".to_owned());
+            return Err("Invalid timeline path.".to_owned());
         }
         if !m.new_time.is_finite() || m.new_time < 0.0 {
             return Err("Keyframe time must be >= 0 and finite.".to_owned());
@@ -3577,17 +3541,17 @@ fn move_json_keyframes(
     for (path, index_map) in by_path {
         let mut node = &mut *anim;
         for segment in &path {
-            node = node.get_mut(segment).ok_or_else(|| {
-                format!("KhÃ´ng tÃ¬m tháº¥y timeline path `{}`.", path.join(" / "))
-            })?;
+            node = node
+                .get_mut(segment)
+                .ok_or_else(|| format!("Timeline path `{}` not found.", path.join(" / ")))?;
         }
         let frames = node
             .as_array_mut()
-            .ok_or_else(|| "Timeline khÃ´ng pháº£i danh sÃ¡ch keyframe há»£p lá»‡.".to_owned())?;
+            .ok_or_else(|| "Timeline is not a valid keyframe list.".to_owned())?;
 
         for &idx in index_map.keys() {
             if idx >= frames.len() {
-                return Err(format!("Keyframe index {idx} khÃ´ng tá»“n táº¡i."));
+                return Err(format!("Keyframe index {idx} does not exist."));
             }
         }
 
@@ -3597,7 +3561,7 @@ fn move_json_keyframes(
             let mut obj_val = frames.remove(idx);
             let obj = obj_val
                 .as_object_mut()
-                .ok_or_else(|| "Keyframe khÃ´ng pháº£i object há»£p lá»‡.".to_owned())?;
+                .ok_or_else(|| "Keyframe is not a valid object.".to_owned())?;
             obj.insert("time".to_owned(), serde_json::Value::from(target_time));
             extracted.push((idx, target_time, obj_val));
         }
@@ -3654,28 +3618,28 @@ fn move_json_keyframe(
     moved
         .first()
         .map(|item| item.frame_index)
-        .ok_or_else(|| "KhÃ´ng thá»ƒ xÃ¡c Ä‘á»‹nh keyframe sau khi di chuyá»ƒn.".to_owned())
+        .ok_or_else(|| "Could not locate keyframe after moving.".to_owned())
 }
 
 fn parse_edit_value(value: &str) -> Result<serde_json::Value, String> {
     let value = value.trim();
     if value.is_empty() {
-        return Err("GiÃ¡ trá»‹ chá»‰nh sá»­a khÃ´ng Ä‘Æ°á»£c Ä‘á»ƒ trá»‘ng.".to_owned());
+        return Err("Edit value cannot be empty.".to_owned());
     }
     if value == "true" || value == "false" {
         return Ok(serde_json::Value::Bool(value == "true"));
     }
     if value.starts_with('[') || value.starts_with('{') {
-        let parsed: serde_json::Value = serde_json::from_str(value)
-            .map_err(|error| format!("JSON value khÃ´ng há»£p lá»‡: {error}"))?;
+        let parsed: serde_json::Value =
+            serde_json::from_str(value).map_err(|error| format!("Invalid JSON value: {error}"))?;
         if !parsed.is_array() && !parsed.is_object() {
-            return Err("GiÃ¡ trá»‹ JSON pháº£i lÃ  array hoáº·c object.".to_owned());
+            return Err("JSON value must be an array or object.".to_owned());
         }
         return Ok(parsed);
     }
     if let Ok(number) = value.parse::<f64>() {
         if !number.is_finite() {
-            return Err("GiÃ¡ trá»‹ pháº£i lÃ  sá»‘ há»¯u háº¡n.".to_owned());
+            return Err("Value must be a finite number.".to_owned());
         }
         return Ok(serde_json::Value::from(number));
     }
@@ -3699,14 +3663,14 @@ fn set_json_number(
     let items = json
         .get_mut(section)
         .and_then(serde_json::Value::as_array_mut)
-        .ok_or_else(|| format!("JSON khÃ´ng cÃ³ danh sÃ¡ch {section}."))?;
+        .ok_or_else(|| format!("JSON does not contain `{section}` list."))?;
     let item = items
         .iter_mut()
         .find(|item| item.get("name").and_then(serde_json::Value::as_str) == Some(name))
-        .ok_or_else(|| format!("KhÃ´ng tÃ¬m tháº¥y {section} `{name}` trong JSON nguá»“n."))?;
+        .ok_or_else(|| format!("{section} `{name}` not found in source JSON."))?;
     let object = item
         .as_object_mut()
-        .ok_or_else(|| format!("Dá»¯ liá»‡u {section} `{name}` khÃ´ng há»£p lá»‡."))?;
+        .ok_or_else(|| format!("Invalid data for {section} `{name}`."))?;
     object.insert(json_property.to_owned(), serde_json::Value::from(value));
     Ok(())
 }
@@ -3720,14 +3684,14 @@ fn set_json_slot(
     let items = json
         .get_mut("slots")
         .and_then(serde_json::Value::as_array_mut)
-        .ok_or_else(|| "JSON khÃ´ng cÃ³ danh sÃ¡ch slots.".to_owned())?;
+        .ok_or_else(|| "JSON does not contain a `slots` list.".to_owned())?;
     let item = items
         .iter_mut()
         .find(|item| item.get("name").and_then(serde_json::Value::as_str) == Some(name))
-        .ok_or_else(|| format!("KhÃ´ng tÃ¬m tháº¥y slot `{name}` trong JSON nguá»“n."))?;
+        .ok_or_else(|| format!("Slot `{name}` not found in source JSON."))?;
     let object = item
         .as_object_mut()
-        .ok_or_else(|| format!("Dá»¯ liá»‡u slot `{name}` khÃ´ng há»£p lá»‡."))?;
+        .ok_or_else(|| format!("Invalid data for slot `{name}`."))?;
     let color = color.map(|component| (component.clamp(0.0, 1.0) * 255.0).round() as u8);
     object.insert(
         "color".to_owned(),
@@ -3818,7 +3782,7 @@ fn reset_json_attachment_for_version(
     if let Some(old_obj) = old_att.as_object() {
         if crate::pipeline::is_linked_mesh_obj(old_obj) {
             return Err(format!(
-                "KhÃ´ng thá»ƒ Reset linkedmesh `{attachment_name}`; hÃ£y chá»‰nh sá»­a mesh gá»‘c."
+                "Cannot reset linkedmesh `{attachment_name}`; edit the parent mesh instead."
             ));
         }
         let att_type = old_obj
@@ -3827,7 +3791,7 @@ fn reset_json_attachment_for_version(
             .unwrap_or("region");
         if att_type == "mesh" && crate::auto_mesh::is_weighted_mesh_obj(old_obj) {
             return Err(format!(
-                "KhÃ´ng thá»ƒ Reset weighted mesh `{attachment_name}` vÃ¬ mesh Ä‘ang gáº¯n trá»ng sá»‘ bone."
+                "Cannot reset weighted mesh `{attachment_name}` because it has bone weights."
             ));
         }
         if att_type == "mesh" {
@@ -3910,16 +3874,16 @@ fn set_json_slot_bone(
                 .any(|b| b.get("name").and_then(serde_json::Value::as_str) == Some(bone_name))
         });
     if !bone_exists {
-        return Err(format!("KhÃ´ng tÃ¬m tháº¥y bone `{bone_name}`."));
+        return Err(format!("Bone `{bone_name}` not found."));
     }
     let slots = json
         .get_mut("slots")
         .and_then(serde_json::Value::as_array_mut)
-        .ok_or_else(|| "JSON khÃ´ng cÃ³ danh sÃ¡ch slots.".to_owned())?;
+        .ok_or_else(|| "JSON does not contain a `slots` list.".to_owned())?;
     let slot = slots
         .iter_mut()
         .find(|s| s.get("name").and_then(serde_json::Value::as_str) == Some(slot_name))
-        .ok_or_else(|| format!("KhÃ´ng tÃ¬m tháº¥y slot `{slot_name}`."))?;
+        .ok_or_else(|| format!("Slot `{slot_name}` not found."))?;
     slot.as_object_mut()
         .ok_or_else(|| format!("Invalid slot data for `{slot_name}`."))?
         .insert(
@@ -4275,11 +4239,11 @@ fn scale_json_bones(json: &mut serde_json::Value, factor: f32) -> Result<(), Str
     let bones = json
         .get_mut("bones")
         .and_then(serde_json::Value::as_array_mut)
-        .ok_or_else(|| "JSON khÃ´ng cÃ³ danh sÃ¡ch bones.".to_owned())?;
+        .ok_or_else(|| "JSON does not contain a `bones` list.".to_owned())?;
     for bone in bones {
         let object = bone
             .as_object_mut()
-            .ok_or_else(|| "Dá»¯ liá»‡u bone trong JSON khÃ´ng há»£p lá»‡.".to_owned())?;
+            .ok_or_else(|| "Invalid bone data in JSON.".to_owned())?;
         if let Some(length) = object.get("length").and_then(serde_json::Value::as_f64) {
             object.insert(
                 "length".to_owned(),
@@ -4292,7 +4256,7 @@ fn scale_json_bones(json: &mut serde_json::Value, factor: f32) -> Result<(), Str
 
 fn load_asset(input: &Path, atlas: Option<&str>) -> Result<SpineAsset, String> {
     SpineAsset::load(input, atlas)
-        .map_err(|error| format!("KhÃ´ng thá»ƒ táº£i {}: {error:#}", input.display()))
+        .map_err(|error| format!("Failed to load {}: {error:#}", input.display()))
 }
 
 fn resolve_atlas(input: &Path, atlas: Option<&str>) -> Option<PathBuf> {
@@ -4332,11 +4296,11 @@ fn looks_like_spine_json(path: &Path) -> bool {
 fn create_json_animation(json: &mut serde_json::Value, name: &str) -> Result<(), String> {
     let trimmed = name.trim();
     if trimmed.is_empty() {
-        return Err("TÃªn animation khÃ´ng Ä‘Æ°á»£c Ä‘á»ƒ trá»‘ng.".to_owned());
+        return Err("Animation name cannot be empty.".to_owned());
     }
     let root = json
         .as_object_mut()
-        .ok_or_else(|| "Dá»¯ liá»‡u skeleton JSON khÃ´ng há»£p lá»‡.".to_owned())?;
+        .ok_or_else(|| "Invalid skeleton JSON data.".to_owned())?;
     let anims_val = root
         .entry("animations".to_owned())
         .or_insert_with(|| serde_json::json!({}));
@@ -4345,9 +4309,9 @@ fn create_json_animation(json: &mut serde_json::Value, name: &str) -> Result<(),
     }
     let anims = anims_val
         .as_object_mut()
-        .ok_or_else(|| "TrÆ°á»ng `animations` trong JSON khÃ´ng há»£p lá»‡.".to_owned())?;
+        .ok_or_else(|| "Invalid `animations` field in JSON.".to_owned())?;
     if anims.contains_key(trimmed) {
-        return Err(format!("Animation `{trimmed}` Ä‘Ã£ tá»“n táº¡i."));
+        return Err(format!("Animation `{trimmed}` already exists."));
     }
     anims.insert(trimmed.to_owned(), serde_json::json!({}));
     Ok(())
@@ -4362,7 +4326,7 @@ fn normalize_export_extension(
         return Ok(default_ext.to_owned());
     }
     if raw.contains('/') || raw.contains('\\') || raw.contains("..") {
-        return Err(format!("Extension khÃ´ng há»£p lá»‡: `{raw}`."));
+        return Err(format!("Invalid extension: `{raw}`."));
     }
     Ok(if raw.starts_with('.') {
         raw.to_owned()
@@ -4773,7 +4737,7 @@ fn format_export_json_bytes(
             write_spine_json_value(&mut out, doc, &fmt, pretty, 0)?;
             Ok(out.into_bytes())
         }
-        other => Err(format!("Äá»‹nh dáº¡ng JSON khÃ´ng há»£p lá»‡: `{other}`.")),
+        other => Err(format!("Invalid JSON format: `{other}`.")),
     }
 }
 
@@ -4799,7 +4763,7 @@ fn parse_args<T: serde::de::DeserializeOwned>(args: serde_json::Value) -> Result
     } else {
         args
     };
-    serde_json::from_value(val).map_err(|e| format!("Tham sá»‘ API khÃ´ng há»£p lá»‡: {e}"))
+    serde_json::from_value(val).map_err(|e| format!("Invalid API arguments: {e}"))
 }
 
 fn to_json<T: Serialize>(res: Result<T, String>) -> Result<serde_json::Value, String> {
@@ -4894,8 +4858,8 @@ mod tests {
 
         assert_eq!(source["bones"][1]["parent"], "root");
         assert_eq!(source["bones"][1]["length"], 12.0);
-        assert!(missing_parent.contains("parent bone"));
-        assert!(duplicate.contains("already") || duplicate.contains("Ä‘Ã£ tá»“n táº¡i"));
+        assert!(missing_parent.contains("Parent bone"));
+        assert!(duplicate.contains("already"));
     }
 
     #[test]
@@ -4912,7 +4876,7 @@ mod tests {
         });
         let weighted_error = delete_json_bone(&mut weighted, "hand").unwrap_err();
 
-        assert!(child_error.contains("bone con"));
+        assert!(child_error.contains("child bones"));
         assert!(weighted_error.contains("weighted mesh"));
     }
 

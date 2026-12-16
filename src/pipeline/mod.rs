@@ -229,7 +229,7 @@ pub fn remap_weighted_vertex_bones(
                         Some(new_bi) => remapped.push(Value::from(new_bi)),
                         None => {
                             err = Some(format!(
-                                "Bone index {old_bi} trong weighted mesh `{skin_name}/{slot_name}/{att_key}` không thể remap."
+                                "Bone index {old_bi} in weighted mesh `{skin_name}/{slot_name}/{att_key}` cannot be remapped."
                             ));
                             return;
                         }
@@ -253,7 +253,7 @@ pub fn remap_weighted_vertex_bones(
                             Some(new_bi) => verts[cursor] = Value::from(new_bi),
                             None => {
                                 err = Some(format!(
-                                    "Weighted mesh `{skin_name}/{slot_name}/{att_key}` đang tham chiếu bone index {old_bi} vừa bị xóa."
+                                    "Weighted mesh `{skin_name}/{slot_name}/{att_key}` references deleted bone index {old_bi}."
                                 ));
                                 return;
                             }
@@ -286,7 +286,7 @@ pub fn reorder_bones_topologically(doc: &mut Value) -> Result<(), String> {
     let mut name_to_old: HashMap<String, usize> = HashMap::with_capacity(n);
     for (idx, b) in bones.iter().enumerate() {
         let Some(name) = b.get("name").and_then(Value::as_str) else {
-            return Err(format!("Bone ở vị trí {idx} không có tên hợp lệ."));
+            return Err(format!("Bone at index {idx} has no valid name."));
         };
         name_to_old.insert(name.to_owned(), idx);
     }
@@ -297,10 +297,10 @@ pub fn reorder_bones_topologically(doc: &mut Value) -> Result<(), String> {
         if let Some(parent_name) = b.get("parent").and_then(Value::as_str) {
             if !parent_name.is_empty() {
                 let Some(&pidx) = name_to_old.get(parent_name) else {
-                    return Err(format!("Không tìm thấy parent bone `{parent_name}`."));
+                    return Err(format!("Parent bone `{parent_name}` not found."));
                 };
                 if pidx == idx {
-                    return Err("Bone không thể làm parent của chính nó.".to_owned());
+                    return Err("A bone cannot be its own parent.".to_owned());
                 }
                 children[pidx].push(idx);
                 indegree[idx] += 1;
@@ -328,7 +328,7 @@ pub fn reorder_bones_topologically(doc: &mut Value) -> Result<(), String> {
     }
 
     if order.len() != n {
-        return Err("Không thể sắp xếp phân cấp bone vì có vòng lặp parent.".to_owned());
+        return Err("Cannot sort bone hierarchy due to a parent cycle.".to_owned());
     }
 
     if order
@@ -433,12 +433,12 @@ pub fn extract_json_bone_colors(doc: &Value) -> HashMap<String, String> {
 pub fn normalize_rgba_hex(raw: &str) -> Result<String, String> {
     let hex = raw.trim().trim_start_matches('#').to_ascii_lowercase();
     if !hex.chars().all(|c| c.is_ascii_hexdigit()) {
-        return Err(format!("Mã màu `{raw}` không phải hex hợp lệ."));
+        return Err(format!("Color code `{raw}` is not valid hex."));
     }
     match hex.len() {
         6 => Ok(format!("{hex}ff")),
         8 => Ok(hex),
-        _ => Err(format!("Mã màu `{raw}` phải dài 6 hoặc 8 ký tự hex.")),
+        _ => Err(format!("Color code `{raw}` must be 6 or 8 hex characters.")),
     }
 }
 
@@ -453,19 +453,19 @@ pub fn find_skin_attachments<'a>(
         let skin = arr
             .iter()
             .find(|item| item.get("name").and_then(Value::as_str) == Some(skin_name))
-            .ok_or_else(|| format!("Không tìm thấy skin `{skin_name}`."))?;
+            .ok_or_else(|| format!("Skin `{skin_name}` not found."))?;
         return skin
             .get("attachments")
             .and_then(Value::as_object)
-            .ok_or_else(|| format!("Skin `{skin_name}` không có bảng attachments."));
+            .ok_or_else(|| format!("Skin `{skin_name}` has no attachments map."));
     }
     if let Some(obj) = skins.as_object() {
         return obj
             .get(skin_name)
             .and_then(Value::as_object)
-            .ok_or_else(|| format!("Không tìm thấy skin `{skin_name}`."));
+            .ok_or_else(|| format!("Skin `{skin_name}` not found."));
     }
-    Err("Cấu trúc `skins` không hợp lệ.".to_owned())
+    Err("Invalid `skins` structure.".to_owned())
 }
 
 pub fn find_skin_attachments_mut<'a>(
@@ -480,16 +480,16 @@ pub fn find_skin_attachments_mut<'a>(
             let skin = arr
                 .iter_mut()
                 .find(|item| item.get("name").and_then(Value::as_str) == Some(skin_name))
-                .ok_or_else(|| format!("Không tìm thấy skin `{skin_name}`."))?;
+                .ok_or_else(|| format!("Skin `{skin_name}` not found."))?;
             skin.get_mut("attachments")
                 .and_then(Value::as_object_mut)
-                .ok_or_else(|| format!("Skin `{skin_name}` không có bảng attachments."))
+                .ok_or_else(|| format!("Skin `{skin_name}` has no attachments map."))
         }
         Value::Object(obj) => obj
             .get_mut(skin_name)
             .and_then(Value::as_object_mut)
-            .ok_or_else(|| format!("Không tìm thấy skin `{skin_name}`.")),
-        _ => Err("Cấu trúc `skins` không hợp lệ.".to_owned()),
+            .ok_or_else(|| format!("Skin `{skin_name}` not found.")),
+        _ => Err("Invalid `skins` structure.".to_owned()),
     }
 }
 
@@ -503,10 +503,10 @@ pub fn get_json_attachment<'a>(
     let slot_attachments = attachments
         .get(slot_name)
         .and_then(Value::as_object)
-        .ok_or_else(|| format!("Không tìm thấy slot `{slot_name}` trong skin `{skin_name}`."))?;
-    slot_attachments.get(attachment_name).ok_or_else(|| {
-        format!("Không tìm thấy attachment `{attachment_name}` trong slot `{slot_name}`.")
-    })
+        .ok_or_else(|| format!("Slot `{slot_name}` not found in skin `{skin_name}`."))?;
+    slot_attachments
+        .get(attachment_name)
+        .ok_or_else(|| format!("Attachment `{attachment_name}` not found in slot `{slot_name}`."))
 }
 
 pub fn get_json_attachment_mut<'a>(
@@ -519,10 +519,10 @@ pub fn get_json_attachment_mut<'a>(
     let slot_attachments = attachments
         .get_mut(slot_name)
         .and_then(Value::as_object_mut)
-        .ok_or_else(|| format!("Không tìm thấy slot `{slot_name}` trong skin `{skin_name}`."))?;
-    slot_attachments.get_mut(attachment_name).ok_or_else(|| {
-        format!("Không tìm thấy attachment `{attachment_name}` trong slot `{slot_name}`.")
-    })
+        .ok_or_else(|| format!("Slot `{slot_name}` not found in skin `{skin_name}`."))?;
+    slot_attachments
+        .get_mut(attachment_name)
+        .ok_or_else(|| format!("Attachment `{attachment_name}` not found in slot `{slot_name}`."))
 }
 
 /// Dispatch attachment auto-mesh validation & replacement cleanly for either 3.8 or 4.3.
@@ -536,12 +536,12 @@ pub fn validate_auto_mesh_target(
         "boundingbox" | "path" | "point" | "clipping" | "linkedmesh"
     ) {
         return Err(format!(
-            "Auto Mesh chỉ áp dụng cho Region hoặc Mesh (attachment hiện tại là `{att_type}`)."
+            "Auto Mesh only applies to Region or Mesh (current attachment is `{att_type}`)."
         ));
     }
     if att_type == "mesh" && auto_mesh::is_weighted_mesh_obj(obj) {
         return Err(format!(
-            "Attachment `{attachment_key}` là weighted mesh đang gắn trọng số bone; không thể ghi đè tự động bằng Auto Mesh."
+            "Attachment `{attachment_key}` is a weighted mesh with bone weights; cannot overwrite automatically with Auto Mesh."
         ));
     }
     Ok(effective_region_name(attachment_key, obj))
@@ -600,7 +600,7 @@ where
             .enumerate()
             .find(|(_, b)| b.get("name").and_then(Value::as_str) == Some(name))
         else {
-            return Err(format!("Không tìm thấy bone `{name}`."));
+            return Err(format!("Bone `{name}` not found."));
         };
         let parent = bone_obj
             .get("parent")
@@ -613,14 +613,14 @@ where
     };
     if has_children {
         return Err(format!(
-            "Không thể xóa `{name}` khi còn bone con; hãy xóa hoặc gán lại bone con trước."
+            "Cannot delete `{name}` while it still has child bones; delete or reparent child bones first."
         ));
     }
 
     let weighted_usages = find_weighted_mesh_usages_of_bone(doc, bone_idx);
     if !weighted_usages.is_empty() {
         return Err(format!(
-            "Không thể xóa bone `{name}` vì đang được sử dụng bởi weighted mesh: {}.",
+            "Cannot delete bone `{name}` because it is used by weighted mesh: {}.",
             weighted_usages.join(", ")
         ));
     }
@@ -630,14 +630,14 @@ where
             if slot.get("bone").and_then(Value::as_str) == Some(name) {
                 let Some(parent_name) = parent.as_ref() else {
                     return Err(format!(
-                        "Không thể xóa root bone `{name}` đang được slot `{}` sử dụng.",
+                        "Cannot delete root bone `{name}` while it is used by slot `{}`.",
                         slot.get("name")
                             .and_then(Value::as_str)
                             .unwrap_or("unknown")
                     ));
                 };
                 slot.as_object_mut()
-                    .ok_or_else(|| "Dữ liệu slot không hợp lệ.".to_owned())?
+                    .ok_or_else(|| "Invalid slot data.".to_owned())?
                     .insert("bone".to_owned(), Value::String(parent_name.clone()));
             }
         }
@@ -705,7 +705,7 @@ where
                 | "noScale"
                 | "noScaleOrReflection"
         ) {
-            return Err(format!("Chế độ Inherit/transform không hợp lệ: {mode}"));
+            return Err(format!("Invalid Inherit/transform mode: {mode}"));
         }
     }
     let normalized_color = if !clear_color {
@@ -725,23 +725,23 @@ where
             .ok_or_else(|| "JSON không có danh sách bones.".to_owned())?;
         if let Some(p) = parent.filter(|s| !s.is_empty()) {
             if p == bone_name {
-                return Err("Bone không thể làm parent của chính nó.".to_owned());
+                return Err("A bone cannot be its own parent.".to_owned());
             }
             if !bones
                 .iter()
                 .any(|b| b.get("name").and_then(Value::as_str) == Some(p))
             {
-                return Err(format!("Không tìm thấy parent bone `{p}`."));
+                return Err(format!("Parent bone `{p}` not found."));
             }
             let mut cur = Some(p.to_owned());
             let mut hops = 0usize;
             while let Some(name) = cur {
                 if name == bone_name {
-                    return Err("Không thể gán parent tạo vòng lặp phân cấp.".to_owned());
+                    return Err("Cannot assign parent that creates a hierarchy cycle.".to_owned());
                 }
                 hops += 1;
                 if hops > bones.len() + 1 {
-                    return Err("Phát hiện vòng lặp phân cấp bone hiện có.".to_owned());
+                    return Err("Existing bone hierarchy cycle detected.".to_owned());
                 }
                 cur = bones
                     .iter()
@@ -761,10 +761,10 @@ where
         let target = bones
             .iter_mut()
             .find(|b| b.get("name").and_then(Value::as_str) == Some(bone_name))
-            .ok_or_else(|| format!("Không tìm thấy bone `{bone_name}`."))?;
+            .ok_or_else(|| format!("Bone `{bone_name}` not found."))?;
         let obj = target
             .as_object_mut()
-            .ok_or_else(|| format!("Dữ liệu bone `{bone_name}` không hợp lệ."))?;
+            .ok_or_else(|| format!("Invalid data for bone `{bone_name}`."))?;
         if let Some(mode) = transform_mode {
             // Remove opposite version's legacy key so bone objects never carry conflicting keys.
             if inherit_key == "inherit" {
@@ -819,7 +819,7 @@ where
 {
     let trimmed = new_name.trim();
     if trimmed.is_empty() {
-        return Err("Tên bone không được để trống.".to_owned());
+        return Err("Bone name cannot be empty.".to_owned());
     }
     if trimmed == old_name {
         return Ok(());
@@ -833,7 +833,7 @@ where
             .iter()
             .any(|b| b.get("name").and_then(Value::as_str) == Some(trimmed))
         {
-            return Err(format!("Bone `{trimmed}` đã tồn tại."));
+            return Err(format!("Bone `{trimmed}` already exists."));
         }
         let mut found = false;
         for bone in bones.iter_mut() {
@@ -849,7 +849,7 @@ where
             }
         }
         if !found {
-            return Err(format!("Không tìm thấy bone `{old_name}`."));
+            return Err(format!("Bone `{old_name}` not found."));
         }
     }
     if let Some(slots) = doc.get_mut("slots").and_then(Value::as_array_mut) {
@@ -910,7 +910,7 @@ where
 {
     let trimmed = new_name.trim();
     if trimmed.is_empty() {
-        return Err("Tên attachment không được để trống.".to_owned());
+        return Err("Attachment name cannot be empty.".to_owned());
     }
     if trimmed == old_name {
         return Ok(());
@@ -920,17 +920,15 @@ where
         let slot_map = atts_map
             .get_mut(slot_name)
             .and_then(Value::as_object_mut)
-            .ok_or_else(|| {
-                format!("Không tìm thấy slot `{slot_name}` trong skin `{skin_name}`.")
-            })?;
+            .ok_or_else(|| format!("Slot `{slot_name}` not found in skin `{skin_name}`."))?;
         if slot_map.contains_key(trimmed) {
             return Err(format!(
-                "Attachment `{trimmed}` đã tồn tại trong slot `{slot_name}`."
+                "Attachment `{trimmed}` already exists in slot `{slot_name}`."
             ));
         }
         let mut att_val = slot_map
             .remove(old_name)
-            .ok_or_else(|| format!("Không tìm thấy attachment `{old_name}`."))?;
+            .ok_or_else(|| format!("Attachment `{old_name}` not found."))?;
         if let Some(obj) = att_val.as_object_mut() {
             if obj.get("path").is_none() {
                 let effective_path = effective_attachment_name(old_name, obj);
@@ -1009,7 +1007,7 @@ where
         let att = get_json_attachment_mut(doc, skin_name, slot_name, attachment_name)?;
         let obj = att
             .as_object_mut()
-            .ok_or_else(|| "Attachment không phải object hợp lệ.".to_owned())?;
+            .ok_or_else(|| "Attachment is not a valid object.".to_owned())?;
         let default_region_name = effective_attachment_name(attachment_name, obj);
         if clear_path {
             obj.remove("path");
@@ -1070,7 +1068,7 @@ where
             .map(|(sk, sl, ak)| format!("{sk}/{sl}/{ak}"))
             .collect();
         return Err(format!(
-            "Không thể xóa attachment `{attachment_name}` vì đang được linkedmesh tham chiếu: {}.",
+            "Cannot delete attachment `{attachment_name}` because it is referenced by linkedmesh: {}.",
             names.join(", ")
         ));
     }
@@ -1080,12 +1078,10 @@ where
         let slot_map = atts_map
             .get_mut(slot_name)
             .and_then(Value::as_object_mut)
-            .ok_or_else(|| {
-                format!("Không tìm thấy slot `{slot_name}` trong skin `{skin_name}`.")
-            })?;
+            .ok_or_else(|| format!("Slot `{slot_name}` not found in skin `{skin_name}`."))?;
         if slot_map.remove(attachment_name).is_none() {
             return Err(format!(
-                "Không tìm thấy attachment `{attachment_name}` trong slot `{slot_name}`."
+                "Attachment `{attachment_name}` not found in slot `{slot_name}`."
             ));
         }
     }
@@ -1117,7 +1113,7 @@ pub fn duplicate_attachment_shared(
     let slot_map = atts_map
         .get_mut(slot_name)
         .and_then(Value::as_object_mut)
-        .ok_or_else(|| format!("Không tìm thấy slot `{slot_name}` trong skin `{skin_name}`."))?;
+        .ok_or_else(|| format!("Slot `{slot_name}` not found in skin `{skin_name}`."))?;
     let mut copy_name = format!("{attachment_name}_copy");
     let mut idx = 2;
     while slot_map.contains_key(&copy_name) {

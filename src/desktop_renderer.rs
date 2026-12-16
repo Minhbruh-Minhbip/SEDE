@@ -397,7 +397,7 @@ impl GpuBackendContext {
                 force_fallback_adapter: false,
             }))
         })
-        .ok_or_else(|| format!("Không tìm thấy adapter hỗ trợ {}", api.display_name()))?;
+        .ok_or_else(|| format!("No adapter found supporting {}", api.display_name()))?;
 
         let info = adapter.get_info();
         let (device_type, is_hardware_gpu) = match info.device_type {
@@ -416,7 +416,7 @@ impl GpuBackendContext {
             },
             None,
         ))
-        .map_err(|e| format!("Không thể khởi tạo device {}: {e}", api.display_name()))?;
+        .map_err(|e| format!("Failed to initialize {} device: {e}", api.display_name()))?;
 
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Spine Batch Shader"),
@@ -666,7 +666,7 @@ impl GpuBackendContext {
         let mut groups = Vec::with_capacity(page_paths.len());
         for (idx, path) in page_paths.iter().enumerate() {
             let img = image::open(path)
-                .map_err(|e| format!("Không thể đọc texture {path}: {e}"))?
+                .map_err(|e| format!("Failed to read texture {path}: {e}"))?
                 .to_rgba8();
             let (w, h) = img.dimensions();
             let label = format!("Spine Page {idx}");
@@ -1140,7 +1140,7 @@ impl DesktopRendererState {
                 Ok(ctx) => {
                     let warning = if !errors.is_empty() {
                         Some(format!(
-                            "{} -> chuyển sang {}.",
+                            "{} -> fell back to {}.",
                             errors.join(" | "),
                             ctx.api.display_name()
                         ))
@@ -1165,7 +1165,7 @@ impl DesktopRendererState {
         }
         self.ctx = None;
         Err(format!(
-            "Không thể khởi tạo Vulkan hoặc OpenGL: {}",
+            "Failed to initialize Vulkan or OpenGL: {}",
             errors.join(" | ")
         ))
     }
@@ -1221,7 +1221,7 @@ impl DesktopRendererState {
         let ctx = self
             .ctx
             .as_mut()
-            .ok_or_else(|| "Desktop GPU renderer chưa được khởi tạo.".to_owned())?;
+            .ok_or_else(|| "Desktop GPU renderer is not initialized.".to_owned())?;
         ctx.sync_textures(page_paths)?;
         let (_, _, bytes) = ctx.render_rgba(
             width,

@@ -91,14 +91,14 @@ pub fn serve(cfg: WebServerConfig) -> Result<()> {
 fn bind_listener(host: &str, preferred_port: Option<u16>) -> Result<TcpListener> {
     if let Some(p) = preferred_port {
         return TcpListener::bind((host, p))
-            .with_context(|| format!("Không thể bind web server tại {host}:{p}"));
+            .with_context(|| format!("Failed to bind web server at {host}:{p}"));
     }
     for p in 8765..=8799 {
         if let Ok(l) = TcpListener::bind((host, p)) {
             return Ok(l);
         }
     }
-    TcpListener::bind((host, 0)).with_context(|| format!("Không thể bind web server tại {host}:0"))
+    TcpListener::bind((host, 0)).with_context(|| format!("Failed to bind web server at {host}:0"))
 }
 
 fn resolve_web_dir(explicit: Option<&Path>) -> Option<PathBuf> {
@@ -247,7 +247,7 @@ fn handle_connection(
                         write_json(
                             &mut stream,
                             400,
-                            &serde_json::json!({ "error": format!("JSON không hợp lệ: {e}") }),
+                            &serde_json::json!({ "error": format!("Invalid JSON: {e}") }),
                             keep_alive,
                         )?;
                     }
@@ -472,7 +472,7 @@ fn run_unix_dialog_fallback(mode: i32, default_name: &str) -> Result<Option<Vec<
         let out = std::process::Command::new("osascript")
             .args(["-e", script])
             .output()
-            .map_err(|e| format!("Không chạy được osascript: {e}"))?;
+            .map_err(|e| format!("Failed to run osascript: {e}"))?;
         if !out.status.success() {
             return Ok(None);
         }
@@ -500,7 +500,7 @@ fn run_unix_dialog_fallback(mode: i32, default_name: &str) -> Result<Option<Vec<
         }
         let out = cmd
             .output()
-            .map_err(|e| format!("Không mở được zenity dialog: {e}"))?;
+            .map_err(|e| format!("Failed to open zenity dialog: {e}"))?;
         if !out.status.success() {
             return Ok(None);
         }
@@ -540,7 +540,7 @@ fn run_open_dialog(opts: OpenDialogRequest) -> Result<serde_json::Value, String>
         })
     })
     .join()
-    .map_err(|_| "Không mở được hộp thoại chọn file/thư mục.".to_owned())?
+    .map_err(|_| "Failed to open file/folder dialog.".to_owned())?
 }
 
 fn run_save_dialog(opts: SaveDialogRequest) -> Result<serde_json::Value, String> {
@@ -560,7 +560,7 @@ fn run_save_dialog(opts: SaveDialogRequest) -> Result<serde_json::Value, String>
         })
     })
     .join()
-    .map_err(|_| "Không mở được hộp thoại lưu file.".to_owned())?
+    .map_err(|_| "Failed to open save file dialog.".to_owned())?
 }
 
 fn load_static_asset(name: &str, web_dir: Option<&Path>) -> Option<(Vec<u8>, &'static str)> {
