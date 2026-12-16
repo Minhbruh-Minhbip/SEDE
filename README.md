@@ -66,5 +66,5 @@ target/
 
 | Output | Description |
 |---|---|
-| `target/debug/spine_toolkit_gui.exe` | GUI |
+| `target/debug/sede_gui.exe` | GUI |
 | `target/debug/web/` | Web |
