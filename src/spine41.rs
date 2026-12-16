@@ -203,6 +203,13 @@ mod tests {
     #[test]
     fn runtime_loads_renders_and_binary_roundtrips_all_repository_41_binaries() -> Result<()> {
         let fixture_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("4.1.x export data test");
+        if !fixture_root.is_dir() {
+            eprintln!(
+                "Skipping private Spine 4.1 runtime corpus check: fixture directory is absent ({})",
+                fixture_root.display()
+            );
+            return Ok(());
+        }
         let mut skeletons = Vec::new();
         collect_files_with_ext(&fixture_root, "skel", &mut skeletons)?;
         assert_eq!(
@@ -341,6 +348,13 @@ mod tests {
     #[test]
     fn recognizes_and_loads_all_41_json_and_skel_fixtures() -> Result<()> {
         let fixture_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("4.1.x export data test");
+        if !fixture_root.is_dir() {
+            eprintln!(
+                "Skipping private Spine 4.1 schema corpus check: fixture directory is absent ({})",
+                fixture_root.display()
+            );
+            return Ok(());
+        }
         let mut jsons = Vec::new();
         collect_files_with_ext(&fixture_root, "json", &mut jsons)?;
         assert_eq!(

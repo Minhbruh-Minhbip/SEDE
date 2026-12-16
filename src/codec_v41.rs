@@ -4305,8 +4305,22 @@ mod tests {
     #[test]
     fn pure_rust_41_roundtrips_all_27_repository_41_binaries() {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("4.1.x export data test");
+        if !root.is_dir() {
+            eprintln!(
+                "Skipping private Spine 4.1 corpus check: fixture directory is absent ({})",
+                root.display()
+            );
+            return;
+        }
         let mut files = Vec::new();
         collect_skel_files(&root, &mut files);
+        if files.is_empty() {
+            eprintln!(
+                "Skipping private Spine 4.1 corpus check: no .skel fixtures found under {}",
+                root.display()
+            );
+            return;
+        }
         assert_eq!(files.len(), 27);
 
         for skel in files {
