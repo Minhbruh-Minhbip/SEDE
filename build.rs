@@ -60,7 +60,7 @@ fn generate_web_build(manifest_dir: &Path) {
         outputs.push(profile_dir.join("web"));
     }
 
-    let launch_bat = b"@echo off\r\nset SCRIPT_DIR=%~dp0\r\nif exist \"%SCRIPT_DIR%..\\spine_toolkit_web.exe\" (\r\n  \"%SCRIPT_DIR%..\\spine_toolkit_web.exe\" --web-dir \"%SCRIPT_DIR%\" %*\r\n  exit /b %errorlevel%\r\n)\r\nif exist \"%SCRIPT_DIR%..\\spine_toolkit_gui.exe\" (\r\n  \"%SCRIPT_DIR%..\\spine_toolkit_gui.exe\" --web --web-dir \"%SCRIPT_DIR%\" %*\r\n  exit /b %errorlevel%\r\n)\r\nif exist \"%SCRIPT_DIR%..\\target\\debug\\spine_toolkit_web.exe\" (\r\n  \"%SCRIPT_DIR%..\\target\\debug\\spine_toolkit_web.exe\" --web-dir \"%SCRIPT_DIR%\" %*\r\n  exit /b %errorlevel%\r\n)\r\npython -m http.server 8765 --directory \"%SCRIPT_DIR%\"\r\n";
+    let launch_bat = b"@echo off\r\nset SCRIPT_DIR=%~dp0\r\nif exist \"%SCRIPT_DIR%..\\sede_web.exe\" (\r\n  \"%SCRIPT_DIR%..\\sede_web.exe\" --web-dir \"%SCRIPT_DIR%\" %*\r\n  exit /b %errorlevel%\r\n)\r\nif exist \"%SCRIPT_DIR%..\\sede_gui.exe\" (\r\n  \"%SCRIPT_DIR%..\\sede_gui.exe\" --web --web-dir \"%SCRIPT_DIR%\" %*\r\n  exit /b %errorlevel%\r\n)\r\nif exist \"%SCRIPT_DIR%..\\target\\debug\\sede_web.exe\" (\r\n  \"%SCRIPT_DIR%..\\target\\debug\\sede_web.exe\" --web-dir \"%SCRIPT_DIR%\" %*\r\n  exit /b %errorlevel%\r\n)\r\npython -m http.server 8765 --directory \"%SCRIPT_DIR%\"\r\n";
 
     for name in &files {
         let src = gui_dir.join(name);
