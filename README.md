@@ -9,7 +9,7 @@ The project aims to restore editable Spine Project from the following export for
 - `.atlas` - Texture atlas data.
 - `.png` - Texture data.
 
-SEDE leverages the existing [Spine Runtimes](https://github.com/EsotericSoftware/spine-runtimes) developed by [Esoteric Software](https://github.com/EsotericSoftware) to build own interpret and process exported data, making it possible to reconstruct Spine project resources from runtime-compatible exports.
+SEDE leverages the existing [Spine Runtimes](https://github.com/EsotericSoftware/spine-runtimes) developed by [Esoteric Software](https://github.com/EsotericSoftware) to build own rust runtime to interpret and process exported data, making it possible to reconstruct Spine project resources from runtime-compatible exports.
 
 ## Supported Spine Export Data Version (will be updated soon)
 - 4.3.26
