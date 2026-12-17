@@ -70,7 +70,7 @@ target/
 | `target/debug/sede_gui.exe` | GUI |
 | `target/debug/web/` | Web |
 
-## Release
+## Release:
 ```text
 target/
 └── release/
