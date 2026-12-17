@@ -57,10 +57,11 @@ Cargo will automatically compile the required dependencies and launch the applic
 
 After a successful build, the generated files will be located in:
 
+## Dev:
 ```text
 target/
 └── debug/
-    ├── spine_toolkit_gui.exe
+    ├── sede_gui.exe
     └── web/
 ```
 
@@ -68,3 +69,16 @@ target/
 |---|---|
 | `target/debug/sede_gui.exe` | GUI |
 | `target/debug/web/` | Web |
+
+## Release
+```text
+target/
+└── release/
+    ├── sede_gui.exe
+    └── web/
+```
+
+| Output | Description |
+|---|---|
+| `target/release/sede_gui.exe` | GUI |
+| `target/release/web/` | Web |
