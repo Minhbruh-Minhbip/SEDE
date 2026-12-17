@@ -3,7 +3,7 @@ name = "sede"
 version = "0.0.2"
 edition = "2021"
 description = "Spine Export Data Editor"
-license = "MIT"
+license = "LICENSE"
 build = "build.rs"
 
 # --- Runtime dependencies ---
