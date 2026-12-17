@@ -1,7 +1,7 @@
 
 # ![Icon](https://github.com/Minhbruh-Minhbip/SEDE/blob/rust-source/icons/icon.ico) SEDE - Spine Export Data Editor
 
-**SEDE (Spine Export Data Editor)** is an open-source Rust project designed to reconstruct Spine Projects from Spine Export Data.
+**SEDE (Spine Export Data Editor)** is a source-available Rust project designed to reconstruct Spine Projects from Spine Export Data.
 
 The project aims to restore editable Spine Project from the following export formats:
 
@@ -9,7 +9,7 @@ The project aims to restore editable Spine Project from the following export for
 - `.atlas` - Texture atlas data.
 - `.png` - Texture data.
 
-SEDE leverages the existing [Spine Runtimes](https://github.com/EsotericSoftware/spine-runtimes) developed by [Esoteric Software](https://github.com/EsotericSoftware) to build own interpret and process exported data, making it possible to reconstruct Spine project resources from runtime-compatible exports.
+SEDE implements a custom [Rust](https://rust-lang.org/tools/install/) parser and runtime to interpret and process Spine export data, making it possible to reconstruct editable Spine project resources from runtime-compatible exports.
 
 ## Supported Spine Export Data Version (will be updated soon)
 - 4.3.26
@@ -48,7 +48,7 @@ Build and run the GUI application using Cargo:
 # Release build
 cargo run --release --features gui,custom-protocol --bin sede_gui
 # Or dev build
-cargo run --features gui --bin spine_toolkit_gui
+cargo run --features gui --bin sede_gui
 ```
 
 Cargo will automatically compile the required dependencies and launch the application.
@@ -57,10 +57,11 @@ Cargo will automatically compile the required dependencies and launch the applic
 
 After a successful build, the generated files will be located in:
 
+## Dev:
 ```text
 target/
 └── debug/
-    ├── spine_toolkit_gui.exe
+    ├── sede_gui.exe
     └── web/
 ```
 
@@ -68,3 +69,16 @@ target/
 |---|---|
 | `target/debug/sede_gui.exe` | GUI |
 | `target/debug/web/` | Web |
+
+## Release:
+```text
+target/
+└── release/
+    ├── sede_gui.exe
+    └── web/
+```
+
+| Output | Description |
+|---|---|
+| `target/release/sede_gui.exe` | GUI |
+| `target/release/web/` | Web |
