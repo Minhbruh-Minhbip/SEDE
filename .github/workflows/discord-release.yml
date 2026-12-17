@@ -1,64 +1,274 @@
-name: SEDE Release Messenger
+name: Build, Release & Notify
 
 on:
+  push:
+    tags:
+      - 'v*' # Tự động build, tạo Release & báo Discord khi push tag v*
   release:
-    types: [published]
-
+    types: [published] # Tự động báo Discord nếu bạn tạo Draft rồi Publish thủ công (sau khi SignPath ký)
   workflow_dispatch:
     inputs:
-      version:
-        description: "Version to preview (e.g. v1.0.0)"
-        required: true
-        default: "v1.0.0"
+      tag_name:
+        description: 'Version label (e.g. v0.0.2)'
+        required: false
+        default: ''
+      draft:
+        description: 'Create GitHub Release as draft (when run on a tag)'
+        type: boolean
+        required: false
+        default: false
+      notify_discord_preview:
+        description: 'Send a [PREVIEW] notification to Discord'
+        type: boolean
+        required: false
+        default: false
       release_notes:
-        description: "Release notes"
-        required: true
-        default: "New features and bug fixes."
-      author:
-        description: "Release author"
-        required: true
-        default: "developer"
+        description: 'Release notes (used for Discord preview)'
+        required: false
+        default: 'New features and bug fixes.'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
 
 jobs:
-  notify:
+  build-windows:
+    name: Build & Package Windows (x64)
+    if: github.event_name != 'release'
+    runs-on: windows-latest
+    outputs:
+      is_tag: ${{ steps.meta.outputs.is_tag }}
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Resolve release metadata
+        id: meta
+        shell: pwsh
+        run: |
+          $isTag = "${{ github.ref }}".StartsWith("refs/tags/")
+          $tag = if ($isTag) {
+            "${{ github.ref_name }}"
+          } elseif ("${{ inputs.tag_name }}".Trim() -ne "") {
+            "${{ inputs.tag_name }}".Trim()
+          } else {
+            "v0.0.0-dev.${{ github.run_number }}"
+          }
+
+          $cleanVersion = $tag.TrimStart('v')
+          $isPrerelease = $isTag -and ($tag -match '-')
+
+          if ($isTag) {
+            $cargoToml = Get-Content "Cargo.toml" -Raw
+            if ($cargoToml -match '(?m)^version\s*=\s*"([^"]+)"') {
+              $crateVersion = $Matches[1]
+              if ($cleanVersion.Split('-')[0] -ne $crateVersion) {
+                Write-Warning "Git tag ($tag) does not match Cargo.toml version ($crateVersion)."
+              }
+            }
+          }
+
+          "is_tag=$isTag" >> $env:GITHUB_OUTPUT
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+          "version=$cleanVersion" >> $env:GITHUB_OUTPUT
+          "is_prerelease=$isPrerelease" >> $env:GITHUB_OUTPUT
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc, wasm32-unknown-unknown
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: release-windows
+
+      - name: Build Rust Wasm Core (`spine_toolkit.wasm`)
+        shell: pwsh
+        run: ./scripts/build-wasm.ps1 -TargetDir target
+
+      - name: Build SEDE Release Binaries (GUI, CLI, Web)
+        run: cargo build --release --features gui,custom-protocol --bins
+
+      - name: Smoke test CLI & verify build outputs
+        shell: pwsh
+        run: |
+          $requiredFiles = @(
+            "target/release/sede_gui.exe",
+            "target/release/sede_cli.exe",
+            "target/release/sede_web.exe",
+            "target/release/web/index.html",
+            "target/release/web/spine_toolkit.wasm"
+          )
+          foreach ($f in $requiredFiles) {
+            if (-not (Test-Path $f)) {
+              throw "Missing expected release output: $f"
+            }
+          }
+          ./target/release/sede_cli.exe --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Package executables, portable bundle & SHA-256 checksums
+        shell: pwsh
+        run: |
+          $ver = "${{ steps.meta.outputs.version }}"
+          $outDir = "release-assets"
+          $bundleDir = "release-bundle/SEDE-$ver-windows-x64"
+
+          New-Item -ItemType Directory -Force -Path $outDir, $bundleDir | Out-Null
+
+          # 1. File .exe đơn lẻ cho GUI (giữ tên chuẩn cho SignPath & tải nhanh)
+          Copy-Item "target/release/sede_gui.exe" "$outDir/sede_gui-windows-x64.exe"
+
+          # 2. Gói Portable ZIP đầy đủ (GUI + CLI + Web server + static web/wasm + LICENSE)
+          Copy-Item "target/release/sede_gui.exe" "$bundleDir/"
+          Copy-Item "target/release/sede_cli.exe" "$bundleDir/"
+          Copy-Item "target/release/sede_web.exe" "$bundleDir/"
+          Copy-Item "target/release/web" "$bundleDir/web" -Recurse
+          Copy-Item "LICENSE", "README.md" "$bundleDir/"
+
+          $zipPath = "$outDir/SEDE-$ver-windows-x64-portable.zip"
+          Compress-Archive -Path "$bundleDir/*" -DestinationPath $zipPath -CompressionLevel Optimal
+
+          # 3. Tạo SHA256SUMS.txt chuẩn UTF-8 (không BOM) và LF (\n)
+          $filesToHash = @(
+            "sede_gui-windows-x64.exe",
+            "SEDE-$ver-windows-x64-portable.zip"
+          )
+          $lines = foreach ($name in $filesToHash) {
+            $hash = (Get-FileHash "$outDir/$name" -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $name"
+          }
+          $checksumText = ($lines -join "`n") + "`n"
+          $absOutDir = (Resolve-Path $outDir).Path
+          [System.IO.File]::WriteAllText(
+            (Join-Path $absOutDir "SHA256SUMS.txt"),
+            $checksumText,
+            [System.Text.UTF8Encoding]::new($false)
+          )
+          Get-Content "$outDir/SHA256SUMS.txt"
+
+      - name: Upload Unsigned Artifact (Ready for SignPath)
+        uses: actions/upload-artifact@v4
+        with:
+          name: sede-windows-unsigned
+          path: release-assets/sede_gui-windows-x64.exe
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload Portable Bundle Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: sede-windows-portable
+          path: |
+            release-assets/SEDE-*-windows-x64-portable.zip
+            release-assets/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Create GitHub Release
+        if: steps.meta.outputs.is_tag == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            release-assets/sede_gui-windows-x64.exe
+            release-assets/SEDE-*-windows-x64-portable.zip
+            release-assets/SHA256SUMS.txt
+          draft: ${{ inputs.draft == true }}
+          prerelease: ${{ steps.meta.outputs.is_prerelease == 'true' }}
+          make_latest: ${{ steps.meta.outputs.is_prerelease != 'true' }}
+          fail_on_unmatched_files: true
+          generate_release_notes: true
+
+  notify-discord:
+    name: Send Discord Release Notification
+    needs: build-windows
     runs-on: ubuntu-latest
+    if: >-
+      always() && (
+        (github.event_name == 'release' && !github.event.release.draft) ||
+        (needs.build-windows.result == 'success' && (
+          (needs.build-windows.outputs.is_tag == 'true' && inputs.draft != true) ||
+          (github.event_name == 'workflow_dispatch' && inputs.notify_discord_preview == true)
+        ))
+      )
 
     steps:
       - name: Prepare Release Information
         id: release
         env:
           EVENT_NAME: ${{ github.event_name }}
-          INPUT_VERSION: ${{ inputs.version }}
+          IS_TAG: ${{ needs.build-windows.outputs.is_tag }}
+          BUILD_TAG: ${{ needs.build-windows.outputs.tag }}
+          IS_PRERELEASE: ${{ needs.build-windows.outputs.is_prerelease }}
           INPUT_NOTES: ${{ inputs.release_notes }}
-          INPUT_AUTHOR: ${{ inputs.author }}
+          GITHUB_ACTOR: ${{ github.actor }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_NAME: ${{ github.event.release.name }}
           RELEASE_TAG: ${{ github.event.release.tag_name }}
           RELEASE_BODY: ${{ github.event.release.body }}
           RELEASE_AUTHOR: ${{ github.event.release.author.login }}
           RELEASE_URL: ${{ github.event.release.html_url }}
+          RELEASE_PRERELEASE: ${{ github.event.release.prerelease }}
           REPOSITORY: ${{ github.repository }}
         run: |
-          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
-            CLEAN_VERSION="${INPUT_VERSION#v}"
-            TAG_VERSION="v${CLEAN_VERSION}"
-            echo "version=$TAG_VERSION" >> "$GITHUB_OUTPUT"
-            echo "author=$INPUT_AUTHOR" >> "$GITHUB_OUTPUT"
-            echo "url=https://github.com/$REPOSITORY/releases/tag/$TAG_VERSION" >> "$GITHUB_OUTPUT"
-            echo "is_preview=true" >> "$GITHUB_OUTPUT"
-            echo "notes<<EOF" >> "$GITHUB_OUTPUT"
-            echo "$INPUT_NOTES" >> "$GITHUB_OUTPUT"
-            echo "EOF" >> "$GITHUB_OUTPUT"
-          else
+          if [ "$EVENT_NAME" = "release" ]; then
+            VERSION="$RELEASE_TAG"
             TITLE_TEXT="${RELEASE_NAME:-$RELEASE_TAG}"
-            echo "version=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
-            echo "release_title=$TITLE_TEXT" >> "$GITHUB_OUTPUT"
-            echo "author=$RELEASE_AUTHOR" >> "$GITHUB_OUTPUT"
-            echo "url=$RELEASE_URL" >> "$GITHUB_OUTPUT"
-            echo "is_preview=false" >> "$GITHUB_OUTPUT"
-            echo "notes<<EOF" >> "$GITHUB_OUTPUT"
-            echo "$RELEASE_BODY" >> "$GITHUB_OUTPUT"
-            echo "EOF" >> "$GITHUB_OUTPUT"
+            AUTHOR="${RELEASE_AUTHOR:-$GITHUB_ACTOR}"
+            URL="$RELEASE_URL"
+            NOTES="$RELEASE_BODY"
+            IS_PREVIEW="false"
+            IS_PRE="${RELEASE_PRERELEASE:-false}"
+          elif [ "$IS_TAG" = "true" ]; then
+            VERSION="$BUILD_TAG"
+            IS_PREVIEW="false"
+            IS_PRE="$IS_PRERELEASE"
+            RESP=$(curl -fsSL \
+              -H "Accept: application/vnd.github+json" \
+              -H "Authorization: Bearer $GITHUB_TOKEN" \
+              "https://api.github.com/repos/$REPOSITORY/releases/tags/$VERSION" || true)
+            TITLE_TEXT=$(echo "$RESP" | jq -r '.name // empty')
+            NOTES=$(echo "$RESP" | jq -r '.body // empty')
+            URL=$(echo "$RESP" | jq -r '.html_url // empty')
+            AUTHOR=$(echo "$RESP" | jq -r '.author.login // empty')
+            TITLE_TEXT="${TITLE_TEXT:-$VERSION}"
+            URL="${URL:-https://github.com/$REPOSITORY/releases/tag/$VERSION}"
+            AUTHOR="${AUTHOR:-$GITHUB_ACTOR}"
+          else
+            CLEAN_VERSION="${BUILD_TAG#v}"
+            VERSION="v${CLEAN_VERSION}"
+            TITLE_TEXT="$VERSION"
+            AUTHOR="$GITHUB_ACTOR"
+            URL="https://github.com/$REPOSITORY/releases/tag/$VERSION"
+            NOTES="$INPUT_NOTES"
+            IS_PREVIEW="true"
+            IS_PRE="false"
           fi
+
+          {
+            echo "version=$VERSION"
+            echo "release_title=$TITLE_TEXT"
+            echo "author=$AUTHOR"
+            echo "url=$URL"
+            echo "is_preview=$IS_PREVIEW"
+            echo "is_prerelease=$IS_PRE"
+            echo "notes<<__EOF_NOTES__"
+            printf '%s\n' "$NOTES"
+            echo "__EOF_NOTES__"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Send Discord Notification
         env:
@@ -69,8 +279,14 @@ jobs:
           RELEASE_URL: ${{ steps.release.outputs.url }}
           RELEASE_NOTES: ${{ steps.release.outputs.notes }}
           IS_PREVIEW: ${{ steps.release.outputs.is_preview }}
+          IS_PRERELEASE: ${{ steps.release.outputs.is_prerelease }}
           REPOSITORY: ${{ github.repository }}
         run: |
+          if [ -z "${SEDE_RELEASES_MESSENGER:-}" ]; then
+            echo "SEDE_RELEASES_MESSENGER secret is not configured; skipping Discord notification."
+            exit 0
+          fi
+
           NOW_ISO=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
 
           jq -n \
@@ -81,6 +297,7 @@ jobs:
             --arg url "$RELEASE_URL" \
             --arg notes "$RELEASE_NOTES" \
             --arg is_preview "$IS_PREVIEW" \
+            --arg is_prerelease "$IS_PRERELEASE" \
             --arg timestamp "$NOW_ISO" \
             '
             def formatted_notes:
@@ -97,12 +314,19 @@ jobs:
                 title: (
                   if $is_preview == "true" then
                     "🧪 [PREVIEW] " + $repo + " (" + $version + ")"
+                  elif $is_prerelease == "true" then
+                    "🚧 [PRE-RELEASE] " + $repo + " — " + (if $release_title != "" then $release_title else $version end)
                   else
                     "🚀 " + $repo + " — " + (if $release_title != "" then $release_title else $version end)
                   end
                 ),
                 url: $url,
-                color: (if $is_preview == "true" then 16761095 else 5763719 end),
+                color: (
+                  if $is_preview == "true" then 16761095
+                  elif $is_prerelease == "true" then 15105570
+                  else 5763719
+                  end
+                ),
                 description: ("### 📋 Release Notes\n" + formatted_notes),
                 fields: [
                   {
@@ -125,6 +349,8 @@ jobs:
                   text: (
                     if $is_preview == "true" then
                       "SEDE Releases Messenger • Manual Preview"
+                    elif $is_prerelease == "true" then
+                      "SEDE Releases Messenger • Pre-release"
                     else
                       "SEDE Releases Messenger • Published Release"
                     end
