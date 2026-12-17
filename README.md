@@ -82,3 +82,16 @@ target/
 |---|---|
 | `target/release/sede_gui.exe` | GUI |
 | `target/release/web/` | Web |
+
+## Release:
+```text
+target/
+└── release/
+    ├── sede_gui.exe
+    └── web/
+```
+
+| Output | Description |
+|---|---|
+| `target/release/sede_gui.exe` | GUI |
+| `target/release/web/` | Web |
