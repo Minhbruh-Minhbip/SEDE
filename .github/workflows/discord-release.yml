@@ -3,13 +3,17 @@ name: Build, Release & Notify
 on:
   push:
     tags:
-      - 'v*' # Tự động build, tạo Release & báo Discord khi push tag v*
+      - 'v*'
   release:
-    types: [published] # Tự động báo Discord nếu bạn tạo Draft rồi Publish thủ công (sau khi SignPath ký)
+    types: [published]
   workflow_dispatch:
     inputs:
       tag_name:
         description: 'Version label (e.g. v0.0.2)'
+        required: false
+        default: ''
+      prev_tag:
+        description: 'Previous tag for Full Changelog compare (auto-detected if empty)'
         required: false
         default: ''
       draft:
@@ -22,10 +26,14 @@ on:
         type: boolean
         required: false
         default: false
-      release_notes:
-        description: 'Release notes (used for Discord preview)'
+      whats_new:
+        description: "What's New content (auto-generated from git commits if empty)"
         required: false
-        default: 'New features and bug fixes.'
+        default: ''
+      known_bugs:
+        description: 'Known Bugs content (reads .github/KNOWN_BUGS.md if empty)'
+        required: false
+        default: ''
 
 permissions:
   contents: write
@@ -45,19 +53,24 @@ jobs:
     outputs:
       is_tag: ${{ steps.meta.outputs.is_tag }}
       tag: ${{ steps.meta.outputs.tag }}
+      prev_tag: ${{ steps.meta.outputs.prev_tag }}
       version: ${{ steps.meta.outputs.version }}
       is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
+      release_title: ${{ steps.meta.outputs.release_title }}
+      release_body: ${{ steps.meta.outputs.release_body }}
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
+          fetch-depth: 0
           submodules: recursive
 
-      - name: Resolve release metadata
+      - name: Resolve release metadata & generate Release Notes
         id: meta
         shell: pwsh
         run: |
+          $repo = "${{ github.repository }}"
           $isTag = "${{ github.ref }}".StartsWith("refs/tags/")
           $tag = if ($isTag) {
             "${{ github.ref_name }}"
@@ -80,10 +93,89 @@ jobs:
             }
           }
 
-          "is_tag=$isTag" >> $env:GITHUB_OUTPUT
-          "tag=$tag" >> $env:GITHUB_OUTPUT
-          "version=$cleanVersion" >> $env:GITHUB_OUTPUT
-          "is_prerelease=$isPrerelease" >> $env:GITHUB_OUTPUT
+          # Tìm tag phiên bản trước
+          $prevTag = "${{ inputs.prev_tag }}".Trim()
+          if ($prevTag -eq "" -and $isTag) {
+            $prevTag = (git describe --tags --abbrev=0 --match "v*" "$tag^" 2>$null | Select-Object -First 1)
+            $global:LASTEXITCODE = 0
+          }
+          if ($prevTag -eq "") {
+            $prevTag = (git tag -l "v*" --sort=-v:refname | Where-Object { $_ -ne $tag } | Select-Object -First 1)
+            $global:LASTEXITCODE = 0
+          }
+          if ($null -eq $prevTag) { $prevTag = "" } else { $prevTag = $prevTag.Trim() }
+
+          # Nội dung What's New
+          $whatsNew = "${{ inputs.whats_new }}".Trim()
+          if ($whatsNew -eq "") {
+            $logLines = if ($prevTag -ne "") {
+              git log "$prevTag..HEAD" --no-merges --pretty=format:"- %s (%h)" 2>$null
+            } else {
+              git log -n 20 --no-merges --pretty=format:"- %s (%h)" 2>$null
+            }
+            $global:LASTEXITCODE = 0
+            if ($logLines) {
+              $whatsNew = ($logLines -join "`n").Trim()
+            } else {
+              $whatsNew = "- Maintenance and stability improvements."
+            }
+          }
+
+          # Nội dung Known Bugs (ưu tiên input -> file .github/KNOWN_BUGS.md -> mặc định)
+          $knownBugs = "${{ inputs.known_bugs }}".Trim()
+          if ($knownBugs -eq "" -and (Test-Path ".github/KNOWN_BUGS.md")) {
+            $fileBugs = (Get-Content ".github/KNOWN_BUGS.md" -Raw).Trim()
+            if ($fileBugs -ne "") {
+              $knownBugs = $fileBugs
+            }
+          }
+          if ($knownBugs -eq "") {
+            $knownBugs = "- No known critical bugs at this time."
+          }
+
+          # Dòng Full Changelog theo đúng mẫu
+          $changelogLine = if ($prevTag -ne "") {
+            "# **Full Changelog**: [**Compare $tag with $prevTag**](https://github.com/$repo/compare/$prevTag...$tag)"
+          } else {
+            "# **Full Changelog**: [**View Commits for $tag**](https://github.com/$repo/commits/$tag)"
+          }
+
+          $releaseTitle = "Spine Export Data Editor GUI $tag"
+          $releaseBody = @"
+          # What's New:
+          $whatsNew
+
+          # Known Bugs:
+          $knownBugs
+
+          $changelogLine
+          "@.Trim()
+
+          # Ghi ra file để action-gh-release sử dụng
+          New-Item -ItemType Directory -Force -Path "release-assets" | Out-Null
+          $absBodyPath = Join-Path (Resolve-Path "release-assets").Path "RELEASE_BODY.md"
+          [System.IO.File]::WriteAllText(
+            $absBodyPath,
+            ($releaseBody -replace "`r`n", "`n") + "`n",
+            [System.Text.UTF8Encoding]::new($false)
+          )
+
+          # Xuất outputs (chuẩn lowercase cho boolean)
+          $eof = "__EOF_BODY_$([guid]::NewGuid().ToString('N'))__"
+          @(
+            "is_tag=$($isTag.ToString().ToLowerInvariant())"
+            "tag=$tag"
+            "prev_tag=$prevTag"
+            "version=$cleanVersion"
+            "is_prerelease=$($isPrerelease.ToString().ToLowerInvariant())"
+            "release_title=$releaseTitle"
+            "release_body<<$eof"
+            ($releaseBody -replace "`r`n", "`n")
+            $eof
+          ) | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+          Write-Host "=== Release Title: $releaseTitle ==="
+          Get-Content $absBodyPath
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -182,6 +274,8 @@ jobs:
         if: steps.meta.outputs.is_tag == 'true'
         uses: softprops/action-gh-release@v2
         with:
+          name: ${{ steps.meta.outputs.release_title }}
+          body_path: release-assets/RELEASE_BODY.md
           files: |
             release-assets/sede_gui-windows-x64.exe
             release-assets/SEDE-*-windows-x64-portable.zip
@@ -190,7 +284,7 @@ jobs:
           prerelease: ${{ steps.meta.outputs.is_prerelease == 'true' }}
           make_latest: ${{ steps.meta.outputs.is_prerelease != 'true' }}
           fail_on_unmatched_files: true
-          generate_release_notes: true
+          generate_release_notes: false
 
   notify-discord:
     name: Send Discord Release Notification
@@ -198,10 +292,13 @@ jobs:
     runs-on: ubuntu-latest
     if: >-
       always() && (
-        (github.event_name == 'release' && !github.event.release.draft) ||
+        (github.event_name == 'release' && github.event.release.draft == false) ||
         (needs.build-windows.result == 'success' && (
-          (needs.build-windows.outputs.is_tag == 'true' && inputs.draft != true) ||
-          (github.event_name == 'workflow_dispatch' && inputs.notify_discord_preview == true)
+          (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')) ||
+          (github.event_name == 'workflow_dispatch' && (
+            (startsWith(github.ref, 'refs/tags/') && inputs.draft != true) ||
+            inputs.notify_discord_preview == true
+          ))
         ))
       )
 
@@ -212,8 +309,9 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           IS_TAG: ${{ needs.build-windows.outputs.is_tag }}
           BUILD_TAG: ${{ needs.build-windows.outputs.tag }}
+          BUILD_TITLE: ${{ needs.build-windows.outputs.release_title }}
+          BUILD_BODY: ${{ needs.build-windows.outputs.release_body }}
           IS_PRERELEASE: ${{ needs.build-windows.outputs.is_prerelease }}
-          INPUT_NOTES: ${{ inputs.release_notes }}
           GITHUB_ACTOR: ${{ github.actor }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_NAME: ${{ github.event.release.name }}
@@ -226,7 +324,7 @@ jobs:
         run: |
           if [ "$EVENT_NAME" = "release" ]; then
             VERSION="$RELEASE_TAG"
-            TITLE_TEXT="${RELEASE_NAME:-$RELEASE_TAG}"
+            TITLE_TEXT="${RELEASE_NAME:-Spine Export Data Editor GUI $RELEASE_TAG}"
             AUTHOR="${RELEASE_AUTHOR:-$GITHUB_ACTOR}"
             URL="$RELEASE_URL"
             NOTES="$RELEASE_BODY"
@@ -244,16 +342,16 @@ jobs:
             NOTES=$(echo "$RESP" | jq -r '.body // empty')
             URL=$(echo "$RESP" | jq -r '.html_url // empty')
             AUTHOR=$(echo "$RESP" | jq -r '.author.login // empty')
-            TITLE_TEXT="${TITLE_TEXT:-$VERSION}"
+            TITLE_TEXT="${TITLE_TEXT:-$BUILD_TITLE}"
+            NOTES="${NOTES:-$BUILD_BODY}"
             URL="${URL:-https://github.com/$REPOSITORY/releases/tag/$VERSION}"
             AUTHOR="${AUTHOR:-$GITHUB_ACTOR}"
           else
-            CLEAN_VERSION="${BUILD_TAG#v}"
-            VERSION="v${CLEAN_VERSION}"
-            TITLE_TEXT="$VERSION"
+            VERSION="$BUILD_TAG"
+            TITLE_TEXT="$BUILD_TITLE"
             AUTHOR="$GITHUB_ACTOR"
             URL="https://github.com/$REPOSITORY/releases/tag/$VERSION"
-            NOTES="$INPUT_NOTES"
+            NOTES="$BUILD_BODY"
             IS_PREVIEW="true"
             IS_PRE="false"
           fi
@@ -280,7 +378,6 @@ jobs:
           RELEASE_NOTES: ${{ steps.release.outputs.notes }}
           IS_PREVIEW: ${{ steps.release.outputs.is_preview }}
           IS_PRERELEASE: ${{ steps.release.outputs.is_prerelease }}
-          REPOSITORY: ${{ github.repository }}
         run: |
           if [ -z "${SEDE_RELEASES_MESSENGER:-}" ]; then
             echo "SEDE_RELEASES_MESSENGER secret is not configured; skipping Discord notification."
@@ -290,7 +387,6 @@ jobs:
           NOW_ISO=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
 
           jq -n \
-            --arg repo "$REPOSITORY" \
             --arg version "$VERSION" \
             --arg release_title "$RELEASE_TITLE" \
             --arg author "$AUTHOR" \
@@ -303,8 +399,8 @@ jobs:
             def formatted_notes:
               if ($notes | gsub("^\\s+|\\s+$"; "")) == "" then
                 "_No release notes provided._"
-              elif ($notes | length) > 3000 then
-                ($notes[:3000] + "\n\n... *(truncated)*")
+              elif ($notes | length) > 3500 then
+                ($notes[:3500] + "\n\n... *(truncated)*")
               else
                 $notes
               end;
@@ -313,11 +409,11 @@ jobs:
               embeds: [{
                 title: (
                   if $is_preview == "true" then
-                    "🧪 [PREVIEW] " + $repo + " (" + $version + ")"
+                    "🧪 [PREVIEW] " + $release_title
                   elif $is_prerelease == "true" then
-                    "🚧 [PRE-RELEASE] " + $repo + " — " + (if $release_title != "" then $release_title else $version end)
+                    "🚧 [PRE-RELEASE] " + $release_title
                   else
-                    "🚀 " + $repo + " — " + (if $release_title != "" then $release_title else $version end)
+                    $release_title
                   end
                 ),
                 url: $url,
@@ -327,7 +423,7 @@ jobs:
                   else 5763719
                   end
                 ),
-                description: ("### 📋 Release Notes\n" + formatted_notes),
+                description: formatted_notes,
                 fields: [
                   {
                     name: "🏷️ Version",
