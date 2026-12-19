@@ -3,26 +3,18 @@ name: Build, Release & Notify
 on:
   push:
     tags:
-      - 'v*'
+      - 'v*'      # Hỗ trợ tag dạng v0.0.2, v0.0.2-alpha.1
+      - '[0-9]*'  # Hỗ trợ tag dạng 0.0.2-alpha.1, 0.0.2
   release:
-    types: [published]
+    types: [published] # Tự động báo Discord khi Publish một Draft Release thủ công
   workflow_dispatch:
     inputs:
-      tag_name:
-        description: 'Version label (e.g. v0.0.2)'
-        required: false
-        default: ''
       prev_tag:
         description: 'Previous tag for Full Changelog compare (auto-detected if empty)'
         required: false
         default: ''
       draft:
-        description: 'Create GitHub Release as draft (when run on a tag)'
-        type: boolean
-        required: false
-        default: false
-      notify_discord_preview:
-        description: 'Send a [PREVIEW] notification to Discord'
+        description: 'Create GitHub Release as draft'
         type: boolean
         required: false
         default: false
@@ -51,7 +43,6 @@ jobs:
     if: github.event_name != 'release'
     runs-on: windows-latest
     outputs:
-      is_tag: ${{ steps.meta.outputs.is_tag }}
       tag: ${{ steps.meta.outputs.tag }}
       prev_tag: ${{ steps.meta.outputs.prev_tag }}
       version: ${{ steps.meta.outputs.version }}
@@ -60,47 +51,44 @@ jobs:
       release_body: ${{ steps.meta.outputs.release_body }}
 
     steps:
+      - name: Validate Tag ref (Reject Branch)
+        if: "!startsWith(github.ref, 'refs/tags/')"
+        shell: pwsh
+        run: |
+          Write-Error "Workflow nay chi chay tren Tag. Hay doi 'Use workflow from:' sang mot Tag (vi du: 0.0.2-alpha.1 hoac v0.0.2)."
+          exit 1
+
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
           submodules: recursive
 
-      - name: Resolve release metadata & generate Release Notes
+      - name: Resolve tag metadata & generate Release Notes
         id: meta
         shell: pwsh
         run: |
           $repo = "${{ github.repository }}"
-          $isTag = "${{ github.ref }}".StartsWith("refs/tags/")
-          $tag = if ($isTag) {
-            "${{ github.ref_name }}"
-          } elseif ("${{ inputs.tag_name }}".Trim() -ne "") {
-            "${{ inputs.tag_name }}".Trim()
-          } else {
-            "v0.0.0-dev.${{ github.run_number }}"
-          }
+          $tag = "${{ github.ref_name }}"
+          $cleanVersion = $tag -replace '^v', ''
+          $isPrerelease = ($tag -match '-')
 
-          $cleanVersion = $tag.TrimStart('v')
-          $isPrerelease = $isTag -and ($tag -match '-')
-
-          if ($isTag) {
-            $cargoToml = Get-Content "Cargo.toml" -Raw
-            if ($cargoToml -match '(?m)^version\s*=\s*"([^"]+)"') {
-              $crateVersion = $Matches[1]
-              if ($cleanVersion.Split('-')[0] -ne $crateVersion) {
-                Write-Warning "Git tag ($tag) does not match Cargo.toml version ($crateVersion)."
-              }
+          $cargoToml = Get-Content "Cargo.toml" -Raw
+          if ($cargoToml -match '(?m)^version\s*=\s*"([^"]+)"') {
+            $crateVersion = $Matches[1]
+            if ($cleanVersion.Split('-')[0] -ne $crateVersion) {
+              Write-Warning "Git tag ($tag) does not match Cargo.toml version ($crateVersion)."
             }
           }
 
-          # Tìm tag phiên bản trước
+          # Tìm tag phiên bản trước (hỗ trợ cả v* lẫn 0.x.x*)
           $prevTag = "${{ inputs.prev_tag }}".Trim()
-          if ($prevTag -eq "" -and $isTag) {
-            $prevTag = (git describe --tags --abbrev=0 --match "v*" "$tag^" 2>$null | Select-Object -First 1)
+          if ($prevTag -eq "") {
+            $prevTag = (git describe --tags --abbrev=0 "$tag^" 2>$null | Select-Object -First 1)
             $global:LASTEXITCODE = 0
           }
           if ($prevTag -eq "") {
-            $prevTag = (git tag -l "v*" --sort=-v:refname | Where-Object { $_ -ne $tag } | Select-Object -First 1)
+            $prevTag = (git tag -l --sort=-v:refname | Where-Object { $_ -ne $tag -and $_ -match '^v?\d+' } | Select-Object -First 1)
             $global:LASTEXITCODE = 0
           }
           if ($null -eq $prevTag) { $prevTag = "" } else { $prevTag = $prevTag.Trim() }
@@ -121,7 +109,7 @@ jobs:
             }
           }
 
-          # Nội dung Known Bugs (ưu tiên input -> file .github/KNOWN_BUGS.md -> mặc định)
+          # Nội dung Known Bugs (ưu tiên input -> .github/KNOWN_BUGS.md -> mặc định)
           $knownBugs = "${{ inputs.known_bugs }}".Trim()
           if ($knownBugs -eq "" -and (Test-Path ".github/KNOWN_BUGS.md")) {
             $fileBugs = (Get-Content ".github/KNOWN_BUGS.md" -Raw).Trim()
@@ -133,7 +121,6 @@ jobs:
             $knownBugs = "- No known critical bugs at this time."
           }
 
-          # Dòng Full Changelog theo đúng mẫu
           $changelogLine = if ($prevTag -ne "") {
             "# **Full Changelog**: [**Compare $tag with $prevTag**](https://github.com/$repo/compare/$prevTag...$tag)"
           } else {
@@ -151,7 +138,6 @@ jobs:
           $changelogLine
           "@.Trim()
 
-          # Ghi ra file để action-gh-release sử dụng
           New-Item -ItemType Directory -Force -Path "release-assets" | Out-Null
           $absBodyPath = Join-Path (Resolve-Path "release-assets").Path "RELEASE_BODY.md"
           [System.IO.File]::WriteAllText(
@@ -160,10 +146,8 @@ jobs:
             [System.Text.UTF8Encoding]::new($false)
           )
 
-          # Xuất outputs (chuẩn lowercase cho boolean)
           $eof = "__EOF_BODY_$([guid]::NewGuid().ToString('N'))__"
           @(
-            "is_tag=$($isTag.ToString().ToLowerInvariant())"
             "tag=$tag"
             "prev_tag=$prevTag"
             "version=$cleanVersion"
@@ -221,10 +205,8 @@ jobs:
 
           New-Item -ItemType Directory -Force -Path $outDir, $bundleDir | Out-Null
 
-          # 1. File .exe đơn lẻ cho GUI (giữ tên chuẩn cho SignPath & tải nhanh)
           Copy-Item "target/release/sede_gui.exe" "$outDir/sede_gui-windows-x64.exe"
 
-          # 2. Gói Portable ZIP đầy đủ (GUI + CLI + Web server + static web/wasm + LICENSE)
           Copy-Item "target/release/sede_gui.exe" "$bundleDir/"
           Copy-Item "target/release/sede_cli.exe" "$bundleDir/"
           Copy-Item "target/release/sede_web.exe" "$bundleDir/"
@@ -234,7 +216,6 @@ jobs:
           $zipPath = "$outDir/SEDE-$ver-windows-x64-portable.zip"
           Compress-Archive -Path "$bundleDir/*" -DestinationPath $zipPath -CompressionLevel Optimal
 
-          # 3. Tạo SHA256SUMS.txt chuẩn UTF-8 (không BOM) và LF (\n)
           $filesToHash = @(
             "sede_gui-windows-x64.exe",
             "SEDE-$ver-windows-x64-portable.zip"
@@ -271,7 +252,6 @@ jobs:
           retention-days: 30
 
       - name: Create GitHub Release
-        if: steps.meta.outputs.is_tag == 'true'
         uses: softprops/action-gh-release@v2
         with:
           name: ${{ steps.meta.outputs.release_title }}
@@ -293,13 +273,7 @@ jobs:
     if: >-
       always() && (
         (github.event_name == 'release' && github.event.release.draft == false) ||
-        (needs.build-windows.result == 'success' && (
-          (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')) ||
-          (github.event_name == 'workflow_dispatch' && (
-            (startsWith(github.ref, 'refs/tags/') && inputs.draft != true) ||
-            inputs.notify_discord_preview == true
-          ))
-        ))
+        (needs.build-windows.result == 'success' && inputs.draft != true)
       )
 
     steps:
@@ -307,7 +281,6 @@ jobs:
         id: release
         env:
           EVENT_NAME: ${{ github.event_name }}
-          IS_TAG: ${{ needs.build-windows.outputs.is_tag }}
           BUILD_TAG: ${{ needs.build-windows.outputs.tag }}
           BUILD_TITLE: ${{ needs.build-windows.outputs.release_title }}
           BUILD_BODY: ${{ needs.build-windows.outputs.release_body }}
@@ -328,11 +301,9 @@ jobs:
             AUTHOR="${RELEASE_AUTHOR:-$GITHUB_ACTOR}"
             URL="$RELEASE_URL"
             NOTES="$RELEASE_BODY"
-            IS_PREVIEW="false"
             IS_PRE="${RELEASE_PRERELEASE:-false}"
-          elif [ "$IS_TAG" = "true" ]; then
+          else
             VERSION="$BUILD_TAG"
-            IS_PREVIEW="false"
             IS_PRE="$IS_PRERELEASE"
             RESP=$(curl -fsSL \
               -H "Accept: application/vnd.github+json" \
@@ -346,14 +317,6 @@ jobs:
             NOTES="${NOTES:-$BUILD_BODY}"
             URL="${URL:-https://github.com/$REPOSITORY/releases/tag/$VERSION}"
             AUTHOR="${AUTHOR:-$GITHUB_ACTOR}"
-          else
-            VERSION="$BUILD_TAG"
-            TITLE_TEXT="$BUILD_TITLE"
-            AUTHOR="$GITHUB_ACTOR"
-            URL="https://github.com/$REPOSITORY/releases/tag/$VERSION"
-            NOTES="$BUILD_BODY"
-            IS_PREVIEW="true"
-            IS_PRE="false"
           fi
 
           {
@@ -361,7 +324,6 @@ jobs:
             echo "release_title=$TITLE_TEXT"
             echo "author=$AUTHOR"
             echo "url=$URL"
-            echo "is_preview=$IS_PREVIEW"
             echo "is_prerelease=$IS_PRE"
             echo "notes<<__EOF_NOTES__"
             printf '%s\n' "$NOTES"
@@ -376,7 +338,6 @@ jobs:
           AUTHOR: ${{ steps.release.outputs.author }}
           RELEASE_URL: ${{ steps.release.outputs.url }}
           RELEASE_NOTES: ${{ steps.release.outputs.notes }}
-          IS_PREVIEW: ${{ steps.release.outputs.is_preview }}
           IS_PRERELEASE: ${{ steps.release.outputs.is_prerelease }}
         run: |
           if [ -z "${SEDE_RELEASES_MESSENGER:-}" ]; then
@@ -392,7 +353,6 @@ jobs:
             --arg author "$AUTHOR" \
             --arg url "$RELEASE_URL" \
             --arg notes "$RELEASE_NOTES" \
-            --arg is_preview "$IS_PREVIEW" \
             --arg is_prerelease "$IS_PRERELEASE" \
             --arg timestamp "$NOW_ISO" \
             '
@@ -408,21 +368,14 @@ jobs:
             {
               embeds: [{
                 title: (
-                  if $is_preview == "true" then
-                    "🧪 [PREVIEW] " + $release_title
-                  elif $is_prerelease == "true" then
+                  if $is_prerelease == "true" then
                     "🚧 [PRE-RELEASE] " + $release_title
                   else
                     $release_title
                   end
                 ),
                 url: $url,
-                color: (
-                  if $is_preview == "true" then 16761095
-                  elif $is_prerelease == "true" then 15105570
-                  else 5763719
-                  end
-                ),
+                color: (if $is_prerelease == "true" then 15105570 else 5763719 end),
                 description: formatted_notes,
                 fields: [
                   {
@@ -443,9 +396,7 @@ jobs:
                 ],
                 footer: {
                   text: (
-                    if $is_preview == "true" then
-                      "SEDE Releases Messenger • Manual Preview"
-                    elif $is_prerelease == "true" then
+                    if $is_prerelease == "true" then
                       "SEDE Releases Messenger • Pre-release"
                     else
                       "SEDE Releases Messenger • Published Release"
