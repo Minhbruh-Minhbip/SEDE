@@ -9,6 +9,10 @@ on:
     types: [published] # Tự động báo Discord khi Publish một Draft Release thủ công
   workflow_dispatch:
     inputs:
+      new_tag:
+        description: 'New tag to create & release (e.g. 0.0.2-alpha.2 or v0.0.2). Required when running from a branch.'
+        required: false
+        default: ''
       prev_tag:
         description: 'Previous tag for Full Changelog compare (auto-detected if empty)'
         required: false
@@ -31,7 +35,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: release-windows-${{ github.ref }}
+  group: release-windows-${{ github.ref }}-${{ inputs.new_tag }}
   cancel-in-progress: true
 
 env:
@@ -51,13 +55,6 @@ jobs:
       release_body: ${{ steps.meta.outputs.release_body }}
 
     steps:
-      - name: Validate Tag ref (Reject Branch)
-        if: "!startsWith(github.ref, 'refs/tags/')"
-        shell: pwsh
-        run: |
-          Write-Error "Workflow nay chi chay tren Tag. Hay doi 'Use workflow from:' sang mot Tag (vi du: 0.0.2-alpha.1 hoac v0.0.2)."
-          exit 1
-
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
@@ -69,7 +66,30 @@ jobs:
         shell: pwsh
         run: |
           $repo = "${{ github.repository }}"
-          $tag = "${{ github.ref_name }}"
+          $isTagRef = "${{ github.ref }}".StartsWith("refs/tags/")
+          $inputNewTag = "${{ inputs.new_tag }}".Trim()
+
+          if ($inputNewTag -ne "") {
+            if ($inputNewTag -match '[\s~^:?*\[\]\\]') {
+              Write-Error "Invalid tag name '$inputNewTag'."
+              exit 1
+            }
+            $existingRemote = (git ls-remote --tags origin "refs/tags/$inputNewTag" 2>$null)
+            $global:LASTEXITCODE = 0
+            if ($existingRemote) {
+              Write-Error "Tag '$inputNewTag' already exists on origin. Use a new tag name or run directly from that tag."
+              exit 1
+            }
+            $tag = $inputNewTag
+            $createNewTag = $true
+          } elseif ($isTagRef) {
+            $tag = "${{ github.ref_name }}"
+            $createNewTag = $false
+          } else {
+            Write-Error "Please enter 'new_tag' (e.g. 0.0.2-alpha.2) when running from a branch, or select an existing Tag in 'Use workflow from:'."
+            exit 1
+          }
+
           $cleanVersion = $tag -replace '^v', ''
           $isPrerelease = ($tag -match '-')
 
@@ -84,7 +104,8 @@ jobs:
           # Tìm tag phiên bản trước (hỗ trợ cả v* lẫn 0.x.x*)
           $prevTag = "${{ inputs.prev_tag }}".Trim()
           if ($prevTag -eq "") {
-            $prevTag = (git describe --tags --abbrev=0 "$tag^" 2>$null | Select-Object -First 1)
+            $baseRef = if ($createNewTag) { "HEAD" } else { "$tag^" }
+            $prevTag = (git describe --tags --abbrev=0 $baseRef 2>$null | Select-Object -First 1)
             $global:LASTEXITCODE = 0
           }
           if ($prevTag -eq "") {
@@ -149,6 +170,7 @@ jobs:
           $eof = "__EOF_BODY_$([guid]::NewGuid().ToString('N'))__"
           @(
             "tag=$tag"
+            "create_new_tag=$($createNewTag.ToString().ToLowerInvariant())"
             "prev_tag=$prevTag"
             "version=$cleanVersion"
             "is_prerelease=$($isPrerelease.ToString().ToLowerInvariant())"
@@ -158,6 +180,7 @@ jobs:
             $eof
           ) | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
+          Write-Host "=== Target Tag: $tag (create_new_tag=$createNewTag) ==="
           Write-Host "=== Release Title: $releaseTitle ==="
           Get-Content $absBodyPath
 
@@ -251,9 +274,20 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+      - name: Create & push new Git tag
+        if: steps.meta.outputs.create_new_tag == 'true'
+        shell: pwsh
+        run: |
+          $tag = "${{ steps.meta.outputs.tag }}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "$tag" -m "Spine Export Data Editor GUI $tag"
+          git push origin "refs/tags/$tag"
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ steps.meta.outputs.tag }}
           name: ${{ steps.meta.outputs.release_title }}
           body_path: release-assets/RELEASE_BODY.md
           files: |
